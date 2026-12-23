@@ -24,16 +24,18 @@ def develop(provider,root,idea,engine,report):
         for attempt in range(3):
             try:
                 context=collect(root,task["files"])
-                reply=provider.ask("code","Return JSON array of {path,old,new}. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. No commands. Preserve API contract. End code in newline.",
+                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. No commands. Preserve API contract. End code in newline.",
                     json.dumps({"idea":idea,"task":task,"context":context,"previous_error":error},ensure_ascii=False))
-                apply_blocks(root,decode(reply),task["files"])
+                edits=decode(reply)
+                if isinstance(edits,dict) and set(edits)=={"edits"}: edits=edits["edits"]
+                apply_blocks(root,edits,task["files"])
                 ok,error=verify(root,engine)
                 if not ok: raise ValueError(error)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures})
                 break
-            except (ValueError,KeyError,TypeError,subprocess.SubprocessError,RuntimeError) as e:
+            except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
                 failures.append({"attempt":attempt+1,"error":error})
                 git(root,"reset","--hard",base)
