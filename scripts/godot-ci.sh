@@ -10,9 +10,13 @@ curl --fail --location --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "
 unzip -q "$tmp/godot.zip" -d "$tmp"
 godot="$tmp/Godot_v${version}_linux.x86_64"
 "$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
-! grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/import.log"
+if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/import.log"; then exit 1; fi
 "$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
-! grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/run.log"
+if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/run.log"; then exit 1; fi
+while IFS= read -r -d '' script; do
+    "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
+    if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/check.log"; then exit 1; fi
+done < <(find "$project/src" -type f -name '*.gd' -print0)
 # Export debug APK using matching official templates and runner SDK.
 curl --fail --location --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
 unzip -q "$tmp/templates.zip" -d "$tmp"
