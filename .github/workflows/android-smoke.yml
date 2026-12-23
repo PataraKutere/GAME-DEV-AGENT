@@ -1,0 +1,35 @@
+name: Android smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/android-smoke.yml'
+      - 'scripts/godot-ci.sh'
+      - 'templates/godot/**'
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build template without AI or secrets
+        run: |
+          mkdir -p out
+          cp -a templates/godot out/game
+          bash scripts/godot-ci.sh out/game
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-smoke-arm64
+          path: |
+            out/game/game-arm64-debug.apk
+            out/game/game-arm64-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 3
