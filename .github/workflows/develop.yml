@@ -198,7 +198,7 @@ jobs:
         with:
           name: verified-game-build
           path: out/game
-          retention-days: 3
+          retention-days: 30
   push:
     if: inputs.push_branch && inputs.repository != ''
     needs: verify
@@ -243,7 +243,7 @@ jobs:
           path: build
       - name: Publish verified APK
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GAME_RELEASE_TOKEN || github.token }}
         run: |
           apk=build/game-arm64-debug.apk
           test -s "$apk"
