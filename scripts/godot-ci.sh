@@ -33,4 +33,11 @@ export/android/debug_keystore_pass = "android"
 SETTINGS
 "$godot" --headless --path "$project" --export-debug "Android ARM64" "$project/game-arm64-debug.apk" 2>&1 | tee "$tmp/export.log"
 test -s "$project/game-arm64-debug.apk"
-unzip -l "$project/game-arm64-debug.apk" | grep -q 'lib/arm64-v8a/'
+unzip -tq "$project/game-arm64-debug.apk"
+unzip -Z1 "$project/game-arm64-debug.apk" > "$tmp/apk-files.txt"
+grep -q '^lib/arm64-v8a/' "$tmp/apk-files.txt"
+if grep -Eq '^lib/(armeabi-v7a|x86|x86_64)/' "$tmp/apk-files.txt"; then
+    echo "Unexpected non-ARM64 native libraries" >&2
+    exit 1
+fi
+sha256sum "$project/game-arm64-debug.apk" > "$project/game-arm64-debug.apk.sha256"
