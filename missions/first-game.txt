@@ -1,1 +1,3 @@
 First game: Crystal Arena. Offline native Godot 3D, touch controls, collect crystals, avoid obstacles, score, timer, win and restart. ARM64 APK release after verification.
+
+Retry after planner schema repair.
