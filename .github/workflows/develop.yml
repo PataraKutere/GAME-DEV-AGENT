@@ -1,5 +1,8 @@
 name: Oyun geliştir
 on:
+  push:
+    paths:
+      - 'missions/first-game.txt'
   workflow_dispatch:
     inputs:
       job_id:
@@ -43,8 +46,8 @@ jobs:
     env:
       TARGET_REPO: ${{ inputs.repository }}
       TARGET_BRANCH: ${{ inputs.branch }}
-      IDEA: ${{ inputs.idea }}
-      ENGINE: ${{ inputs.engine }}
+      IDEA: ${{ inputs.idea || 'Create an original offline 3D crystal collection arena with touch movement, obstacles, score, timer, win and restart. Use Godot native 3D, no external assets. Preserve project configuration.' }}
+      ENGINE: ${{ inputs.engine || 'godot' }}
       JOB_ID: ${{ inputs.job_id }}
       PROVIDER: ${{ vars.AI_PROVIDER || 'auto' }}
       PLANNER: ${{ vars.PLANNER_MODEL }}
@@ -105,7 +108,7 @@ jobs:
           path: out
       - name: Verify syntax and build
         env:
-          ENGINE: ${{ inputs.engine }}
+          ENGINE: ${{ inputs.engine || 'godot' }}
         run: |
           if [ "$ENGINE" = godot ]; then
             bash scripts/godot-ci.sh out/game
@@ -156,7 +159,7 @@ jobs:
           git -c core.hooksPath=/dev/null -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Verified agent development"
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   release:
-    if: inputs.publish_apk && inputs.engine == 'godot'
+    if: github.event_name == 'push' || (inputs.publish_apk && inputs.engine == 'godot')
     needs: verify
     runs-on: ubuntu-latest
     permissions:
