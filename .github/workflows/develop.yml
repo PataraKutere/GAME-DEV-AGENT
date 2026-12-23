@@ -76,9 +76,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: repair-checkpoint
-          path: out
-          run-id: 51444917130
+          path: out/checkpoint
+          run-id: 51446272962
           github-token: ${{ github.token }}
+      - name: Apply restored checkpoint
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
+        run: |
+          test -d out/checkpoint/game/src
+          cp -a out/checkpoint/game/src/. out/game/src/
+          cp out/checkpoint/game-report.json out/game-report.json
       - name: Generate scoped patches
         if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
         env:
@@ -158,7 +164,9 @@ jobs:
                 exit 0
               fi
               if [ "$attempt" = 3 ]; then exit 1; fi
-              python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"
+              if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
+                echo "Repair attempt failed; preserving report and continuing bounded retries"
+              fi
               cp out/game-report.json "diagnostics/repair-$attempt.json"
             done
           else
