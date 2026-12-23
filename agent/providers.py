@@ -1,5 +1,8 @@
 """Free-tier provider adapters. No automatic paid fallback."""
-import json, os, urllib.request, urllib.error
+import json, os, time, urllib.request, urllib.error
+
+class TransientProviderError(RuntimeError):
+    pass
 
 class Provider:
     def __init__(self, name, planner, coder):
@@ -37,6 +40,8 @@ class Provider:
             with urllib.request.urlopen(req, timeout=120) as res:
                 result=json.load(res)
         except urllib.error.HTTPError as e:
+            if e.code in (408, 429, 500, 502, 503, 504):
+                raise TransientProviderError(f"Provider HTTP {e.code}") from None
             raise RuntimeError(f"Provider HTTP {e.code}; stopped, no paid fallback") from None
         choice=result["choices"][0]
         if choice.get("finish_reason")=="length": raise ValueError("Truncated model response; use smaller edits")
@@ -68,12 +73,21 @@ class ModelRouter:
         self.calls = 0
 
     def ask(self, role, system, prompt):
+        failures = []
         for provider in self.providers:
-            if self.calls >= 25:
-                raise RuntimeError('Router call limit reached')
-            self.calls += 1
-            try:
-                return provider.ask(role, system, prompt)
-            except (RuntimeError, OSError, ValueError, KeyError, IndexError):
-                continue
-        raise RuntimeError('All configured free providers unavailable')
+            for attempt in range(2):
+                if self.calls >= 25:
+                    raise RuntimeError('Router call limit reached')
+                self.calls += 1
+                try:
+                    return provider.ask(role, system, prompt)
+                except (TransientProviderError, OSError) as exc:
+                    failures.append(type(exc).__name__)
+                    if attempt == 0 and self.calls < 25:
+                        time.sleep(2)
+                        continue
+                    break
+                except (RuntimeError, ValueError, KeyError, IndexError) as exc:
+                    failures.append(type(exc).__name__)
+                    break
+        raise RuntimeError('All configured free providers unavailable: ' + ', '.join(failures))
