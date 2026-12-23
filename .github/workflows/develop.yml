@@ -77,6 +77,10 @@ jobs:
           args=()
           if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
+      - name: Print bounded generation report
+        if: failure()
+        run: |
+          if [ -f out/game-report.json ]; then python -c 'import json; d=json.load(open("out/game-report.json")); print(json.dumps([{"status":x.get("status"),"error":str(x.get("error",""))[:500]} for x in d]))'; fi
       - name: Export scoped Git patch
         if: success() && inputs.repository != ''
         run: |
@@ -111,6 +115,7 @@ jobs:
           ENGINE: ${{ inputs.engine || 'godot' }}
         run: |
           if [ "$ENGINE" = godot ]; then
+            set -o pipefail
             mkdir -p diagnostics
             bash scripts/godot-ci.sh out/game 2>&1 | tee diagnostics/godot.log
           else
