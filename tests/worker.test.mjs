@@ -8,6 +8,7 @@ const req=(path,method='GET',body,auth='test')=>new Request('https://unit.test'+
 test('health and UI',async()=>{assert.equal((await worker.fetch(req('/health'),env)).status,200);assert.match(await (await worker.fetch(req('/'),env)).text(),/Game Dev Agent/);});
 test('locked if no secret',async()=>assert.equal((await worker.fetch(req('/api/jobs'),{DB})).status,503));
 test('unauthorized',async()=>assert.equal((await worker.fetch(req('/api/jobs','GET',null,'wrong'),env)).status,401));
-test('create then list',async()=>{const r=await worker.fetch(req('/api/jobs','POST',{idea:'Build an original game',engine:'canvas'}),env);assert.equal(r.status,201);assert.equal((await r.json()).dispatched,false);assert.equal((await (await worker.fetch(req('/api/jobs'),env)).json()).jobs.length,1);});
+test('missing runner or github rejects without inserting',async()=>{const r=await worker.fetch(req('/api/jobs','POST',{idea:'Build an original game',engine:'canvas'}),env);assert.equal(r.status,503);assert.equal(rows.length,0);});
+test('configured dispatch then list',async(t)=>{t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:204}));const r=await worker.fetch(req('/api/jobs','POST',{idea:'Build an original game',engine:'canvas'}),{...env,GITHUB_TOKEN:'fake',RUNNER_TOKEN:'fake-runner'});assert.equal(r.status,201);assert.equal((await r.json()).dispatched,true);assert.equal((await (await worker.fetch(req('/api/jobs'),env)).json()).jobs.length,1);});
 test('invalid engine',async()=>assert.equal((await worker.fetch(req('/api/jobs','POST',{idea:'Build an original game',engine:'bad'}),env)).status,400));
 test('callback requires independent secret',async()=>assert.equal((await worker.fetch(req('/api/report','POST',{}),env)).status,401));
