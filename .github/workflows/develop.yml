@@ -18,6 +18,10 @@ on:
         description: Source branch
         default: main
         type: string
+      push_branch:
+        description: Push verified source to a new agent branch in target repository
+        type: boolean
+        default: false
       publish_apk:
         description: Publish verified APK to this repository
         type: boolean
@@ -61,6 +65,11 @@ jobs:
           args=()
           if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
+      - name: Export scoped Git patch
+        if: success() && inputs.repository != ''
+        run: |
+          git -C out/game diff --binary "origin/$TARGET_BRANCH" HEAD -- src > out/remote.patch
+          git -C out/game rev-parse "origin/$TARGET_BRANCH" > out/base.sha
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,6 +77,8 @@ jobs:
           path: |
             out/game
             out/game-report.json
+            out/remote.patch
+            out/base.sha
           retention-days: 3
   verify:
     needs: generate
@@ -104,6 +115,37 @@ jobs:
           name: verified-game-build
           path: out/game
           retention-days: 3
+  push:
+    if: inputs.push_branch && inputs.repository != ''
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: generated-source
+          path: out
+      - name: Publish verified scoped patch
+        env:
+          TARGET: ${{ inputs.repository }}
+          SOURCE_BRANCH: ${{ inputs.branch }}
+          GH_TOKEN: ${{ secrets.GAME_PUSH_TOKEN }}
+        run: |
+          set -eu
+          [[ "$TARGET" =~ ^PataraKutere/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]
+          git check-ref-format --branch "$SOURCE_BRANCH"
+          [[ "$SOURCE_BRANCH" != -* ]]
+          test -n "$GH_TOKEN"
+          gh auth setup-git
+          git -c core.hooksPath=/dev/null clone --single-branch --branch "$SOURCE_BRANCH" -- "https://github.com/$TARGET.git" target
+          cd target
+          test "$(git rev-parse HEAD)" = "$(cat ../out/base.sha)"
+          git -c core.hooksPath=/dev/null apply --index --check ../out/remote.patch
+          git -c core.hooksPath=/dev/null apply --index ../out/remote.patch
+          python -c 'import subprocess; paths=subprocess.check_output(["git","diff","--cached","--name-only","-z"]).split(bytes([0])); assert all(p.startswith(b"src/") for p in paths if p)'
+          git -c core.hooksPath=/dev/null -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Verified agent development"
+          git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   release:
     if: inputs.publish_apk && inputs.engine == 'godot'
     needs: verify
