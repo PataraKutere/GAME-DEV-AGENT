@@ -91,7 +91,7 @@ jobs:
         with:
           name: generated-source
           path: out
-          run-id: 51447030900
+          run-id: 51448209714
           github-token: ${{ github.token }}
       - name: Generate scoped patches
         if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
@@ -101,6 +101,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
+          OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
           GEMINI_PLANNER_MODEL: ${{ vars.GEMINI_PLANNER_MODEL }}
           GEMINI_CODER_MODEL: ${{ vars.GEMINI_CODER_MODEL }}
           GEMINI_FREE_ONLY: ${{ vars.GEMINI_FREE_ONLY }}
@@ -164,6 +165,7 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
+          OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
         run: |
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
