@@ -28,6 +28,8 @@ class Provider:
         body = {"model": self.models[role], "messages": [
             {"role":"system","content":system}, {"role":"user","content":prompt}],
             "temperature":0.1, "max_tokens":8192 if role=="code" else 4096, "stream":False}
+        if self.name == "openrouter":
+            body["reasoning"] = {"enabled": False}
         headers = {"Content-Type":"application/json"}
         if self.key: headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.url, json.dumps(body).encode(), headers, method="POST")
@@ -72,6 +74,6 @@ class ModelRouter:
             self.calls += 1
             try:
                 return provider.ask(role, system, prompt)
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError, ValueError, KeyError, IndexError):
                 continue
         raise RuntimeError('All configured free providers unavailable')
