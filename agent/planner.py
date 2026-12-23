@@ -7,9 +7,10 @@ def decode(text):
         value=value.split("\n",1)[1].rsplit("```",1)[0].strip()
     return json.loads(value)
 
-def plan(provider, root, idea, engine):
-    tasks=decode(provider.ask("plan","You are a game architect. Return JSON only. Split into 1-5 sequential tasks. Each task: title, acceptance, files (1-5 paths under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
-        json.dumps({"idea":idea,"engine":engine,"tree":tree(root)},ensure_ascii=False)))
+def _plan_once(provider, root, idea, engine, error):
+    tasks=decode(provider.ask("plan","You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Split into 1-5 sequential tasks. Each task: title, acceptance, files (1-5 paths under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
+        json.dumps({"idea":idea,"engine":engine,"tree":tree(root),"previous_error":error},ensure_ascii=False)))
+    if isinstance(tasks,dict) and set(tasks)=={"tasks"}: tasks=tasks["tasks"]
     if not isinstance(tasks,list) or not 1<=len(tasks)<=5: raise ValueError("Invalid plan")
     for t in tasks:
         if not isinstance(t, dict): raise ValueError("Invalid task object")
@@ -18,3 +19,13 @@ def plan(provider, root, idea, engine):
         if len(set(t["files"])) != len(t["files"]): raise ValueError("Duplicate task paths")
         if len(t["title"]) > 100 or len(t["acceptance"]) > 2000: raise ValueError("Task text too long")
     return tasks
+
+
+def plan(provider, root, idea, engine):
+    error=""
+    for attempt in range(3):
+        try:
+            return _plan_once(provider,root,idea,engine,error)
+        except (ValueError,TypeError,KeyError,RuntimeError) as exc:
+            error=str(exc)[:500]
+    raise ValueError("Planner failed after 3 attempts: "+error)
