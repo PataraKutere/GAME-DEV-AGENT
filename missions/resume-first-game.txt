@@ -1,3 +1,5 @@
 Resume Crystal Arena from run 51444564403, generated-source artifact 17709876922. Verify and repair before APK release.
 
 Resume repaired checkpoint 17710037361 from run 51444917130; repair scene node references.
+
+Retry with static and dynamic scene diagnostics.
