@@ -26,10 +26,18 @@ def split_task(provider,root,task,engine):
         raise ValueError("Duplicate subtasks")
     return children
 
-def develop(provider,root,idea,engine,report):
+def develop(provider,root,idea,engine,report,continue_tasks=False):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
+    checkpoint=report.with_suffix(".pending.json")
+    if continue_tasks and checkpoint.exists():
+        saved=json.loads(checkpoint.read_text())
+        if saved["head"] != git(root,"rev-parse","HEAD").strip() or saved["engine"] != engine or saved["idea"] != idea:
+            raise ValueError("Task checkpoint does not match workspace or mission")
+        tasks=saved["tasks"]
+    else:
+        tasks=None
     try:
-        tasks=plan(provider,root,idea,engine)
+        if tasks is None: tasks=plan(provider,root,idea,engine)
     except (ValueError,RuntimeError) as exc:
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
         return False
@@ -37,6 +45,7 @@ def develop(provider,root,idea,engine,report):
     pending=[(task,0) for task in tasks]
     split_budget=5
     while pending:
+        checkpoint.write_text(json.dumps({"head":git(root,"rev-parse","HEAD").strip(),"engine":engine,"idea":idea,"tasks":[t for t,d in pending]},ensure_ascii=False))
         task,depth=pending.pop(0)
         base=git(root,"rev-parse","HEAD").strip()
         error=""
@@ -77,6 +86,7 @@ def develop(provider,root,idea,engine,report):
             report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
             return False
         report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+    checkpoint.unlink(missing_ok=True)
     return True
 
 def main():
@@ -85,11 +95,13 @@ def main():
     p.add_argument("--idea",required=True);p.add_argument("--provider",choices=["auto","gemini","openrouter","nvidia","ollama"],required=True)
     p.add_argument("--planner",required=True);p.add_argument("--coder",required=True);p.add_argument("--output",required=True)
     p.add_argument("--resume",action="store_true",help="Continue a clean existing local game repository")
+    p.add_argument("--continue-tasks",action="store_true")
     p.add_argument("--rounds",type=int,choices=range(1,4),default=1)
     p.add_argument("--repository",help="GitHub owner/repository to clone")
     p.add_argument("--branch",default="main")
     p.add_argument("--build-log",help="Diagnostic log from isolated build")
     a=p.parse_args()
+    if a.continue_tasks and not a.resume: p.error("--continue-tasks requires --resume")
     if a.build_log and not a.resume: p.error("--build-log requires --resume")
     if a.build_log:
         from .diagnostics import build_feedback
@@ -118,6 +130,6 @@ def main():
     for round_number in range(1,a.rounds+1):
         round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
         instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
-        if not develop(provider,root,instruction,a.engine,round_report): raise SystemExit(1)
+        if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks): raise SystemExit(1)
 
 if __name__=="__main__": main()
