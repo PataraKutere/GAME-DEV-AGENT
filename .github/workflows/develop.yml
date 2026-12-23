@@ -1,11 +1,5 @@
 name: Oyun geliştir
 on:
-  schedule:
-    - cron: '17 0 24-26 12 *'
-  push:
-    paths:
-      - 'missions/first-game.txt'
-      - 'missions/resume-first-game.txt'
   workflow_dispatch:
     inputs:
       job_id:
