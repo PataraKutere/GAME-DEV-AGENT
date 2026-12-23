@@ -1,4 +1,5 @@
 name: Free AI smoke
+# Recheck after repository secret setup.
 on:
   workflow_dispatch:
   push:
