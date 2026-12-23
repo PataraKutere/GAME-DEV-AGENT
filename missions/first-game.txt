@@ -9,3 +9,5 @@ Retry with bounded task decomposition after passing 40 Python tests.
 Retry with compact planner output and disabled OpenRouter reasoning.
 
 Generate from corrected native 3D template.
+
+Resume partial native 3D source from run 51447030900.
