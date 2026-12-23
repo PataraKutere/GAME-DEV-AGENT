@@ -99,7 +99,7 @@ jobs:
   verify:
     needs: generate
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 120
     permissions:
       contents: read
     steps:
@@ -113,11 +113,30 @@ jobs:
       - name: Verify syntax and build
         env:
           ENGINE: ${{ inputs.engine || 'godot' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
+          OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
         run: |
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
-            bash scripts/godot-ci.sh out/game 2>&1 | tee diagnostics/godot.log
+            git -C out/game init
+            git -C out/game config user.email agent@localhost
+            git -C out/game config user.name "Game Dev Agent"
+            git -C out/game add .
+            git -C out/game commit -m "Generated source checkpoint"
+            for attempt in 0 1 2 3; do
+              candidate="out/build-$attempt"
+              mkdir -p "$candidate"
+              git -C out/game archive HEAD | tar -x -C "$candidate"
+              if bash scripts/godot-ci.sh "$candidate" 2>&1 | tee "diagnostics/godot-$attempt.log"; then
+                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" out/game/
+                exit 0
+              fi
+              if [ "$attempt" = 3 ]; then exit 1; fi
+              python -m agent.orchestrator --engine godot --idea "Repair only the reported build errors; preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"
+              cp out/game-report.json "diagnostics/repair-$attempt.json"
+            done
           else
             if [ "$ENGINE" = three ]; then (cd out/game && npm install --ignore-scripts --no-audit --no-fund && npm run build); dir=out/game/dist
             else dir=out/game; fi
