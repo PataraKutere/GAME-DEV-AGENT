@@ -24,7 +24,7 @@ def develop(provider,root,idea,engine,report):
         for attempt in range(3):
             try:
                 context=collect(root,task["files"])
-                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. No commands. Preserve API contract. End code in newline.",
+                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. Prefer at most two small edits per response. Avoid rewriting entire existing files. No commands. Preserve API contract. End code in newline.",
                     json.dumps({"idea":idea,"task":task,"context":context,"previous_error":error},ensure_ascii=False))
                 edits=decode(reply)
                 if isinstance(edits,dict) and set(edits)=={"edits"}: edits=edits["edits"]
@@ -37,6 +37,8 @@ def develop(provider,root,idea,engine,report):
                 break
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
+                if isinstance(e, (ValueError, json.JSONDecodeError)):
+                    error += "\nReturn valid complete JSON with compact exact edits; do not include commentary."
                 failures.append({"attempt":attempt+1,"error":error})
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
