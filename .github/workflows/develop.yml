@@ -48,6 +48,8 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-latest
+    outputs:
+      duplicate: ${{ steps.dedup.outputs.duplicate }}
     timeout-minutes: 30
     env:
       TARGET_REPO: ${{ inputs.repository }}
@@ -87,14 +89,23 @@ jobs:
           test -d out/checkpoint/game/src
           cp -a out/checkpoint/game/src/. out/game/src/
           cp out/checkpoint/game-report.json out/game-report.json
-      - name: Check scheduled free quota
+      - name: Check prior scheduled verified build
+        id: dedup
         if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/develop.yml/runs?event=schedule&per_page=100" --jq '.workflow_runs[] | select(.id != '+"$GITHUB_RUN_ID"+' and .created_at >= "2026-12-24T00:00:00Z") | .id' | while read -r id; do gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '.artifacts[] | select(.name == "verified-game-build" and .expired == false) | .id'; done | wc -l)
+          if [ "$count" -gt 0 ]; then echo 'duplicate=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Check scheduled free quota
+        if: github.event_name == 'schedule' && steps.dedup.outputs.duplicate != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           python -c 'import os; from agent.providers import free_remaining; n=free_remaining(os.environ["OPENROUTER_API_KEY"]); print("Free remaining:",n); assert n is not None and n > 0, "Free quota unavailable"'
       - name: Restore partial native 3D production
-        if: github.event_name == 'schedule' || (github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production')
+        if: (github.event_name == 'schedule' && steps.dedup.outputs.duplicate != 'true') || (github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production')
         uses: actions/download-artifact@v4
         with:
           name: generated-source
@@ -102,7 +113,7 @@ jobs:
           run-id: 51448434127
           github-token: ${{ github.token }}
       - name: Generate scoped patches
-        if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
+        if: steps.dedup.outputs.duplicate != 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact')
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -152,6 +163,7 @@ jobs:
           retention-days: 3
   verify:
     needs: generate
+    if: needs.generate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
