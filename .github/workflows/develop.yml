@@ -85,6 +85,14 @@ jobs:
           test -d out/checkpoint/game/src
           cp -a out/checkpoint/game/src/. out/game/src/
           cp out/checkpoint/game-report.json out/game-report.json
+      - name: Restore partial native 3D production
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production'
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-source
+          path: out
+          run-id: 51447030900
+          github-token: ${{ github.token }}
       - name: Generate scoped patches
         if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
         env:
@@ -103,6 +111,15 @@ jobs:
           python -c 'import os; from agent.providers import Provider, ModelRouter; p=ModelRouter() if os.environ["PROVIDER"]=="auto" else Provider(os.environ["PROVIDER"],os.environ["PLANNER"],os.environ["CODER"]); print("AI configuration validated locally")'
           args=()
           if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
+          if [ -d out/game/src ]; then
+            git -C out/game init
+            git -C out/game config user.email agent@localhost
+            git -C out/game config user.name "Game Dev Agent"
+            git -C out/game add .
+            git -C out/game commit -m "Restored partial source"
+            args+=(--resume)
+            if [ -f out/game-report.pending.json ]; then args+=(--continue-tasks); fi
+          fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
       - name: Print bounded generation report
         if: failure()
@@ -120,6 +137,7 @@ jobs:
           path: |
             out/game
             out/game-report.json
+            out/game-report.pending.json
             out/remote.patch
             out/base.sha
           retention-days: 3
