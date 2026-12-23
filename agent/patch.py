@@ -6,7 +6,9 @@ def apply_blocks(root, edits, scope):
     if not isinstance(edits,list) or not 1<=len(edits)<=12: raise ValueError("Invalid edits")
     originals, updates = {}, {}
     for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != {"path","old","new"}: raise ValueError("Invalid edit schema")
         path, old, new = (edit[k] for k in ("path","old","new"))
+        if not isinstance(path,str): raise ValueError("Invalid path")
         if path not in scope: raise ValueError("Outside task scope")
         p=resolve(root,path)
         if not isinstance(old,str) or not isinstance(new,str) or len(new)>16000: raise ValueError("Invalid block")
