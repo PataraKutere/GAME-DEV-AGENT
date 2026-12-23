@@ -1,5 +1,6 @@
 import json
 from .context import allowed, tree
+from .providers import QuotaDeferred
 
 def decode(text):
     value=text.strip()
@@ -28,6 +29,8 @@ def plan(provider, root, idea, engine):
     for attempt in range(3):
         try:
             return _plan_once(provider,root,idea,engine,error)
+        except QuotaDeferred:
+            raise
         except (ValueError,TypeError,KeyError,RuntimeError) as exc:
             error=str(exc)[:500]
     raise ValueError("Planner failed after 3 attempts: "+error)
