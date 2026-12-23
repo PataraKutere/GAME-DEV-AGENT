@@ -1,0 +1,26 @@
+name: Free AI quota
+on:
+  push:
+    paths:
+      - '.github/workflows/quota-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  quota:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Query remaining free requests
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from agent.providers import free_remaining
+          remaining = free_remaining(os.environ["OPENROUTER_API_KEY"])
+          print("Free requests remaining:", remaining if remaining is not None else "unknown")
+          PY
