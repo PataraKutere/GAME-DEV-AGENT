@@ -1,5 +1,7 @@
 name: Oyun geliştir
 on:
+  schedule:
+    - cron: '17 0 24-26 12 *'
   push:
     paths:
       - 'missions/first-game.txt'
@@ -85,13 +87,19 @@ jobs:
           test -d out/checkpoint/game/src
           cp -a out/checkpoint/game/src/. out/game/src/
           cp out/checkpoint/game-report.json out/game-report.json
+      - name: Check scheduled free quota
+        if: github.event_name == 'schedule'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python -c 'import os; from agent.providers import free_remaining; n=free_remaining(os.environ["OPENROUTER_API_KEY"]); print("Free remaining:",n); assert n is not None and n > 0, "Free quota unavailable"'
       - name: Restore partial native 3D production
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production'
+        if: github.event_name == 'schedule' || (github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production')
         uses: actions/download-artifact@v4
         with:
           name: generated-source
           path: out
-          run-id: 51448209714
+          run-id: 51448434127
           github-token: ${{ github.token }}
       - name: Generate scoped patches
         if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
@@ -251,7 +259,7 @@ jobs:
           git -c core.hooksPath=/dev/null -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Verified agent development"
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   release:
-    if: github.event_name == 'push' || (inputs.publish_apk && inputs.engine == 'godot')
+    if: github.event_name == 'schedule' || github.event_name == 'push' || (inputs.publish_apk && inputs.engine == 'godot')
     needs: verify
     runs-on: ubuntu-latest
     permissions:
