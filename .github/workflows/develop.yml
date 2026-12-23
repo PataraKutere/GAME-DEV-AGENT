@@ -10,6 +10,18 @@ on:
         description: Oyun talimatı
         required: true
         type: string
+      repository:
+        description: Existing public GitHub owner/repository (optional)
+        required: false
+        type: string
+      branch:
+        description: Source branch
+        default: main
+        type: string
+      publish_apk:
+        description: Publish verified APK to this repository
+        type: boolean
+        default: false
       engine:
         description: Oyun motoru
         type: choice
@@ -25,6 +37,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      TARGET_REPO: ${{ inputs.repository }}
+      TARGET_BRANCH: ${{ inputs.branch }}
       IDEA: ${{ inputs.idea }}
       ENGINE: ${{ inputs.engine }}
       JOB_ID: ${{ inputs.job_id }}
@@ -44,7 +58,9 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
-          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game
+          args=()
+          if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
+          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,6 +104,25 @@ jobs:
           name: verified-game-build
           path: out/game
           retention-days: 3
+  release:
+    if: inputs.publish_apk && inputs.engine == 'godot'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-game-build
+          path: build
+      - name: Publish verified APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=build/game-arm64-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; gameplay acceptance pending."
   report:
     if: always() && inputs.job_id != ''
     needs: [generate, verify]
