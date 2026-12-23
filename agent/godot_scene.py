@@ -5,7 +5,9 @@ from pathlib import Path
 def analyze(root):
     root = Path(root)
     issues = []
-    for scene in sorted((root / "src").rglob("*.tscn")):
+    for scene in sorted(root.rglob("*.tscn")):
+        if any(part.startswith(".") for part in scene.relative_to(root).parts):
+            continue
         resources = {}
         nodes = {}
         types = {}
