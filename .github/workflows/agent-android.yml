@@ -20,6 +20,9 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build Android agent
+        env:
+          AGENT_KEYSTORE_B64: ${{ secrets.AGENT_KEYSTORE_B64 }}
+          AGENT_KEYSTORE_PASSWORD: ${{ secrets.AGENT_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
@@ -31,8 +34,17 @@ jobs:
           "$BT/aapt2" link -I "$JAR" --manifest android-agent/AndroidManifest.xml -o out/unsigned.apk
           (cd out/dex && zip ../unsigned.apk classes.dex)
           "$BT/zipalign" -f 4 out/unsigned.apk out/aligned.apk
-          keytool -genkeypair -keystore out/debug.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          "$BT/apksigner" sign --ks out/debug.jks --ks-pass pass:android --key-pass pass:android --out out/GAME-DEV-AGENT.apk out/aligned.apk
+          if [ -n "$AGENT_KEYSTORE_B64" ]; then
+            : "${AGENT_KEYSTORE_PASSWORD:?Missing signing password}"
+            umask 077
+            printf '%s' "$AGENT_KEYSTORE_B64" | base64 -d > out/signing.jks
+            "$BT/apksigner" sign --ks out/signing.jks --ks-key-alias agent --ks-pass env:AGENT_KEYSTORE_PASSWORD --key-pass env:AGENT_KEYSTORE_PASSWORD --out out/GAME-DEV-AGENT.apk out/aligned.apk
+            rm -f out/signing.jks
+          else
+            echo "::warning::Temporary debug signature; not suitable for upgrades"
+            keytool -genkeypair -keystore out/debug.jks -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            "$BT/apksigner" sign --ks out/debug.jks --ks-pass pass:android --key-pass pass:android --out out/GAME-DEV-AGENT.apk out/aligned.apk
+          fi
           "$BT/apksigner" verify --print-certs out/GAME-DEV-AGENT.apk
           "$BT/aapt" dump badging out/GAME-DEV-AGENT.apk | grep "package: name='com.patarakutere.gamedevagent'"
           sha256sum out/GAME-DEV-AGENT.apk > out/GAME-DEV-AGENT.apk.sha256
