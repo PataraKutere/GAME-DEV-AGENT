@@ -3,3 +3,5 @@ First game: Crystal Arena. Offline native Godot 3D, touch controls, collect crys
 Retry after planner schema repair.
 
 Retry with explicit truncation detection and larger coder budget.
+
+Retry with bounded task decomposition after passing 40 Python tests.
