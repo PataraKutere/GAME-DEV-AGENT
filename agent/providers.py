@@ -14,7 +14,7 @@ class Provider:
             "nvidia": ("https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY"),
             "ollama": ("http://127.0.0.1:11434/v1/chat/completions", None),
         }[name]
-        if name == "openrouter" and not all(m.endswith(":free") for m in self.models.values()):
+        if name == "openrouter" and not all(m.endswith(":free") or m == "openrouter/free" for m in self.models.values()):
             raise ValueError("OpenRouter requires explicit :free models")
         self.key = os.getenv(key, "") if key else ""
         if key and not self.key:
@@ -50,6 +50,9 @@ class ModelRouter:
                 continue
             planner = os.getenv(prefix + '_PLANNER_MODEL')
             coder = os.getenv(prefix + '_CODER_MODEL')
+            if name == "openrouter":
+                planner = planner or "openrouter/free"
+                coder = coder or "openrouter/free"
             if not planner or not coder:
                 continue
             try:
