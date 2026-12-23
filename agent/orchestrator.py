@@ -1,6 +1,6 @@
 import argparse,json,subprocess,shutil
 from pathlib import Path
-from .providers import Provider, ModelRouter
+from .providers import Provider, ModelRouter, QuotaDeferred
 from .planner import plan,decode
 from .context import collect
 from .patch import apply_blocks
@@ -38,6 +38,9 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         tasks=None
     try:
         if tasks is None: tasks=plan(provider,root,idea,engine)
+    except QuotaDeferred as exc:
+        report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":str(exc)}]))
+        return False
     except (ValueError,RuntimeError) as exc:
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
         return False
@@ -64,6 +67,12 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                 git(root,"commit","-m",task["title"][:100])
                 results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures})
                 break
+            except QuotaDeferred as e:
+                git(root,"reset","--hard",base)
+                git(root,"clean","-fd","--","src")
+                results.append({"task":task,"status":"deferred","error":str(e)})
+                report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+                return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
                 if isinstance(e, (ValueError, json.JSONDecodeError)):
