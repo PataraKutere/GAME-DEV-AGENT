@@ -47,6 +47,7 @@ def main():
     p.add_argument("--idea",required=True);p.add_argument("--provider",choices=["auto","gemini","openrouter","nvidia","ollama"],required=True)
     p.add_argument("--planner",required=True);p.add_argument("--coder",required=True);p.add_argument("--output",required=True)
     p.add_argument("--resume",action="store_true",help="Continue a clean existing local game repository")
+    p.add_argument("--rounds",type=int,choices=range(1,4),default=1)
     a=p.parse_args()
     root=Path(a.output).resolve()
     if a.resume:
@@ -61,6 +62,9 @@ def main():
         git(root,"add",".");git(root,"commit","-m","Initial engine template")
     provider=ModelRouter() if a.provider=="auto" else Provider(a.provider,a.planner,a.coder)
     report=root.parent/(root.name+"-report.json")
-    if not develop(provider,root,a.idea,a.engine,report): raise SystemExit(1)
+    for round_number in range(1,a.rounds+1):
+        round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
+        instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
+        if not develop(provider,root,instruction,a.engine,round_report): raise SystemExit(1)
 
 if __name__=="__main__": main()
