@@ -71,6 +71,14 @@ jobs:
           path: out
           run-id: 51444564403
           github-token: ${{ github.token }}
+      - name: Restore repaired source checkpoint
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
+        uses: actions/download-artifact@v4
+        with:
+          name: repair-checkpoint
+          path: out
+          run-id: 51444917130
+          github-token: ${{ github.token }}
       - name: Generate scoped patches
         if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
         env:
@@ -150,7 +158,7 @@ jobs:
                 exit 0
               fi
               if [ "$attempt" = 3 ]; then exit 1; fi
-              python -m agent.orchestrator --engine godot --idea "Repair only the reported build errors; preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"
+              python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"
               cp out/game-report.json "diagnostics/repair-$attempt.json"
             done
           else
