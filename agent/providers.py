@@ -27,7 +27,7 @@ class Provider:
         self.calls += 1
         body = {"model": self.models[role], "messages": [
             {"role":"system","content":system}, {"role":"user","content":prompt}],
-            "temperature":0.1, "max_tokens":4096, "stream":False}
+            "temperature":0.1, "max_tokens":8192 if role=="code" else 4096, "stream":False}
         headers = {"Content-Type":"application/json"}
         if self.key: headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.url, json.dumps(body).encode(), headers, method="POST")
@@ -36,8 +36,10 @@ class Provider:
                 result=json.load(res)
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"Provider HTTP {e.code}; stopped, no paid fallback") from None
-        content=result["choices"][0]["message"]["content"]
-        if not isinstance(content,str): raise ValueError("Empty model response")
+        choice=result["choices"][0]
+        if choice.get("finish_reason")=="length": raise ValueError("Truncated model response; use smaller edits")
+        content=choice["message"]["content"]
+        if not isinstance(content,str) or not content.strip(): raise ValueError("Empty model response")
         return content
 
 class ModelRouter:
