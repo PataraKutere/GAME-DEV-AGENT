@@ -9,6 +9,23 @@ from .verifier import verify
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
 
+def split_task(provider,root,task,engine):
+    children=decode(provider.ask("plan","Divide the supplied task into exactly two sequential, smaller implementation tasks. Return JSON array of objects with title, acceptance, files. Each child must require a small independent edit, preserve existing behavior, and use only parent file paths. Together cover the parent acceptance criteria.",
+        json.dumps({"task":task,"engine":engine,"context":collect(root,task["files"])},ensure_ascii=False)))
+    if not isinstance(children,list) or len(children)!=2:
+        raise ValueError("Expected two subtasks")
+    for child in children:
+        if not isinstance(child,dict) or not all(isinstance(child.get(k),str) and child[k].strip() for k in ("title","acceptance")):
+            raise ValueError("Invalid subtask")
+        files=child.get("files")
+        if not isinstance(files,list) or not files or any(not isinstance(p,str) or p not in task["files"] for p in files):
+            raise ValueError("Subtask exceeds parent scope")
+        if child["acceptance"]==task["acceptance"] or len(child["acceptance"])>2000 or len(child["title"])>100:
+            raise ValueError("Subtask must be narrower")
+    if children[0]["acceptance"]==children[1]["acceptance"]:
+        raise ValueError("Duplicate subtasks")
+    return children
+
 def develop(provider,root,idea,engine,report):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
     try:
@@ -17,7 +34,10 @@ def develop(provider,root,idea,engine,report):
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
         return False
     results=[]
-    for task in tasks:
+    pending=[(task,0) for task in tasks]
+    split_budget=5
+    while pending:
+        task,depth=pending.pop(0)
         base=git(root,"rev-parse","HEAD").strip()
         error=""
         failures=[]
@@ -43,6 +63,16 @@ def develop(provider,root,idea,engine,report):
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
         else:
+            if split_budget and depth<2 and any("truncat" in x["error"].lower() or "json" in x["error"].lower() for x in failures):
+                split_budget-=1
+                try:
+                    children=split_task(provider,root,task,engine)
+                except (ValueError,RuntimeError,TypeError,KeyError) as exc:
+                    error += "\\nSplit failed: "+str(exc)[:500]
+                else:
+                    results.append({"task":task,"status":"split","children":children,"previous_failures":failures})
+                    pending[0:0]=[(child,depth+1) for child in children]
+                    continue
             results.append({"task":task,"status":"failed","error":error,"previous_failures":failures})
             report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
             return False
