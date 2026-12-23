@@ -173,7 +173,11 @@ jobs:
           apk=build/game-arm64-debug.apk
           test -s "$apk"
           unzip -tq "$apk"
-          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; gameplay acceptance pending."
+          test -s "$apk.sha256"
+          expected=$(cut -d " " -f1 "$apk.sha256")
+          actual=$(sha256sum "$apk" | cut -d " " -f1)
+          test "$expected" = "$actual"
+          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; gameplay acceptance pending."
   report:
     if: always() && inputs.job_id != ''
     needs: [generate, verify]
