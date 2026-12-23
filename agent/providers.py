@@ -68,6 +68,14 @@ class ModelRouter:
                 self.providers.append(Provider(name, planner, coder))
             except ValueError:
                 continue
+        if os.getenv("OPENROUTER_API_KEY"):
+            for model in os.getenv("OPENROUTER_FREE_FALLBACK_MODELS", "").split(",")[:3]:
+                model = model.strip()
+                if not model or not model.endswith(":free"):
+                    continue
+                if any(p.name == "openrouter" and p.models == {"plan":model,"code":model} for p in self.providers):
+                    continue
+                self.providers.append(Provider("openrouter", model, model))
         if not self.providers:
             raise ValueError('No explicitly configured free AI provider')
         self.calls = 0
