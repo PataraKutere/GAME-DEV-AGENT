@@ -82,7 +82,7 @@ class ModelRouter:
                 try:
                     return provider.ask(role, system, prompt)
                 except (TransientProviderError, OSError) as exc:
-                    failures.append(type(exc).__name__)
+                    failures.append(str(exc) if isinstance(exc, TransientProviderError) else type(exc).__name__)
                     if attempt == 0 and self.calls < 25:
                         time.sleep(2)
                         continue
