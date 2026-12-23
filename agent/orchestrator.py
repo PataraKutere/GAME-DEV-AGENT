@@ -48,8 +48,15 @@ def main():
     p.add_argument("--planner",required=True);p.add_argument("--coder",required=True);p.add_argument("--output",required=True)
     p.add_argument("--resume",action="store_true",help="Continue a clean existing local game repository")
     p.add_argument("--rounds",type=int,choices=range(1,4),default=1)
+    p.add_argument("--repository",help="GitHub owner/repository to clone")
+    p.add_argument("--branch",default="main")
     a=p.parse_args()
     root=Path(a.output).resolve()
+    if a.repository:
+        if a.resume: raise SystemExit("Choose clone or resume, not both")
+        from .remote import clone
+        clone(a.repository,a.branch,root)
+        a.resume=True
     if a.resume:
         if not (root/".git").is_dir() or not (root/"src").is_dir():
             raise SystemExit("Resume requires an existing game repository with src/")
