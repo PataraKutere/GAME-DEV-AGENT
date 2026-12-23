@@ -4,6 +4,8 @@ from agent.context import allowed,collect
 from agent.patch import apply_blocks
 from agent.orchestrator import develop,git
 from agent.providers import Provider
+from agent.verifier import verify
+from agent.planner import plan
 
 class Fake:
     def __init__(self): self.n=0
@@ -52,6 +54,7 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(develop(Repair(),self.root,"test","canvas",report))
         r=json.loads(report.read_text())
         self.assertEqual(r[0]["attempt"],2)
+        self.assertEqual(len(r[0]["previous_failures"]),1)
         self.assertEqual(r[0]["status"],"static_pass")
         self.assertIn("x:200",(self.root/"src/state.js").read_text())
         self.assertEqual(git(self.root,"status","--porcelain").strip(),"")
@@ -64,4 +67,15 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(develop(Broken(),self.root,"test","canvas",Path(self.temp.name)/"report.json"))
         self.assertEqual(before,git(self.root,"rev-parse","HEAD"))
         self.assertEqual(git(self.root,"status","--porcelain").strip(),"")
+    def test_invalid_edit_schema(self):
+        with self.assertRaises(ValueError): apply_blocks(self.root,[None],["src/state.js"])
+    def test_invalid_json(self):
+        (self.root/"src/bad.json").write_text("{")
+        self.assertFalse(verify(self.root,"canvas")[0])
+    def test_unknown_engine(self):
+        self.assertFalse(verify(self.root,"unknown")[0])
+    def test_invalid_plan_object(self):
+        class Invalid:
+            def ask(self,*args): return "[null]"
+        with self.assertRaises(ValueError): plan(Invalid(),self.root,"test","canvas")
 if __name__=="__main__": unittest.main()
