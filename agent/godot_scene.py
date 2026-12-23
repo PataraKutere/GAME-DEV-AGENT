@@ -8,6 +8,7 @@ def analyze(root):
     for scene in sorted((root / "src").rglob("*.tscn")):
         resources = {}
         nodes = {}
+        types = {}
         current = None
         for line in scene.read_text(encoding="utf-8").splitlines():
             if line.startswith("[ext_resource "):
@@ -19,6 +20,7 @@ def analyze(root):
                 parent = attrs.get("parent")
                 current = "." if parent is None else (attrs["name"] if parent == "." else parent + "/" + attrs["name"])
                 nodes[current] = None
+                types[current] = attrs.get('type', '')
             elif line.startswith("["):
                 current = None
             elif current is not None:
@@ -31,7 +33,9 @@ def analyze(root):
             path = root / script[6:]
             if not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
                 continue
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            source = path.read_text(encoding='utf-8')
+            dynamic_names = set(re.findall(r'\\.name\\s*=\\s*["\']([^"\']+)["\']', source))
+            for number, line in enumerate(source.splitlines(), 1):
                 if line.lstrip().startswith("#"):
                     continue
                 for ref in re.findall(r'\$"([^"]+)"|\$([\w/]+)|(?<![\w.])get_node\("([^"]+)"\)', line):
@@ -39,6 +43,10 @@ def analyze(root):
                     if target.startswith(("/", "%")) or ".." in target:
                         continue
                     full = target if node == "." else node + "/" + target
-                    if full not in nodes:
+                    if full not in nodes and target in dynamic_names:
+                        issues.append(f'{scene.name}: {path.name}:{number}: dynamic node {target}; verify add_child order at runtime')
+                    elif full in types and types[full] and re.search(r'\\.instantiate\\s*\\(', line):
+                        issues.append(f'{scene.name}: {path.name}:{number}: {target} is a {types[full]} node, not a PackedScene')
+                    elif full not in nodes:
                         issues.append(f"{scene.name}: {path.name}:{number}: unresolved node {target} (may be dynamic)")
     return issues
