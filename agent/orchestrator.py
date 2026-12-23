@@ -16,6 +16,7 @@ def develop(provider,root,idea,engine,report):
     for task in tasks:
         base=git(root,"rev-parse","HEAD").strip()
         error=""
+        failures=[]
         for attempt in range(3):
             try:
                 context=collect(root,task["files"])
@@ -26,14 +27,15 @@ def develop(provider,root,idea,engine,report):
                 if not ok: raise ValueError(error)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error})
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures})
                 break
             except (ValueError,KeyError,TypeError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
+                failures.append({"attempt":attempt+1,"error":error})
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
         else:
-            results.append({"task":task,"status":"failed","error":error})
+            results.append({"task":task,"status":"failed","error":error,"previous_failures":failures})
             report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
             return False
         report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
