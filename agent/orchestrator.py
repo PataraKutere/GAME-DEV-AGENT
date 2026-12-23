@@ -1,0 +1,57 @@
+import argparse,json,subprocess,shutil
+from pathlib import Path
+from .providers import Provider, ModelRouter
+from .planner import plan,decode
+from .context import collect
+from .patch import apply_blocks
+from .verifier import verify
+
+def git(root,*args):
+    return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
+
+def develop(provider,root,idea,engine,report):
+    if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
+    tasks=plan(provider,root,idea,engine)
+    results=[]
+    for task in tasks:
+        base=git(root,"rev-parse","HEAD").strip()
+        error=""
+        for attempt in range(3):
+            try:
+                context=collect(root,task["files"])
+                reply=provider.ask("code","Return JSON array of {path,old,new}. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. No commands. Preserve API contract. End code in newline.",
+                    json.dumps({"idea":idea,"task":task,"context":context,"previous_error":error},ensure_ascii=False))
+                apply_blocks(root,decode(reply),task["files"])
+                ok,error=verify(root,engine)
+                if not ok: raise ValueError(error)
+                git(root,"add","src")
+                git(root,"commit","-m",task["title"][:100])
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error})
+                break
+            except (ValueError,KeyError,TypeError,subprocess.SubprocessError,RuntimeError) as e:
+                error=str(e)[-4500:]
+                git(root,"reset","--hard",base)
+                git(root,"clean","-fd","--","src")
+        else:
+            results.append({"task":task,"status":"failed","error":error})
+            report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+            return False
+        report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+    return True
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--engine",choices=["canvas","three","godot"],required=True)
+    p.add_argument("--idea",required=True);p.add_argument("--provider",choices=["auto","gemini","openrouter","nvidia","ollama"],required=True)
+    p.add_argument("--planner",required=True);p.add_argument("--coder",required=True);p.add_argument("--output",required=True)
+    a=p.parse_args()
+    root=Path(a.output).resolve()
+    if root.exists(): raise SystemExit("Output already exists")
+    shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
+    git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","Game Dev Agent")
+    git(root,"add",".");git(root,"commit","-m","Initial engine template")
+    provider=ModelRouter() if a.provider=="auto" else Provider(a.provider,a.planner,a.coder)
+    report=root.parent/(root.name+"-report.json")
+    if not develop(provider,root,a.idea,a.engine,report): raise SystemExit(1)
+
+if __name__=="__main__": main()

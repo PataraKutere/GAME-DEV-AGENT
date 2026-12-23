@@ -1,0 +1,68 @@
+"""Free-tier provider adapters. No automatic paid fallback."""
+import json, os, urllib.request, urllib.error
+
+class Provider:
+    def __init__(self, name, planner, coder):
+        self.name, self.models = name, {"plan": planner, "code": coder}
+        self.url, key = {
+            "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
+            "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
+            "nvidia": ("https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY"),
+            "ollama": ("http://127.0.0.1:11434/v1/chat/completions", None),
+        }[name]
+        if name == "openrouter" and not all(m.endswith(":free") for m in self.models.values()):
+            raise ValueError("OpenRouter requires explicit :free models")
+        self.key = os.getenv(key, "") if key else ""
+        if key and not self.key:
+            raise ValueError(f"Missing {key}")
+        self.calls = 0
+
+    def ask(self, role, system, prompt):
+        if self.calls >= 25:
+            raise RuntimeError("AI call limit reached")
+        self.calls += 1
+        body = {"model": self.models[role], "messages": [
+            {"role":"system","content":system}, {"role":"user","content":prompt}],
+            "temperature":0.1, "max_tokens":4096, "stream":False}
+        headers = {"Content-Type":"application/json"}
+        if self.key: headers["Authorization"] = "Bearer " + self.key
+        req = urllib.request.Request(self.url, json.dumps(body).encode(), headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as res:
+                result=json.load(res)
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(f"Provider HTTP {e.code}; stopped, no paid fallback") from None
+        content=result["choices"][0]["message"]["content"]
+        if not isinstance(content,str): raise ValueError("Empty model response")
+        return content
+
+class ModelRouter:
+    """Select explicitly configured free providers; never infer paid eligibility."""
+    def __init__(self):
+        self.providers = []
+        for name in ('openrouter', 'gemini', 'nvidia'):
+            prefix = name.upper()
+            if name != 'openrouter' and os.getenv(prefix + '_FREE_ONLY') != '1':
+                continue
+            planner = os.getenv(prefix + '_PLANNER_MODEL')
+            coder = os.getenv(prefix + '_CODER_MODEL')
+            if not planner or not coder:
+                continue
+            try:
+                self.providers.append(Provider(name, planner, coder))
+            except ValueError:
+                continue
+        if not self.providers:
+            raise ValueError('No explicitly configured free AI provider')
+        self.calls = 0
+
+    def ask(self, role, system, prompt):
+        for provider in self.providers:
+            if self.calls >= 25:
+                raise RuntimeError('Router call limit reached')
+            self.calls += 1
+            try:
+                return provider.ask(role, system, prompt)
+            except (RuntimeError, OSError):
+                continue
+        raise RuntimeError('All configured free providers unavailable')

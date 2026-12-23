@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+project="$(realpath "$1")"
+version=4.8-stable
+version_dir=4.8.stable
+base="https://github.com/godotengine/godot-builds/releases/download/$version"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+curl --fail --location --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "$tmp/godot.zip"
+unzip -q "$tmp/godot.zip" -d "$tmp"
+godot="$tmp/Godot_v${version}_linux.x86_64"
+"$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
+! grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/import.log"
+"$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
+! grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/run.log"
+# Export debug APK using matching official templates and runner SDK.
+curl --fail --location --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
+unzip -q "$tmp/templates.zip" -d "$tmp"
+mkdir -p "$HOME/.local/share/godot/export_templates/$version_dir"
+cp -a "$tmp/templates/." "$HOME/.local/share/godot/export_templates/$version_dir/"
+: "${ANDROID_HOME:?Android SDK required}"
+: "${JAVA_HOME:?Java SDK required}"
+mkdir -p "$HOME/.config/godot" "$HOME/.android"
+keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug' || test -f "$HOME/.android/debug.keystore"
+cat > "$HOME/.config/godot/editor_settings-4.8.tres" <<SETTINGS
+[gd_resource type="EditorSettings" format=3]
+[resource]
+export/android/android_sdk_path = "$ANDROID_HOME"
+export/android/java_sdk_path = "$JAVA_HOME"
+export/android/debug_keystore = "$HOME/.android/debug.keystore"
+export/android/debug_keystore_user = "androiddebugkey"
+export/android/debug_keystore_pass = "android"
+SETTINGS
+"$godot" --headless --path "$project" --export-debug "Android ARM64" "$project/game-arm64-debug.apk" 2>&1 | tee "$tmp/export.log"
+test -s "$project/game-arm64-debug.apk"
+unzip -l "$project/game-arm64-debug.apk" | grep -q 'lib/arm64-v8a/'

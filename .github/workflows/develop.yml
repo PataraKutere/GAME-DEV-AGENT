@@ -1,0 +1,112 @@
+name: Oyun geliştir
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Panel görev kimliği (isteğe bağlı)
+        required: false
+        type: string
+      idea:
+        description: Oyun talimatı
+        required: true
+        type: string
+      engine:
+        description: Oyun motoru
+        type: choice
+        options: [canvas, three, godot]
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: game-agent
+  cancel-in-progress: false
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IDEA: ${{ inputs.idea }}
+      ENGINE: ${{ inputs.engine }}
+      JOB_ID: ${{ inputs.job_id }}
+      PROVIDER: ${{ vars.AI_PROVIDER }}
+      PLANNER: ${{ vars.PLANNER_MODEL }}
+      CODER: ${{ vars.CODER_MODEL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate scoped patches
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generated-source
+          path: |
+            out/game
+            out/game-report.json
+          retention-days: 3
+  verify:
+    needs: generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: generated-source
+          path: out
+      - name: Verify syntax and build
+        env:
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          if [ "$ENGINE" = godot ]; then
+            bash scripts/godot-ci.sh out/game
+          else
+            if [ "$ENGINE" = three ]; then (cd out/game && npm install --ignore-scripts --no-audit --no-fund && npm run build); dir=out/game/dist
+            else dir=out/game; fi
+            npm install --prefix /tmp/gda-test --ignore-scripts --no-audit --no-fund playwright@1.51.1
+            /tmp/gda-test/node_modules/.bin/playwright install chromium
+            python -m http.server 8080 --bind 127.0.0.1 --directory "$dir" &
+            server=$!
+            trap 'kill "$server" || true' EXIT
+            PLAYWRIGHT_MODULE=/tmp/gda-test/node_modules/playwright node scripts/browser-smoke.cjs
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-game-build
+          path: out/game
+          retention-days: 3
+  report:
+    if: always() && inputs.job_id != ''
+    needs: [generate, verify]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Report honest status
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          GENERATE: ${{ needs.generate.result }}
+          VERIFY: ${{ needs.verify.result }}
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request
+          if not os.environ['RUNNER_TOKEN'] or not os.environ['PANEL_URL']: raise SystemExit('Panel callback not configured')
+          ok=os.environ['GENERATE']=='success' and os.environ['VERIFY']=='success'
+          data={'id':os.environ['JOB_ID'],'status':'static_pass' if ok else 'failed','detail':'Build and smoke checks passed; gameplay acceptance pending' if ok else 'Generation or verification unsuccessful','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
+          req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
+          print(urllib.request.urlopen(req,timeout=30).status)
+          PY

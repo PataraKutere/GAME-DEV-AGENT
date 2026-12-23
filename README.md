@@ -1,1 +1,35 @@
-# GAME-DEV-AGENT
+# GAME DEV AGENT v0.1.0 — cloud-first MVP
+
+Bu sürüm, gerçek AI sağlayıcı adaptörleri, sınırlı plan/bağlam/patch motoru, statik doğrulama ve geri alma döngüsü içerir. Canlı AI yanıtıyla uçtan uca çalıştırma ve gerçek APK henüz doğrulanmamıştır. Her AI görevi için yeni bir oyun şablonu açılır. Mevcut oyunlarda oturumlar arası devam etme henüz yoktur.
+
+## Telefon üzerinden
+
+1. https://game-dev-agent.pages.dev/ adresinde panel anahtarınızla görev kaydedin. Worker alternatif adresi: https://game-dev-agent.28berat28.workers.dev/
+2. GitHub'da PataraKutere/GAME-DEV-AGENT özel deposunu oluşturun; bu kaynak arşivini aktarın (zip dosyasını tek dosya olarak değil, içindeki kaynakları yükleyin).
+3. GitHub Actions > Settings / Secrets and variables / Actions: kullanacağınız tek ücretsiz sağlayıcıya ait secret ekleyin: GEMINI_API_KEY, OPENROUTER_API_KEY veya NVIDIA_API_KEY. Ollama yerel kullanım içindir. Ücretli faturalandırmayı etkinleştirmeyin. Ücretsiz kullanım uygunluğunu hesabınızda doğrulayın.
+4. Actions variables: AI_PROVIDER (gemini/openrouter/nvidia), PLANNER_MODEL, CODER_MODEL (sağlayıcı hesabınızda uygun ücretsiz tam model adları), PANEL_URL (Worker adresi).
+5. Panelden GitHub başlatma için yalnızca bu depoda Actions write yetkili fine-grained token oluşturun ve Cloudflare Worker settings > Variables and Secrets altında GITHUB_TOKEN olarak ekleyin. Token'ı kaynak dosyasına veya URL'ye yazmayın.
+6. Bağımsız rastgele RUNNER_TOKEN belirleyin. Hem GitHub Actions secret hem de Worker secret olarak kaydedin. Panel anahtarından ayrı tutun.
+7. GitHub Actions > Oyun geliştir > Run workflow ile elle başlatabilir veya yeni görevi panelden gönderebilirsiniz. Önceden bağlantısız kuyruklanan görevler otomatik başlamaz; bağlantı kurulunca yeni görev oluşturun.
+8. Actions çıktısında üretilen kaynak, rapor ve varsa doğrulanan oyun/APK artifact bulunur. İş akışları ücretsiz kota bitince durabilecek şekilde kendi hesabınızın harcama sınırını sıfırda tutun. Otomatik zamanlanmış çalıştırma yok.
+
+## Mimari
+
+- Planner: en fazla 5 sıralı görev, en fazla 5 izinli dosya/görev.
+- Coder: JSON tam eşleşen blok değiştirme; git diff ve git apply --check. Yeni dosyalar için boş old alanı.
+- Context: sadece görev dosyaları ve dosya ağacı; 24K karakter bütçesi.
+- Self-heal: hata stderr/context ile en fazla 3 deneme; başarısız düzenlemeler Git ile geri alınır. En fazla 25 AI çağrısı.
+- Model Router: plan ve kod rolleri için farklı model adları, otomatik ücretli fallback yok. OpenRouter yalnızca :free modeller. Gemini/NVIDIA fiyat durumunu hesap sahibi garanti etmelidir.
+- AI içeren işte JS syntax kontrolü çalışır; yeni kod doğrudan çalıştırılmaz. Ayrı secrets olmayan ve yazma yetkisiz CI job'ında tarayıcı smoke testleri veya Godot headless/export yapılması amaçlanır. Oyunların mekanik kabul kriterleri henüz otomatik ölçülmez.
+- Her başarılı statik değişiklik geçici oyun Git deposuna commit edilir. Üretilen proje artifact olarak taşınır; uzak oyun repo commit/push henüz yoktur.
+- Cloudflare D1 kayıtları, Worker kimlik doğrulaması, Pages sabit Worker proxy, Türkçe mobil panel. Panel ve runner anahtarları ayrı tutulur.
+
+## Test
+`python -m unittest discover -s tests -v`
+`node --test tests/worker.test.mjs`
+
+Godot şablonu yerel headless Godot 4.8 ile açıldı. Android ARM64 export preset ve CI denemesi vardır, gerçek export için SDK ve matching templates gerekir. Three.js bağımlılıkları ve Playwright CI testi henüz gerçek Actions üzerinde çalıştırılmadı. Geliştirme ortamında Chromium binary mevcut olmadığından tarayıcı smoke çalıştırılamadı.
+
+## Kısıtlar
+
+Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kurulmadan otomatik oyun üretimi başlamaz. Kullanıcının PC'si gerekmez. Üretilen oyun çıktısında güvenilirliği artırmak için ayrı izolasyon, runtime hata geri beslemesi, gerçek gameplay testleri, sürüm devamlılığı, otomatik commit/push ve varlık lisans kontrolü ileride eklenmelidir. Kaynak kodu kontrol edilmeden halka açık web'e yayınlama yok. Debug APK üretim için uygun değildir.
