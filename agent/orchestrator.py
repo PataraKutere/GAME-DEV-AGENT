@@ -46,12 +46,19 @@ def main():
     p.add_argument("--engine",choices=["canvas","three","godot"],required=True)
     p.add_argument("--idea",required=True);p.add_argument("--provider",choices=["auto","gemini","openrouter","nvidia","ollama"],required=True)
     p.add_argument("--planner",required=True);p.add_argument("--coder",required=True);p.add_argument("--output",required=True)
+    p.add_argument("--resume",action="store_true",help="Continue a clean existing local game repository")
     a=p.parse_args()
     root=Path(a.output).resolve()
-    if root.exists(): raise SystemExit("Output already exists")
-    shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
-    git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","Game Dev Agent")
-    git(root,"add",".");git(root,"commit","-m","Initial engine template")
+    if a.resume:
+        if not (root/".git").is_dir() or not (root/"src").is_dir():
+            raise SystemExit("Resume requires an existing game repository with src/")
+        if git(root,"status","--porcelain").strip():
+            raise SystemExit("Resume requires a clean workspace")
+    else:
+        if root.exists(): raise SystemExit("Output already exists")
+        shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
+        git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","Game Dev Agent")
+        git(root,"add",".");git(root,"commit","-m","Initial engine template")
     provider=ModelRouter() if a.provider=="auto" else Provider(a.provider,a.planner,a.coder)
     report=root.parent/(root.name+"-report.json")
     if not develop(provider,root,a.idea,a.engine,report): raise SystemExit(1)
