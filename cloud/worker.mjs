@@ -12,7 +12,7 @@ async function authorized(request,secret){
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.0',configured:!!env.PANEL_TOKEN,dispatch:!!env.GITHUB_TOKEN});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.3',configured:!!env.PANEL_TOKEN,dispatch:!!env.GITHUB_TOKEN});
  try{
    if(path==='/api/report'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -24,6 +24,10 @@ export default {async fetch(request,env){
    if(!path.startsWith('/api/'))return json({error:'Bulunamadı'},404);
    if(!env.PANEL_TOKEN)return json({error:'Cloudflare üzerinden PANEL_TOKEN ayarlanmalı.'},503);
    if(!await authorized(request,env.PANEL_TOKEN))return json({error:'Geçersiz anahtar'},401);
+   if(path==='/api/summary'&&method==='GET'){
+     const r=await env.DB.prepare('SELECT status, COUNT(*) AS count FROM jobs GROUP BY status').all();
+     return json({counts:r.results});
+   }
    if(path==='/api/jobs'&&method==='GET'){const r=await env.DB.prepare('SELECT * FROM jobs ORDER BY created DESC LIMIT 50').all();return json({jobs:r.results});}
    if(path==='/api/jobs'&&method==='POST'){
      const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);
