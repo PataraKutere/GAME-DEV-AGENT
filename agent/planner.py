@@ -11,13 +11,13 @@ def _plan_once(provider, root, idea, engine, error):
     tasks=decode(provider.ask("plan","You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Return 1-3 tiny sequential tasks. Keep each acceptance under 120 characters and prefer one file per task. Do not explain or reason in the response. Each task: title, acceptance, files (prefer one path under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
         json.dumps({"idea":idea,"engine":engine,"tree":tree(root),"previous_error":error},ensure_ascii=False)))
     if isinstance(tasks,dict) and set(tasks)=={"tasks"}: tasks=tasks["tasks"]
-    if not isinstance(tasks,list) or not 1<=len(tasks)<=5: raise ValueError("Invalid plan")
+    if not isinstance(tasks,list) or not 1<=len(tasks)<=3: raise ValueError("Invalid plan")
     for t in tasks:
         if not isinstance(t, dict): raise ValueError("Invalid task object")
         if not all(isinstance(t.get(k),str) and t[k].strip() for k in ("title","acceptance")): raise ValueError("Invalid task")
         if not isinstance(t.get("files"),list) or not 1<=len(t["files"])<=5 or not all(isinstance(p,str) and allowed(p) for p in t["files"]): raise ValueError("Invalid task scope")
         if len(set(t["files"])) != len(t["files"]): raise ValueError("Duplicate task paths")
-        if len(t["title"]) > 100 or len(t["acceptance"]) > 2000: raise ValueError("Task text too long")
+        if len(t["title"]) > 100 or len(t["acceptance"]) > 120: raise ValueError("Task text too long")
     return tasks
 
 
