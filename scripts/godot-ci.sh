@@ -6,19 +6,19 @@ version_dir=4.8.stable
 base="https://github.com/godotengine/godot-builds/releases/download/$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl --fail --location --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "$tmp/godot.zip"
+curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "$tmp/godot.zip"
 unzip -q "$tmp/godot.zip" -d "$tmp"
 godot="$tmp/Godot_v${version}_linux.x86_64"
-"$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
-if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/import.log"; then exit 1; fi
-"$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
-if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/run.log"; then exit 1; fi
+timeout 180 "$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
+if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/import.log"; then exit 1; fi
+timeout 180 "$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
+if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/run.log"; then exit 1; fi
 while IFS= read -r -d '' script; do
-    "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
-    if grep -Ei 'SCRIPT ERROR|Parse Error' "$tmp/check.log"; then exit 1; fi
+    timeout 180 "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
+    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/check.log"; then exit 1; fi
 done < <(find "$project/src" -type f -name '*.gd' -print0)
 # Export debug APK using matching official templates and runner SDK.
-curl --fail --location --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
+curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
 unzip -q "$tmp/templates.zip" -d "$tmp"
 mkdir -p "$HOME/.local/share/godot/export_templates/$version_dir"
 cp -a "$tmp/templates/." "$HOME/.local/share/godot/export_templates/$version_dir/"
@@ -35,7 +35,7 @@ export/android/debug_keystore = "$HOME/.android/debug.keystore"
 export/android/debug_keystore_user = "androiddebugkey"
 export/android/debug_keystore_pass = "android"
 SETTINGS
-"$godot" --headless --path "$project" --export-debug "Android ARM64" "$project/game-arm64-debug.apk" 2>&1 | tee "$tmp/export.log"
+timeout 180 "$godot" --headless --path "$project" --export-debug "Android ARM64" "$project/game-arm64-debug.apk" 2>&1 | tee "$tmp/export.log"
 test -s "$project/game-arm64-debug.apk"
 unzip -tq "$project/game-arm64-debug.apk"
 unzip -Z1 "$project/game-arm64-debug.apk" > "$tmp/apk-files.txt"
