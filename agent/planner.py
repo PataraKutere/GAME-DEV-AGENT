@@ -8,7 +8,7 @@ def decode(text):
     return json.loads(value)
 
 def _plan_once(provider, root, idea, engine, error):
-    tasks=decode(provider.ask("plan","You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Split into 1-5 sequential tasks. Each task: title, acceptance, files (1-5 paths under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
+    tasks=decode(provider.ask("plan","You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Return 1-3 tiny sequential tasks. Keep each acceptance under 120 characters and prefer one file per task. Do not explain or reason in the response. Each task: title, acceptance, files (prefer one path under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
         json.dumps({"idea":idea,"engine":engine,"tree":tree(root),"previous_error":error},ensure_ascii=False)))
     if isinstance(tasks,dict) and set(tasks)=={"tasks"}: tasks=tasks["tasks"]
     if not isinstance(tasks,list) or not 1<=len(tasks)<=5: raise ValueError("Invalid plan")
