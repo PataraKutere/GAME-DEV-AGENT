@@ -111,7 +111,8 @@ jobs:
           ENGINE: ${{ inputs.engine || 'godot' }}
         run: |
           if [ "$ENGINE" = godot ]; then
-            bash scripts/godot-ci.sh out/game
+            mkdir -p diagnostics
+            bash scripts/godot-ci.sh out/game 2>&1 | tee diagnostics/godot.log
           else
             if [ "$ENGINE" = three ]; then (cd out/game && npm install --ignore-scripts --no-audit --no-fund && npm run build); dir=out/game/dist
             else dir=out/game; fi
@@ -122,6 +123,13 @@ jobs:
             trap 'kill "$server" || true' EXIT
             PLAYWRIGHT_MODULE=/tmp/gda-test/node_modules/playwright node scripts/browser-smoke.cjs
           fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: verified-game-build
