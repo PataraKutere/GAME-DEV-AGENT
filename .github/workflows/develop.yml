@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'missions/first-game.txt'
+      - 'missions/resume-first-game.txt'
   workflow_dispatch:
     inputs:
       job_id:
@@ -41,6 +42,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   generate:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -59,7 +63,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Restore previous AI source
+        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-source
+          path: out
+          run-id: 51444564403
+          github-token: ${{ github.token }}
       - name: Generate scoped patches
+        if: github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
