@@ -4,6 +4,15 @@ import json, os, time, urllib.request, urllib.error
 class TransientProviderError(RuntimeError):
     pass
 
+def free_remaining(key):
+    req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization":"Bearer "+key})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as response:
+            remaining = json.load(response)["data"]["free_model_daily_requests"]["remaining"]
+        return remaining if type(remaining) is int and remaining >= 0 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
 class Provider:
     def __init__(self, name, planner, coder):
         if not all(isinstance(m,str) and m.strip() for m in (planner,coder)):
@@ -82,11 +91,24 @@ class ModelRouter:
 
     def ask(self, role, system, prompt):
         failures = []
+        quota_checked = False
+        quota = None
         for provider in self.providers:
+            if getattr(provider, 'name', None) == 'openrouter':
+                if not quota_checked:
+                    quota = free_remaining(provider.key)
+                    quota_checked = True
+                if quota == 0:
+                    failures.append('OpenRouter daily free quota exhausted')
+                    continue
             for attempt in range(2):
                 if self.calls >= 25:
                     raise RuntimeError('Router call limit reached')
+                if quota == 0 and getattr(provider, 'name', None) == 'openrouter':
+                    break
                 self.calls += 1
+                if quota is not None and getattr(provider, 'name', None) == 'openrouter':
+                    quota -= 1
                 try:
                     return provider.ask(role, system, prompt)
                 except (TransientProviderError, OSError) as exc:
