@@ -46,7 +46,7 @@ jobs:
       IDEA: ${{ inputs.idea }}
       ENGINE: ${{ inputs.engine }}
       JOB_ID: ${{ inputs.job_id }}
-      PROVIDER: ${{ vars.AI_PROVIDER }}
+      PROVIDER: ${{ vars.AI_PROVIDER || 'auto' }}
       PLANNER: ${{ vars.PLANNER_MODEL }}
       CODER: ${{ vars.CODER_MODEL }}
     steps:
@@ -61,7 +61,16 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
+          OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
+          GEMINI_PLANNER_MODEL: ${{ vars.GEMINI_PLANNER_MODEL }}
+          GEMINI_CODER_MODEL: ${{ vars.GEMINI_CODER_MODEL }}
+          GEMINI_FREE_ONLY: ${{ vars.GEMINI_FREE_ONLY }}
+          NVIDIA_PLANNER_MODEL: ${{ vars.NVIDIA_PLANNER_MODEL }}
+          NVIDIA_CODER_MODEL: ${{ vars.NVIDIA_CODER_MODEL }}
+          NVIDIA_FREE_ONLY: ${{ vars.NVIDIA_FREE_ONLY }}
         run: |
+          python -c 'import os; from agent.providers import Provider, ModelRouter; p=ModelRouter() if os.environ["PROVIDER"]=="auto" else Provider(os.environ["PROVIDER"],os.environ["PLANNER"],os.environ["CODER"]); print("AI configuration validated locally")'
           args=()
           if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
