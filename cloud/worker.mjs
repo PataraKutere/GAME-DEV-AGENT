@@ -12,7 +12,7 @@ async function authorized(request,secret){
 export default {async fetch(request,env){
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.3',configured:!!env.PANEL_TOKEN,dispatch:!!env.GITHUB_TOKEN});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.4',configured:!!env.PANEL_TOKEN,dispatch:!!env.GITHUB_TOKEN,runner:!!env.RUNNER_TOKEN});
  try{
    if(path==='/api/report'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -33,6 +33,7 @@ export default {async fetch(request,env){
      const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
      if(!engines.has(b.engine)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Motor ve 10–4000 karakter talimat gerekli'},400);
+     if(!env.GITHUB_TOKEN||!env.RUNNER_TOKEN)return json({error:'GitHub ve Runner bağlantıları yapılandırılmalı; görev başlatılmadı.'},503);
      const id=crypto.randomUUID();
      await env.DB.prepare('INSERT INTO jobs(id,idea,engine) VALUES(?,?,?)').bind(id,b.idea.trim(),b.engine).run();
      if(env.GITHUB_TOKEN){
@@ -40,7 +41,7 @@ export default {async fetch(request,env){
        if(r.ok){await env.DB.prepare("UPDATE jobs SET status='dispatched' WHERE id=? AND status='queued'").bind(id).run();return json({id,dispatched:true},201);}
        await env.DB.prepare('UPDATE jobs SET detail=? WHERE id=?').bind('GitHub HTTP '+r.status,id).run();
      }
-     return json({id,dispatched:false},201);
+     return json({id,dispatched:false,error:'Görev kaydedildi ancak GitHub başlatılamadı.'},502);
    }
    return json({error:'Bulunamadı'},404);
  }catch{return json({error:'Sunucu işlemi başarısız'},500);}
