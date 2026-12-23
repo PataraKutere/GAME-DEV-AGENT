@@ -3,6 +3,10 @@ import json, os, urllib.request, urllib.error
 
 class Provider:
     def __init__(self, name, planner, coder):
+        if not all(isinstance(m,str) and m.strip() for m in (planner,coder)):
+            raise ValueError("Both model identifiers are required")
+        if name in ("gemini","nvidia") and os.getenv(name.upper()+"_FREE_ONLY")!="1":
+            raise ValueError("Explicit free-only account confirmation required")
         self.name, self.models = name, {"plan": planner, "code": coder}
         self.url, key = {
             "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
