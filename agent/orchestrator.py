@@ -11,7 +11,11 @@ def git(root,*args):
 
 def develop(provider,root,idea,engine,report):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
-    tasks=plan(provider,root,idea,engine)
+    try:
+        tasks=plan(provider,root,idea,engine)
+    except (ValueError,RuntimeError) as exc:
+        report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
+        return False
     results=[]
     for task in tasks:
         base=git(root,"rev-parse","HEAD").strip()
