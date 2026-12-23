@@ -5,3 +5,5 @@ Retry after planner schema repair.
 Retry with explicit truncation detection and larger coder budget.
 
 Retry with bounded task decomposition after passing 40 Python tests.
+
+Retry with compact planner output and disabled OpenRouter reasoning.
