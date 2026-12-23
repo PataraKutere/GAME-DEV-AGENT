@@ -1,0 +1,34 @@
+name: Free AI smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ai-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test free-only API
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from agent.providers import Provider
+          if not os.getenv("OPENROUTER_API_KEY"):
+              raise SystemExit("OPENROUTER_API_KEY missing; configure repository secret")
+          provider = Provider("openrouter", "openrouter/free", "openrouter/free")
+          response = provider.ask("plan", "Reply with a single word.", "Say OK.")
+          if not response.strip():
+              raise SystemExit("Empty AI response")
+          print("Free AI connectivity passed")
+          PY
