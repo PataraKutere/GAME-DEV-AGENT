@@ -16,7 +16,7 @@ MAX_SRC_FILES = 12
 MAX_SRC_BYTES = 512 * 1024
 FIXED = {"main.tscn", "project.godot", "export_presets.cfg"}
 SRC_SUFFIXES = {".gd", ".tscn", ".tres", ".json"}
-FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "green-apk-proof.json", "game-runtime-probe.json")
+FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "GDA_CREATOR3D_TOUCH", "green-apk-proof.json", "game-runtime-probe.json")
 # Defense in depth for obvious external process, network and native extension
 # APIs. It is not a substitute for the existing restricted runtime namespace.
 EXTERNAL_API = re.compile(r"\bOS\s*\.\s*(?:execute(?:_with_pipe)?|create_process|create_instance|shell_open|shell_show_in_file_manager)\b|\b(?:HTTPRequest|HTTPClient|TCPServer|StreamPeerTCP|PacketPeerUDP|UDPServer|WebSocketPeer|WebSocketMultiplayerPeer|ENetMultiplayerPeer|WebRTCPeerConnection|WebRTCMultiplayerPeer|GDExtensionManager|GDExtension|JavaScriptBridge)\b|https?://",re.I)
@@ -171,7 +171,25 @@ def attach_observation(root, log, report):
     raw=json.loads(report.read_text())
     raw["creator3d_observation"]=obs
     verify_observation(root,raw)
+    touch_prefix="GDA_CREATOR3D_TOUCH "
+    touches=[line[len(touch_prefix):] for line in text.splitlines() if line.startswith(touch_prefix)]
+    if touches:
+        if len(touches)!=1 or len(touches[0])>2000:raise ValueError("Invalid touch probe output")
+        raw["creator3d_touch_observation"]=json.loads(touches[0])
+        validate_touch(raw["creator3d_touch_observation"],obs["action"])
     report.write_text(json.dumps(raw,sort_keys=True,indent=2)+"\n")
+
+def validate_touch(touch,action):
+    keys={"status","action","frames","idle_moving","touch_moving","new_moving"}
+    if not isinstance(touch,dict) or set(touch)!=keys or touch["action"]!=action or touch["status"] not in ("unsupported","no_motion","observed"):
+        raise ValueError("Invalid Creator3D screen-touch observation")
+    for k in ("frames","idle_moving","touch_moving","new_moving"):
+        if type(touch[k]) is not int or not 0<=touch[k]<=4096:raise ValueError("Invalid touch metric")
+    if touch["status"]=="unsupported":
+        if any(touch[k] for k in ("frames","idle_moving","touch_moving","new_moving")):raise ValueError("Unsupported touch was not measured")
+    elif touch["frames"]!=18 or touch["new_moving"]>touch["touch_moving"] or (touch["status"]=="observed")!=(touch["new_moving"]>0):
+        raise ValueError("Inconsistent observed touch motion")
+    return touch
 
 def verify_observation(root, raw=None):
     from .runtime_evidence import validate as runtime_validate
@@ -190,6 +208,7 @@ def verify_observation(root, raw=None):
         raise ValueError("Creator3D generic runtime observation disagrees")
     if obs["source_sha256"] != validate(root,VERSION,require_changed=True,allow_build_outputs=True):
         raise ValueError("Creator3D observed source SHA mismatch")
+    if "creator3d_touch_observation" in data:validate_touch(data["creator3d_touch_observation"],obs["action"])
     return obs
 
 def main():

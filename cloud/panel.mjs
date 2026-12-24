@@ -347,6 +347,10 @@ function appendGameplay(article,job){
   }
   box.append(results);
  }
+ if(s.touch&&Object.hasOwn({observed:1,no_motion:1,unsupported:1},s.touch.status)){
+  const labels={observed:'Ekran dokunuşuyla hareket gözlendi (Godot testi).',no_motion:'Dokunmatik düğme bulundu, hareket gözlenmedi.',unsupported:'Desteklenen dokunmatik hareket düğmesi bulunamadı; test doğrulanmadı.'};
+  box.append(element('p',labels[s.touch.status],'scope'));
+ }
  const repairLabels={accepted:'Aynı testler yeniden geçti; düzeltilen aday seçildi.',rejected:'Onarım doğrulanmadı; önceki kaynak ve APK korundu.',not_available:'Onarım için uygun düzeltme veya ücretsiz bütçe bulunamadı.',not_needed:'Ölçülen hatalı senaryo yok; onarım gerekmedi.',not_attempted:'Bu çalışma için otomatik onarım yapılmadı.'};
  if(s.repair&&Object.hasOwn(repairLabels,s.repair.state))box.append(element('p','Onarım: '+repairLabels[s.repair.state],'scope'));
  box.append(element('small','GitHub denemesi '+s.run_attempt+' · Bu, sınırlı oyun testidir; fiziksel cihaz ve tüm oynanış doğrulanmadı.','scope'));article.append(box);

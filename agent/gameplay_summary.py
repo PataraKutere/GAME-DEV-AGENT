@@ -22,8 +22,17 @@ def summarize(root,attempt):
     if "gameplay_repair_sha256" in receipt:
         r=json.loads((root/REPAIR_NAME).read_text())
         repair={"state":r["state"],"baseline":r["baseline_counts"]}
-    return {"schema":1,"run_attempt":attempt,"scope":"bounded_cases_only","candidate_sha256":e["contract"]["candidate_sha256"],
+    summary={"schema":1,"run_attempt":attempt,"scope":"bounded_cases_only","candidate_sha256":e["contract"]["candidate_sha256"],
             "evidence_sha256":receipt["gameplay_observation_sha256"],"cases":checks,"repair":repair}
+    from . import creator3d
+    if "runtime_probe_sha256" in receipt and creator3d.is_creator(root):
+        raw=json.loads((root/"game-runtime-probe.json").read_text())
+        touch=raw.get("creator3d_touch_observation")
+        if touch is not None:
+            obs=creator3d.verify_observation(root,raw)
+            touch=creator3d.validate_touch(touch,obs["action"])
+            summary["touch"]={"status":touch["status"],"action":touch["action"],"new_moving":touch["new_moving"],"runtime_sha256":receipt["runtime_probe_sha256"]}
+    return summary
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("root",type=Path);p.add_argument("--output",type=Path);p.add_argument("--attempt",type=int,default=None);a=p.parse_args()

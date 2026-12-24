@@ -37,6 +37,57 @@ func _changed(a: Dictionary, b: Dictionary) -> Dictionary:
             moved[key] = true
     return moved
 
+# Real screen-touch input to an actual Godot touchscreen movement button.
+# Unsupported custom gesture systems remain unverified, never guessed.
+func _observe_touch(scene: Node, action: String) -> Dictionary:
+    var viewport := scene.get_viewport()
+    var point := Vector2.ZERO
+    var found := false
+    for node in _nodes(scene):
+        if node is TouchScreenButton and node.is_visible_in_tree() and str(node.action) == action:
+            var center := Vector2.ZERO
+            if node.shape != null:
+                if node.shape_centered and node.texture_normal != null:
+                    center = node.texture_normal.get_size() * 0.5
+                elif not node.shape_centered and node.shape is RectangleShape2D:
+                    center = node.shape.size * 0.5
+            elif node.texture_normal != null:
+                center = node.texture_normal.get_size() * 0.5
+            else:
+                continue
+            point = node.get_global_transform_with_canvas() * center
+            if viewport.get_visible_rect().has_point(point):
+                found = true
+                break
+    if not found:
+        return {"status":"unsupported","action":action,"frames":0,"idle_moving":0,"touch_moving":0,"new_moving":0}
+    for frame in range(FRAMES):
+        await physics_frame
+    var before := _positions(scene)
+    for frame in range(FRAMES):
+        await physics_frame
+    var idle := _positions(scene)
+    var event := InputEventScreenTouch.new()
+    event.index = 0
+    event.position = point
+    event.pressed = true
+    viewport.push_input(event, true)
+    for frame in range(FRAMES):
+        await physics_frame
+    var finish := _positions(scene)
+    var released := InputEventScreenTouch.new()
+    released.index = 0
+    released.position = point
+    released.pressed = false
+    viewport.push_input(released, true)
+    var idle_motion := _changed(before,idle)
+    var touch_motion := _changed(idle,finish)
+    var newly_moving := 0
+    for key in touch_motion:
+        if before.has(key) and not idle_motion.has(key):
+            newly_moving += 1
+    return {"status":"observed" if newly_moving > 0 else "no_motion","action":action,"frames":FRAMES,"idle_moving":idle_motion.size(),"touch_moving":touch_motion.size(),"new_moving":newly_moving}
+
 func _inspect() -> void:
     if change_scene_to_file(str(ProjectSettings.get_setting("application/run/main_scene", ""))) != OK:
         printerr("Creator3D probe cannot launch scene")
@@ -99,4 +150,6 @@ func _inspect() -> void:
         quit(3)
         return
     print("GDA_CREATOR3D_PROBE ", JSON.stringify({"schema":1,"action":action,"frames_per_phase":FRAMES,"active_camera":true,"visible_meshes":meshes,"collision_shapes":collisions,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":newly_moving}))
+    var touch := await _observe_touch(scene,action)
+    print("GDA_CREATOR3D_TOUCH ", JSON.stringify(touch))
     quit(0)

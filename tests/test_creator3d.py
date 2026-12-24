@@ -184,6 +184,55 @@ class Creator3DTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_blocks(self.root,[{"path":"project.godot","old":"x","new":"y"}],["project.godot"])
 
+    def test_touch_observation_does_not_promote_unsupported_or_fake_movement(self):
+        base={"status":"unsupported","action":"move_right","frames":0,"idle_moving":0,"touch_moving":0,"new_moving":0}
+        c.validate_touch(base,"move_right")
+        with self.assertRaises(ValueError):c.validate_touch({**base,"new_moving":1},"move_right")
+        with self.assertRaises(ValueError):c.validate_touch({**base,"status":"observed","frames":18},"move_right")
+        c.validate_touch({**base,"status":"observed","frames":18,"touch_moving":1,"new_moving":1},"move_right")
+        with self.assertRaises(ValueError):c.validate_touch({**base,"status":"no_motion","frames":18,"touch_moving":1,"new_moving":1},"move_right")
+        self.set_source(FIXTURE+"\n# GDA_CREATOR3D_TOUCH forged\n")
+        with self.assertRaises(ValueError):c.validate(self.root,c.VERSION)
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
+    def test_real_viewport_screen_touch_observes_movement_and_unsupported(self):
+        runtime=Path(self.tmp.name)/"touch-home";runtime.mkdir()
+        env={**os.environ,"HOME":str(runtime),"XDG_CACHE_HOME":str(runtime),"XDG_CONFIG_HOME":str(runtime),"XDG_DATA_HOME":str(runtime)}
+        def probe():
+            r=subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts/creator3d-smoke.gd")],env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            return json.loads(next(x.split(" ",1)[1] for x in r.stdout.splitlines() if x.startswith("GDA_CREATOR3D_TOUCH ")))
+        self.set_source()
+        self.assertEqual(probe()["status"],"unsupported")
+        touch=FIXTURE.replace("var sun := DirectionalLight3D.new()", """var touch := TouchScreenButton.new()
+\tvar hit := RectangleShape2D.new()
+\thit.size = Vector2(96, 96)
+\ttouch.shape = hit
+\ttouch.shape_centered = true
+\ttouch.position = Vector2(100, 100)
+\ttouch.action = "move_right"
+\tadd_child(touch)
+\tvar sun := DirectionalLight3D.new()""")
+        self.set_source(touch)
+        observed=probe();self.assertEqual(observed["status"],"observed");self.assertGreater(observed["new_moving"],0)
+        # The exact measured touch evidence travels through source/APK provenance
+        # into the panel summary; the APK here is a receipt fixture, not a build.
+        r=subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts/runtime-probe.gd")],env=env,capture_output=True,text=True,timeout=30)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        runtime_report=self.root/"game-runtime-probe.json";runtime_report.write_text(json.dumps(from_log(r.stdout+r.stderr)))
+        t=subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts/creator3d-smoke.gd")],env=env,capture_output=True,text=True,timeout=30)
+        log=runtime/"touch.log";log.write_text(t.stdout+t.stderr);c.attach_observation(self.root,log,runtime_report)
+        from agent.gameplay_contract import NAME,unavailable
+        from agent.provenance import write_receipt
+        from agent.gameplay_summary import summarize
+        (self.root/NAME).write_text(json.dumps(unavailable(self.root)))
+        (self.root/"game-arm64-debug.apk").write_bytes(b"receipt fixture")
+        write_receipt(self.root,"godot")
+        self.assertEqual(summarize(self.root,1)["touch"]["status"],"observed")
+        # Clean fixture output before changing source to a negative case.
+        for name in (NAME,"game-arm64-debug.apk","build-provenance.json","game-runtime-probe.json"):(self.root/name).unlink()
+        self.set_source(touch.replace('touch.action = "move_right"','touch.action = "ui_left"'))
+        self.assertEqual(probe()["status"],"unsupported")
     @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
     def test_real_godot_positive_and_negative(self):
         runtime=Path(self.tmp.name)/"runtime"

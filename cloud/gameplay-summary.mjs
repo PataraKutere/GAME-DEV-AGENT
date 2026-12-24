@@ -5,7 +5,13 @@ const resultNames=['passed','failed','unverified'];
 function scalar(x){return x===null||typeof x==='boolean'||typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<=1e9||typeof x==='string'&&x.length<=160&&!/[\x00-\x1f\x7f]/.test(x);}
 export function counts(cases){return Object.fromEntries(resultNames.map(k=>[k,cases.filter(c=>c.result===k).length]));}
 export function validateGameplaySummary(s){
- if(!exact(s,['schema','run_attempt','scope','candidate_sha256','evidence_sha256','cases','repair'])||s.schema!==1||s.scope!=='bounded_cases_only'||!Number.isSafeInteger(s.run_attempt)||s.run_attempt<1||s.run_attempt>10000||!hash(s.candidate_sha256)||!hash(s.evidence_sha256)||!Array.isArray(s.cases)||s.cases.length>3)return null;
+ const keys=['schema','run_attempt','scope','candidate_sha256','evidence_sha256','cases','repair'];
+ if(s&&Object.hasOwn(s,'touch'))keys.push('touch');
+ if(!exact(s,keys)||s.schema!==1||s.scope!=='bounded_cases_only'||!Number.isSafeInteger(s.run_attempt)||s.run_attempt<1||s.run_attempt>10000||!hash(s.candidate_sha256)||!hash(s.evidence_sha256)||!Array.isArray(s.cases)||s.cases.length>3)return null;
+ if(Object.hasOwn(s,'touch')){
+  const t=s.touch;
+  if(!exact(t,['status','action','new_moving','runtime_sha256'])||!['unsupported','no_motion','observed'].includes(t.status)||!['move_right','move_left','move_forward','move_backward','ui_right','ui_left'].includes(t.action)||!Number.isInteger(t.new_moving)||t.new_moving<0||t.new_moving>4096||(t.status==='observed')!==(t.new_moving>0)||!hash(t.runtime_sha256))return null;
+ }
  const names=new Set();
  for(const c of s.cases){
   if(!exact(c,['name','result','before','after'])||typeof c.name!=='string'||!c.name.trim()||c.name.length>80||/[\x00-\x1f\x7f]/.test(c.name)||names.has(c.name)||!resultNames.includes(c.result)||!scalar(c.before)||!scalar(c.after))return null;

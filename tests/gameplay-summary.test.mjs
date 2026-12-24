@@ -13,3 +13,11 @@ test('0012 migration preserves older job row and does not fabricate summary',()=
  db.exec(readFileSync(new URL('../cloud/migrations/0012-gameplay-summary.sql',import.meta.url),'utf8'));const row=db.prepare("SELECT * FROM jobs WHERE id='old'").get();
  assert.equal(row.status,'verified');assert.equal(row.gameplay_summary_json,null);assert.equal(row.gameplay_summary_attempt,null);db.close();
 });
+test('touch report is optional and distinguishes observed, absent and no motion',()=>{
+ const touch={status:'observed',action:'move_right',new_moving:1,runtime_sha256:'c'.repeat(64)};
+ assert.ok(validateGameplaySummary({...good(),touch}));
+ assert.ok(validateGameplaySummary({...good(),touch:{...touch,status:'unsupported',new_moving:0}}));
+ assert.equal(validateGameplaySummary({...good(),touch:{...touch,status:'no_motion'}}),null);
+ assert.equal(validateGameplaySummary({...good(),touch:{...touch,runtime_sha256:'bad'}}),null);
+ assert.equal(validateGameplaySummary({...good(),touch:{...touch,status:'observed',new_moving:0}}),null);
+});
