@@ -1,8 +1,11 @@
-name: Partial native Android verification
+name: Recovered Android verification
 on:
   push:
     paths:
       - '.github/workflows/partial-android.yml'
+      - 'scripts/godot-ci.sh'
+      - 'scripts/apk-signing-cert.py'
+      - 'scripts/apk-native-check.py'
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,14 +20,18 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: generated-source
-          path: out
-          run-id: 51448434127
+          name: verified-game-build
+          path: out/game
+          run-id: 51523132293
           github-token: ${{ github.token }}
-      - run: bash scripts/godot-ci.sh out/game
+      - name: Rebuild successful repaired source without AI
+        run: |
+          test -d out/game/src
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json
+          bash scripts/godot-ci.sh out/game
       - uses: actions/upload-artifact@v4
         with:
-          name: partial-native-apk
+          name: recovered-native-apk
           path: |
             out/game/game-arm64-debug.apk
             out/game/game-arm64-debug.apk.sha256
