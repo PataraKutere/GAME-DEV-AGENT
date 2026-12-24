@@ -125,7 +125,7 @@ function appendAgentProgress(article,job){
  const labels={planning:'Plan hazırlanıyor',planned:'Plan hazır',coding:'Kod yazılıyor',task_pass:'Statik kod kontrolü geçti',split:'Görev daha küçük parçalara bölündü',paused:'Ücretsiz bütçe bekleniyor',failed:'Kod üretimi durdu',review:'AI kod incelemesi',review_correction:'AI inceleme düzeltmesi',generation_done:'Kod üretim aşaması sonuçlandı'};
  if(!Object.hasOwn(labels,p.phase))return;
  const box=element('div',undefined,'progressBox');box.append(element('p','AI: '+labels[p.phase],'step current'));
- if(p.planned>0)box.append(element('p',p.completed+' / '+p.planned+' kod adımı statik kontrolden geçti (oynanış değil)','scope'));
+ if(p.planned>0)box.append(element('p',p.completed+' / '+p.planned+' kod adımı statik kontrolden geçti (oynanış değil)'+(String(p.title||'').startsWith('Paket ')?' · Şu ana kadar planlanan adımlar':''),'scope'));
  if(p.title)box.append(element('p',String(p.title).slice(0,100)+(p.attempt?' · Deneme '+p.attempt:''),'step'));
  if(p.updated_at)box.append(element('small','AI son güncelleme: '+new Date(p.updated_at).toLocaleTimeString('tr-TR'),'scope'));
  article.append(box);

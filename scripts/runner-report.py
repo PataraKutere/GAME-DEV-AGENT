@@ -61,6 +61,26 @@ def probe_report(origin,auth,opener):
         return False
 
 
+def check_progress(env, opener=None):
+    """Both fixed origins must authenticate and reject an empty progress body."""
+    opener=opener or urllib.request.build_opener(NoRedirect)
+    token=env.get("RUNNER_TOKEN","")
+    if not token:return False
+    results=[]
+    for origin in configured_origins(env.get("PANEL_URL")):
+        request=urllib.request.Request(origin+"/api/runner/progress",data=b"{}",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","User-Agent":"GameDevAgent-Runner/1.2"})
+        ok=False
+        try:
+            with opener.open(request,timeout=15):pass
+        except urllib.error.HTTPError as error:
+            ok=error.code==400 and error.headers and error.headers.get("X-GDA-Response")=="1"
+            print("Progress probe "+urllib.parse.urlsplit(origin).hostname+": HTTP "+str(error.code)+(" (authenticated, invalid body rejected before DB access)" if ok else " (not verified)"))
+        except OSError:
+            print("Progress probe unavailable via "+urllib.parse.urlsplit(origin).hostname)
+        results.append(bool(ok))
+    return all(results)
+
+
 def send(env, data=None, check=False, opener=None):
     opener = opener or urllib.request.build_opener(NoRedirect)
     origins = configured_origins(env.get('PANEL_URL'))
@@ -126,6 +146,8 @@ def check_oidc(env, opener=None):
 
 def main():
     env=os.environ
+    if '--progress-check' in sys.argv:
+        return 0 if check_progress(env) else 1
     if '--oidc-check' in sys.argv:
         return 0 if check_oidc(env) else 1
     if '--check' in sys.argv:

@@ -27,6 +27,19 @@ jobs:
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: python3 scripts/runner-report.py --check
 
+  progress-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate progress route through Worker and Pages without creating a task
+        env:
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: python3 scripts/runner-report.py --progress-check
+
   oidc-check:
     runs-on: ubuntu-latest
     timeout-minutes: 3

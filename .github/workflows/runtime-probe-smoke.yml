@@ -29,9 +29,16 @@ jobs:
           "$godot" --headless --path "$dir/project" --editor --import --quit
           timeout 60 "$godot" --headless --path "$dir/project" --script "$PWD/scripts/runtime-probe.gd" 2>&1 | tee "$dir/probe.log"
           python3 -m agent.runtime_evidence "$dir/probe.log" "$dir/probe.json"
-          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["node_count"]>=10 and d["camera_3d_active"] and d["mesh_instances"]>=1 and not d["full_gameplay_verified"]' "$dir/probe.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["node_count"]>=10 and d["camera_3d_active"] and d["mesh_instances"]>=1 and d["input_observation"]["status"]=="observed" and d["input_observation"]["new_moving"]>=1 and not d["full_gameplay_verified"]' "$dir/probe.json"
+          # Negative control uses the same existing trusted template.
+          sed -i 's/player.position += Vector3(axis.x, 0, axis.y) \* 5.0 \* delta/player.position += Vector3.ZERO/' "$dir/project/src/main.gd"
+          timeout 60 "$godot" --headless --path "$dir/project" --script "$PWD/scripts/runtime-probe.gd" 2>&1 | tee "$dir/negative.log"
+          python3 -m agent.runtime_evidence "$dir/negative.log" "$dir/negative.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["input_observation"]["new_moving"]==0 and d["input_observation"]["input_moving"]==0' "$dir/negative.json"
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-probe-fixture
-          path: ${{ runner.temp }}/gda-probe/probe.json
+          path: |
+            ${{ runner.temp }}/gda-probe/probe.json
+            ${{ runner.temp }}/gda-probe/negative.json
           retention-days: 3

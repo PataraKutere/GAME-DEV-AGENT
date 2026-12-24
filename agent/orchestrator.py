@@ -72,11 +72,13 @@ def write_json_atomic(path, data):
     finally:
         temp.unlink(missing_ok=True)
 
-def save_checkpoint(path,root,engine,idea,pending,results,split_budget):
+def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None):
     # Preserve committed task receipts and depth as well as pending task list.
-    write_json_atomic(path,{"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
+    state={"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
         "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
-        "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget})
+        "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget}
+    if batch is not None:state["batch"]=batch
+    write_json_atomic(path,state)
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
@@ -90,19 +92,17 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         tasks=saved["tasks"]
     else:
         tasks=None
-    plan_start=receipt_count(provider)
-    if progress:progress.emit("planning",0,0)
-    try:
-        if tasks is None: tasks=plan(provider,root,idea,engine)
-    except QuotaDeferred as exc:
-        report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":str(exc)}]))
-        if progress:progress.emit("paused",0,0)
-        return False
-    except (ValueError,RuntimeError) as exc:
-        report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
-        if progress:progress.emit("failed",0,0)
-        return False
-    planner_receipts=receipts(provider,plan_start)
+    from .mission_batches import batches, planning_scope
+    # Legacy checkpoints must retain the exact plan, not be repartitioned.
+    parts=batches(idea) if not saved or "batch" in saved else [idea]
+    batch=saved.get("batch",{"index":0,"total":len(parts),"needs_plan":tasks is None})
+    if (not isinstance(batch,dict) or type(batch.get("index")) is not int or
+        batch.get("total")!=len(parts) or not 0<=batch["index"]<len(parts) or
+        type(batch.get("needs_plan")) is not bool or
+        (batch["needs_plan"] and tasks)):
+        raise ValueError("Invalid mission batch checkpoint")
+    tasks=tasks or []
+    planner_receipts=[]
     results=saved.get("completed",[])
     if not isinstance(results,list) or len(results)>64 or any(not isinstance(x,dict) or x.get("status") not in ("static_pass","split") for x in results):
         raise ValueError("Invalid checkpoint history")
@@ -116,16 +116,44 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
     def counts(current=0):
         completed=sum(1 for item in results if item.get("status")=="static_pass")
         return completed+len(pending)+current,completed
-    if progress:progress.emit("planned",*counts())
-    while pending:
-        save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
+    def emit(phase,counts_,title="",attempt=0):
+        if not progress:return
+        if len(parts)>1:
+            title=(f"Paket {batch['index']+1}/{len(parts)}"+" · "+title if title else f"Paket {batch['index']+1}/{len(parts)}")[:100]
+        # Preserve the existing protocol for short tasks.
+        if title or attempt:progress.emit(phase,*counts_,title,attempt)
+        else:progress.emit(phase,*counts_)
+    def checkpoint_now():
+        save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget,
+                        batch if len(parts)>1 else None)
+    if not batch["needs_plan"]:emit("planned",counts())
+    while pending or batch["needs_plan"] or batch["index"]+1<len(parts):
+        if not pending:
+            if not batch["needs_plan"]:
+                batch["index"]+=1
+                batch["needs_plan"]=True
+            if len(parts)>1:checkpoint_now()
+            plan_start=receipt_count(provider)
+            emit("planning",counts())
+            try:
+                planned=plan(provider,root,planning_scope(idea,parts,batch["index"],results),engine)
+            except (QuotaDeferred,ValueError,RuntimeError) as exc:
+                status="deferred" if isinstance(exc,QuotaDeferred) else "failed"
+                write_json_atomic(report,results+[{"stage":"planner","status":status,"error":str(exc)[:500],"batch":batch["index"]+1}])
+                emit("paused" if status=="deferred" else "failed",counts())
+                return False
+            planner_receipts=receipts(provider,plan_start)
+            pending.extend((t,0) for t in planned)
+            batch["needs_plan"]=False
+            emit("planned",counts())
+        checkpoint_now()
         task,depth=pending.pop(0)
         base=git(root,"rev-parse","HEAD").strip()
         error=""
         failures=[]
         code_start=receipt_count(provider)
         for attempt in range(3):
-            if progress:progress.emit("coding",*counts(1),task["title"],attempt+1)
+            emit("coding",counts(1),task["title"],attempt+1)
             try:
                 context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
                 context["source_symbols_read_only"]=source_symbols(root,task.get("acceptance","")+" "+idea,task["files"])
@@ -144,15 +172,16 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
-                if progress:progress.emit("task_pass",*counts(),task["title"],attempt+1)
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
+                planner_receipts=[]
+                emit("task_pass",counts(),task["title"],attempt+1)
                 break
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
                 results.append({"task":task,"status":"deferred","error":str(e),"model_responses":receipts(provider,code_start)})
                 write_json_atomic(report,results)
-                if progress:progress.emit("paused",*counts(1),task["title"],attempt+1)
+                emit("paused",counts(1),task["title"],attempt+1)
                 return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
@@ -169,28 +198,29 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 except QuotaDeferred as exc:
                     results.append({"task":task,"status":"deferred","error":str(exc)})
                     write_json_atomic(report,results)
-                    if progress:progress.emit("paused",*counts(1),task["title"])
+                    emit("paused",counts(1),task["title"])
                     return False
                 except (ValueError,RuntimeError,TypeError,KeyError) as exc:
                     error += "\\nSplit failed: "+str(exc)[:500]
                 else:
                     results.append({"task":task,"status":"split","children":children,"previous_failures":failures})
                     pending[0:0]=[(child,depth+1) for child in children]
-                    if progress:progress.emit("split",*counts(),task["title"])
-                    save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
+                    emit("split",counts(),task["title"])
+                    checkpoint_now()
                     continue
-            results.append({"task":task,"status":"failed","error":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
+            results.append({"task":task,"status":"failed","error":error,"previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
             write_json_atomic(report,results)
-            if progress:progress.emit("failed",*counts(1),task["title"])
+            emit("failed",counts(1),task["title"])
             return False
-        save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
+        checkpoint_now()
         write_json_atomic(report,results)
     if engine=="godot" and existing_missing:
         results.append({"stage":"resource_validation","status":"failed","error":describe(existing_missing)})
         write_json_atomic(report,results)
         return False
+    if results:write_json_atomic(report,results)
     checkpoint.unlink(missing_ok=True)
-    if progress:progress.emit("generation_done",*counts())
+    emit("generation_done",counts())
     return True
 
 def main():

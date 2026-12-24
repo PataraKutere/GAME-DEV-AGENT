@@ -190,3 +190,26 @@ observation to the canonical GitHub run and rejects stale/terminal updates.
 The separate D1 field preserves the GitHub workflow-stage snapshot;
 callback unavailability cools down without aborting generation. No user
 game or diagnostic task is automatically started.
+
+## 0.3.8: ordered mission batches and quota-safe continuation
+Explicit missions with seven or more feature lines are planned in ordered
+batches of four lines (up to 32 lines), keeping the entire original mission
+and all remaining requirements intact. Each later batch plans against the
+actual source after earlier commits. The checkpoint persists the batch
+cursor, pending tasks, completed commit receipts and the original mission.
+If free inference stops while planning a later batch, a continuation plans
+only that batch; if it stops while coding, the pending task resumes without
+replanning. Short missions retain their existing path and budgets. Batches
+represent planned work, not proof of full feature coverage or gameplay.
+The runner also checks the authenticated live progress route via both
+allowlisted origins using an invalid empty body (does not create or update
+a job). No automatic generation was enabled.
+
+Godot runtime evidence now separately observes an idle interval and an
+18-physics-frame movement-input interval using a tool-owned action.
+It records measured positional changes (including newly moving nodes),
+or an explicit unavailable observation. This is not proof of game-specific
+mechanics, touch compatibility or causal movement for arbitrary games.
+The trusted existing engine template is the positive fixture; the same
+fixture with keyboard translation removed is the negative control.
+Old launch-only receipts remain valid.

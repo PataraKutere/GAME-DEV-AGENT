@@ -17,6 +17,18 @@ class RuntimeEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):from_log(log)
         r=sample();r["node_count"]=4
         with self.assertRaises(ValueError):validate(r)
+    def test_input_observation_is_measured_and_bounded(self):
+        r=sample();r["schema"]=2
+        r["input_observation"]={"status":"observed","action":"ui_right","frames_per_phase":18,"idle_moving":0,"input_moving":1,"new_moving":1}
+        self.assertEqual(validate(r)["input_observation"]["new_moving"],1)
+        r["input_observation"]["new_moving"]=2
+        with self.assertRaisesRegex(ValueError,"motion counts"):validate(r)
+    def test_no_movement_is_honest_not_gameplay_failure(self):
+        r=sample();r["schema"]=2
+        r["input_observation"]={"status":"observed","action":"ui_right","frames_per_phase":18,"idle_moving":0,"input_moving":0,"new_moving":0}
+        self.assertFalse(validate(r)["full_gameplay_verified"])
+        r["input_observation"]["status"]="no_supported_action"
+        with self.assertRaises(ValueError):validate(r)
     def test_receipt_binds_evidence_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/"src").mkdir();(root/"src/main.gd").write_text("extends Node3D\n");(root/"game-arm64-debug.apk").write_bytes(b"fixture")

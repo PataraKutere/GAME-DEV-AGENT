@@ -53,3 +53,14 @@ class OidcProbeTest(unittest.TestCase):
         self.assertEqual(json.loads(p.requests[1].data),{'run_id':'123'})
     def test_unsafe_oidc_endpoint_is_rejected_without_fetch(self):
         self.assertFalse(r.check_oidc({'GITHUB_RUN_ID':'123','ACTIONS_ID_TOKEN_REQUEST_URL':'https://evil.test/'},Transport([])))
+
+class ProgressProbeTest(unittest.TestCase):
+    def test_two_fixed_origins_no_valid_job(self):
+        t=Transport([(400,"1"),(400,"1")])
+        self.assertTrue(r.check_progress({"RUNNER_TOKEN":"fake"},t))
+        self.assertEqual([x.full_url for x in t.requests],[r.WORKER+"/api/runner/progress",r.PAGES+"/api/runner/progress"])
+        self.assertTrue(all(x.data==b"{}" for x in t.requests))
+    def test_auth_failure_not_counted(self):
+        self.assertFalse(r.check_progress({"RUNNER_TOKEN":"fake"},Transport([(400,"1"),(401,"1")])))
+    def test_edge_error_not_counted(self):
+        self.assertFalse(r.check_progress({"RUNNER_TOKEN":"fake"},Transport([(400,""),(400,"1")])))

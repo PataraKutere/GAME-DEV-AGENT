@@ -2,6 +2,8 @@ extends SceneTree
 # Tool-owned black-box launch probe. No target-specific game logic or fake scores.
 const FRAME_COUNT := 12
 const NODE_LIMIT := 4096
+const INPUT_FRAMES := 18
+const INPUT_ACTIONS := ["move_right", "move_left", "move_forward", "move_backward", "ui_right", "ui_left"]
 
 func _initialize() -> void:
     call_deferred("_inspect")
@@ -53,7 +55,7 @@ func _inspect() -> void:
     action_names.sort()
     var viewport := scene.get_viewport()
     var report := {
-        "schema": 1,
+        "schema": 2,
         "kind": "godot_runtime_launch",
         "engine_version": str(Engine.get_version_info().get("string", "")),
         "main_scene": str(main_path),
@@ -71,5 +73,76 @@ func _inspect() -> void:
         "full_gameplay_verified": false,
         "physical_device_verified": false
     }
+    report["input_observation"] = await _observe_input(scene)
     print("GDA_RUNTIME_PROBE ", JSON.stringify(report))
     quit(0)
+
+# Measure idle movement separately from input-phase movement. This is a
+# bounded black-box observation, never an assertion about game mechanics.
+func _positions(scene: Node) -> Dictionary:
+    var positions: Dictionary = {}
+    if not is_instance_valid(scene) or scene != current_scene:
+        return positions
+    var stack: Array[Node] = [scene]
+    var visited := 0
+    while not stack.is_empty() and visited < NODE_LIMIT:
+        var node: Node = stack.pop_back()
+        if not is_instance_valid(node):
+            continue
+        visited += 1
+        if node is Node3D:
+            positions[node.get_instance_id()] = node.position
+        elif node is Node2D:
+            positions[node.get_instance_id()] = node.position
+        for child in node.get_children():
+            stack.push_back(child)
+    return positions
+
+func _changed(before: Dictionary, after: Dictionary) -> Dictionary:
+    var moved: Dictionary = {}
+    for key in before:
+        if after.has(key):
+            var a = before[key]
+            var b = after[key]
+            if typeof(a) == typeof(b) and a.distance_to(b) > 0.025:
+                moved[key] = true
+    return moved
+
+func _observe_input(scene: Node) -> Dictionary:
+    var action := ""
+    for candidate in INPUT_ACTIONS:
+        if InputMap.has_action(candidate):
+            action = candidate
+            break
+    if action.is_empty():
+        return {"status":"no_supported_action","action":"","frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
+    var start := _positions(scene)
+    for frame in range(INPUT_FRAMES):
+        await physics_frame
+    var idle := _positions(scene)
+    if idle.is_empty():
+        return {"status":"scene_changed_or_no_position_nodes","action":action,"frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
+    var event := InputEventAction.new()
+    event.action = action
+    event.pressed = true
+    event.strength = 1.0
+    Input.parse_input_event(event)
+    Input.action_press(action)
+    for frame in range(INPUT_FRAMES):
+        await physics_frame
+    event = InputEventAction.new()
+    event.action = action
+    event.pressed = false
+    event.strength = 0.0
+    Input.parse_input_event(event)
+    Input.action_release(action)
+    var finish := _positions(scene)
+    if finish.is_empty():
+        return {"status":"scene_changed_or_no_position_nodes","action":action,"frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
+    var idle_motion := _changed(start,idle)
+    var input_motion := _changed(idle,finish)
+    var new_motion := 0
+    for key in input_motion:
+        if start.has(key) and not idle_motion.has(key):
+            new_motion += 1
+    return {"status":"observed","action":action,"frames_per_phase":INPUT_FRAMES,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":new_motion}
