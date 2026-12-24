@@ -26,7 +26,7 @@ article{border:1px solid var(--line);background:#10161e;border-radius:9px;paddin
 <section class="card"><details id="projectDetails"><summary>Proje hafızası</summary><p class="description">Var olan projeyi ve korunacak kararları kaydet. Yeni görevde proje seçildiğinde bağlam kullanılır.</p><label for="projectId">Proje kimliği</label><input id="projectId" placeholder="iron-kingdom"><label for="repository">GitHub deposu</label><input id="repository" placeholder="PataraKutere/IRON-KINGDOM"><label for="branch">Dal</label><input id="branch" value="main"><label for="memory">Korunacak kararlar ve notlar</label><textarea id="memory"></textarea><div class="buttonRow"><button id="saveProject">Projeyi kaydet</button><button id="projectHistory" class="secondary">Görev geçmişi</button></div><div id="projectHistoryRows"></div></details></section>
 </div><div class="column"><section class="card" id="taskList" aria-labelledby="jobsTitle"><div class="sectionHead"><h2 id="jobsTitle">Görevler</h2><button class="secondary compact" id="refresh">Yenile</button></div><p id="summary" aria-live="polite">Giriş yaptıktan sonra gerçek görev durumlarını gör.</p><div id="metrics" class="metrics" aria-label="Görev özeti"></div>
 <details class="separator"><summary>Ücretsiz çalışma bütçesi</summary><div id="providerHint" class="readiness" aria-live="polite">Ücretsiz bağlantı durumu bekleniyor.</div><button id="checkQuota" type="button" class="secondary wide">Ücretsiz kotayı kontrol et</button></details>
-<div class="toolbar"><div><label for="jobFilter">Görev durumu</label><select id="jobFilter"><option value="">Aktif ve tamamlananlar</option><option value="waiting_quota">Ücretsiz bütçe bekleyenler</option><option value="queued">Sırada</option><option value="dispatching">Başlatılıyor</option><option value="dispatched">Başlatıldı</option><option value="running">Çalışıyor</option><option value="static_pass">Doğrulanıyor</option><option value="verified">Derleme doğrulandı</option></select></div></div><small id="lastSync" aria-live="off"></small><div id="jobs"><p class="empty">Erişim anahtarını gir ve görevleri yenile.</p></div></section><section class="card" id="jobArchive" aria-labelledby="archiveTitle"><details id="archiveDetails"><summary><span id="archiveTitle">Görev arşivi</span> <span id="archiveCount" class="tag">Giriş gerekli</span></summary><p class="description">Başarısız, iptal edilmiş ve iptal sonucu beklenen görevler burada saklanır. Hata kayıtları ve uygun kaynak kurtarma seçenekleri korunur.</p><div class="toolbar"><div><label for="archiveFilter">Arşiv durumu</label><select id="archiveFilter"><option value="">Tümü</option><option value="failed">Başarısız</option><option value="cancel_requested">İptal bekleniyor</option><option value="cancelled">İptal edildi</option></select></div></div><div id="archiveJobs"><p class="empty">Giriş gerekli.</p></div></details></section></div></div>
+<div class="toolbar"><div><label for="jobFilter">Görev durumu</label><select id="jobFilter"><option value="">Aktif ve tamamlananlar</option><option value="waiting_quota">Ücretsiz bütçe bekleyenler</option><option value="queued">Sırada</option><option value="dispatching">Başlatılıyor</option><option value="dispatched">Başlatıldı</option><option value="running">Çalışıyor</option><option value="static_pass">Doğrulanıyor</option><option value="verified">Derleme doğrulandı</option></select></div></div><small id="lastSync" aria-live="off"></small><div id="jobs"><p class="empty">Erişim anahtarını gir ve görevleri yenile.</p></div></section><section class="card" id="jobArchive" aria-labelledby="archiveTitle"><details id="archiveDetails"><summary><span id="archiveTitle">Görev arşivi</span> <span id="archiveCount" class="tag">Giriş gerekli</span></summary><p class="description">Başarısız, iptal edilmiş ve başka bir devam göreviyle değiştirilmiş kayıtlar burada saklanır. Hata kayıtları ve uygun kaynak kurtarma seçenekleri korunur.</p><div class="toolbar"><div><label for="archiveFilter">Arşiv durumu</label><select id="archiveFilter"><option value="">Tümü</option><option value="failed">Başarısız</option><option value="continued">Devam edilmiş eski kayıtlar</option><option value="cancel_requested">İptal bekleniyor</option><option value="cancelled">İptal edildi</option></select></div></div><div id="archiveJobs"><p class="empty">Giriş gerekli.</p></div></details></section></div></div>
 <footer>Otomatik demo üretimi yok · Ücretli modele geçiş yok · <a href="https://github.com/PataraKutere/GAME-DEV-AGENT/actions" rel="noopener noreferrer">GitHub Actions</a></footer></main>
 <script type="module">
 const $=id=>document.getElementById(id);
@@ -123,7 +123,7 @@ function showReadiness(readiness){
 function showMetrics(summary){
  const counts=Object.fromEntries(summary.counts.map(r=>[r.status,Number(r.count)]));
  const active=['queued','dispatching','dispatched','running','static_pass'].reduce((n,k)=>n+(counts[k]||0),0);
- const archived=(counts.failed||0)+(counts.cancelled||0)+(counts.cancel_requested||0);
+ const archived=(counts.failed||0)+(counts.cancelled||0)+(counts.cancel_requested||0)+(counts.continued||0);
  $('summary').textContent='Aktif, bekleyen ve doğrulanan '+(Object.values(counts).reduce((a,b)=>a+b,0)-archived)+' görev. Gerçek GitHub sonuçları.';
  $('archiveCount').textContent=String(archived)+' kayıt'+(archived>50?' · son 50 gösteriliyor':'');
  const tiles=[['Aktif / sırada',active],['Derleme doğrulandı',counts.verified||0],['Bütçe bekliyor',counts.waiting_quota||0]];
@@ -135,8 +135,15 @@ function appendProgress(article,job){
   if(['queued','dispatching','dispatched','running','static_pass','cancel_requested'].includes(job.status))article.append(element('p','Aşama sayısı henüz GitHub tarafından bildirilmedi.','scope'));
   return;
  }
- const box=element('div',undefined,'progressBox'),bar=document.createElement('progress');bar.max=progress.total;bar.value=progress.completed;bar.setAttribute('aria-label','GitHub sonuçlanan adım sayısı');
- box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (süre tahmini değil)'),bar);
+ const box=element('div',undefined,'progressBox');
+ const failedOrWaiting=['failed','cancelled','cancel_requested','waiting_quota'].includes(job.status);
+ if(failedOrWaiting){
+  box.append(element('p',job.status==='waiting_quota'&&job.recovered_by?'Bu eski çalışma tamamlanmadı; devam kaydına geçildi.':'Derleme doğrulanmadı; bu çalışma APK başarısı değildir.','step failed'));
+  box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (başarısız ve atlananlar dahil)','scope'));
+ }else{
+  const bar=document.createElement('progress');bar.max=progress.total;bar.value=progress.completed;bar.setAttribute('aria-label','GitHub sonuçlanan adım sayısı');
+  box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (süre tahmini değil)'),bar);
+ }
  for(const stage of progress.steps||[]){
   const failed=['failure','timed_out','startup_failure','action_required'].includes(stage.status);
   box.append(element('p',stage.name+' · '+label(stage.status),'step'+(failed?' failed':stage.status==='in_progress'?' current':'')));
@@ -211,16 +218,17 @@ function renderCompleted(){
  box.append(grid);
 }
 $('completedMore').onclick=()=>{completedExpanded=!completedExpanded;renderCompleted();};
-function isArchived(job){return ['failed','cancelled','cancel_requested'].includes(job.status);}
+function archiveStatus(job){return job.status==='waiting_quota'&&job.recovered_by?'continued':job.status;}
+function isArchived(job){return ['failed','cancelled','cancel_requested','continued'].includes(archiveStatus(job));}
 function showJobs(){
  renderJobList($('jobs'),latestJobs.filter(job=>!isArchived(job)&&(!$('jobFilter').value||job.status===$('jobFilter').value)));
- renderJobList($('archiveJobs'),archivedJobs.filter(job=>isArchived(job)&&(!$('archiveFilter').value||job.status===$('archiveFilter').value)));
+ renderJobList($('archiveJobs'),archivedJobs.filter(job=>isArchived(job)&&(!$('archiveFilter').value||archiveStatus(job)===$('archiveFilter').value)));
 }
 function renderJobList(box,shown){
  box.replaceChildren();
  for(const job of shown){
   const a=element('article',undefined,['queued','dispatching','dispatched','running','static_pass','cancel_requested'].includes(job.status)?'active':'');
-  const heading=element('div',undefined,'jobHeading'),status=element('span',label(job.status),'badge '+(Object.hasOwn(statusLabels,job.status)?job.status:''));
+  const heading=element('div',undefined,'jobHeading'),status=element('span',archiveStatus(job)==='continued'?'Devam edilmiş eski kayıt':label(job.status),'badge '+(Object.hasOwn(statusLabels,job.status)?job.status:''));
   heading.append(element('strong',job.engine==='godot'?'Android / Godot 4':String(job.engine)),status);a.append(heading,element('p',job.idea,'jobIdea'));
   a.append(element('small',job.created+(job.project_id?' · '+job.project_id:'')+(job.parent_job_id?' · Kaynak: '+job.parent_job_id+' ('+job.resume_mode+')':''),'jobMeta'));
   if(job.detail)a.append(element('small',job.detail,'scope'));
@@ -233,7 +241,7 @@ function renderJobList(box,shown){
   if(job.engine==='godot'&&job.status==='verified'&&job.run_url)main.append(button('Özel APK arşivini indir',()=>action(()=>downloadPrivate(job)),'button'));
   if(job.status==='verified'&&job.run_url)main.append(button('Bu kaynaktan geliştir',()=>setResume(job)));
   if(job.status==='waiting_quota'&&job.cancel_requested_at==null){
-   a.append(element('p',job.recovered_by?'Devam isteği kaydedildi: '+job.recovered_by:'Saklanan görevlerden devam edilebilir. Uzak kota düşükse ücretsiz CPU modeli denenir. Otomatik yeni görev oluşturulmaz.','scope'));
+   a.append(element('p',job.recovered_by?'Bu kayıt artık aktif kota beklemiyor. Devam görevi: '+job.recovered_by:'Saklanan görevlerden devam edilebilir. Uzak kota düşükse ücretsiz CPU modeli denenir. Otomatik yeni görev oluşturulmaz.','scope'));
    if(job.run_url&&!job.recovered_by){const retry=button('Kaldığı görevden devam et (ücretsiz)',()=>action(async()=>{retry.disabled=true;try{if(!quotaRequests.has(job.id))quotaRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/resume-quota','POST',{request_id:quotaRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan görevler devam ediyor.':'Devam isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{retry.disabled=false;}}),'button');main.append(retry);}
   }
   let failedGeneration=false;try{const progress=JSON.parse(job.progress_json||'null');failedGeneration=(progress?.steps||[]).some(stage=>stage.name==='generate'&&stage.status==='failure'&&(stage.steps||[]).some(step=>step.name==='Generate scoped patches'&&step.status==='failure'));}catch{}
@@ -270,7 +278,7 @@ function renderJobList(box,shown){
  if(!shown.length)box.append(element('p','Bu durumda görev yok.','empty'));
 }
 async function refresh(){
- const epoch=sessionEpoch;const [j,summary,projectData,readiness]=await Promise.all([api('/api/jobs?view=panel'),api('/api/summary'),api('/api/projects'),api('/api/provider-readiness').catch(()=>({available:false}))]);if(epoch!==sessionEpoch)return;
+ const epoch=sessionEpoch;const [j,summary,projectData,readiness]=await Promise.all([api('/api/jobs?view=panel'),api('/api/summary?view=panel'),api('/api/projects'),api('/api/provider-readiness').catch(()=>({available:false}))]);if(epoch!==sessionEpoch)return;
  showReadiness(readiness);showMetrics(summary);
  const selected=$('project').value;$('project').replaceChildren(new Option('Yeni oyun',''));for(const p of projectData.projects)$('project').append(new Option(p.id+' · '+p.repository,p.id));$('project').value=selected;
  $('project').onchange=()=>{$('sourceMode').textContent=$('project').value?'Kayıtlı proje':'Yeni oyun / kayıtlı proje';const p=projectData.projects.find(x=>x.id===$('project').value);$('repositoryBase').checked=false;$('projectSourceBox').hidden=!p;if(p&&p.last_verified_engine)$('engine').value=p.last_verified_engine;if(p){$('projectId').value=p.id;$('repository').value=p.repository;$('branch').value=p.branch;$('memory').value=p.memory;}};

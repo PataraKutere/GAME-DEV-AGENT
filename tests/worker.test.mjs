@@ -826,3 +826,18 @@ test('old unlinked cancellation stays pending without starving fresh tasks, and 
  const manual=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(manual.status,200);assert.equal((await manual.json()).found,false);assert.equal(calls,2);
  assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'cancel_requested');
 });
+test('superseded quota history is archived and excluded from active quota summary',async()=>{
+ const {env,sql}=realistic();
+ const insert=sql.prepare("INSERT INTO jobs(id,idea,engine,status,recovered_by) VALUES(?,?,'godot',?,?)");
+ insert.run('old','Old quota parent','waiting_quota','child');
+ insert.run('child','Current successor','failed',null);
+ insert.run('fresh','Current quota','waiting_quota',null);
+ const a=await(await worker.fetch(req('/api/jobs?view=panel'),env)).json();
+ assert.deepEqual(a.jobs.map(j=>j.id),['fresh']);
+ assert.deepEqual(new Set(a.archive.map(j=>j.id)),new Set(['old','child']));
+ const summary=await(await worker.fetch(req('/api/summary?view=panel'),env)).json();
+ assert.deepEqual(Object.fromEntries(summary.counts.map(x=>[x.status,x.count])),{continued:1,failed:1,waiting_quota:1});
+ const legacy=await(await worker.fetch(req('/api/summary'),env)).json();
+ assert.equal(legacy.counts.find(x=>x.status==='waiting_quota').count,2);
+ assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get('old').status,'waiting_quota');
+});

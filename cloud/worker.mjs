@@ -556,7 +556,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.7',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.8',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -650,15 +650,16 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
    if(path==='/api/summary'&&method==='GET'){
-     const r=await env.DB.prepare('SELECT status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY status').all();
+     const panelView=new URL(request.url).searchParams.get('view')==='panel';
+     const r=await env.DB.prepare(panelView?"SELECT CASE WHEN status='waiting_quota' AND recovered_by IS NOT NULL THEN 'continued' ELSE status END AS status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY CASE WHEN status='waiting_quota' AND recovered_by IS NOT NULL THEN 'continued' ELSE status END":'SELECT status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY status').all();
      return json({counts:r.results});
    }
    if(path==='/api/sync'&&method==='POST')return json(await syncPending(env));
    if(path==='/api/jobs'&&method==='GET'){
      if(new URL(request.url).searchParams.get('view')==='panel'){
        const [current,archive]=await Promise.all([
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled','cancel_requested') ORDER BY created DESC,rowid DESC LIMIT 50").all(),
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status IN ('failed','cancelled','cancel_requested') ORDER BY created DESC,rowid DESC LIMIT 50").all()
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled','cancel_requested') AND NOT (status='waiting_quota' AND recovered_by IS NOT NULL) ORDER BY created DESC,rowid DESC LIMIT 50").all(),
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND (status IN ('failed','cancelled','cancel_requested') OR (status='waiting_quota' AND recovered_by IS NOT NULL)) ORDER BY created DESC,rowid DESC LIMIT 50").all()
        ]);
        return json({jobs:current.results,archive:archive.results});
      }
