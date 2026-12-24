@@ -1,0 +1,60 @@
+name: Isolated build candidate acceptance
+on:
+  push:
+    paths:
+      - '.github/workflows/isolation-candidate-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 77ca03d43d3de8820f352cc79fb6ab8da24a5a4d
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Validate secure build in real standard runner
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp -a templates/godot out/game
+          bash scripts/godot-isolated.sh out/game
+      - uses: actions/upload-artifact@v4
+        with:
+          name: isolation-candidate-evidence
+          path: |
+            out/game/game-runtime-probe.json
+            out/game/game-arm64-debug.apk.signing.json
+          retention-days: 3
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 77ca03d43d3de8820f352cc79fb6ab8da24a5a4d
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 51563674478
+          name: GAME-DEV-AGENT-app-test
+          path: out/agent
+          github-token: ${{ github.token }}
+      - name: Verify exact existing native APK
+        run: cd out/agent && sha256sum -c GAME-DEV-AGENT-test.apk.sha256
+      - name: Real Android API36 native launch/version test
+        run: bash scripts/android16-install-test.sh out/agent/GAME-DEV-AGENT-test.apk out/install-evidence com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-candidate-evidence
+          path: out/install-evidence/
+          if-no-files-found: warn
+          retention-days: 3
