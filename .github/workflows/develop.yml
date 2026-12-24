@@ -189,7 +189,7 @@ jobs:
         if: inputs.resume_run != ''
         run: |
           test -d out/game/src
-          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/agent-review.json
       - name: Restore requested repair checkpoint
         if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
         id: restore_checkpoint
@@ -289,7 +289,7 @@ jobs:
           elif [ -n "$TARGET_REPO" ]; then
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
-          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
+          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game --review "${args[@]}"
       - name: Bounded real free AI Crystal Run continuation
         id: diagnostic_ai
         if: inputs.job_id == '51541173-2920-4000-8000-000000000006'
@@ -326,6 +326,7 @@ jobs:
             out/game
             out/game-report.json
             out/game-report.pending.json
+            out/agent-review.json
             out/game-mission.json
             out/target.json
             out/rebuild.json
@@ -462,6 +463,7 @@ jobs:
           if [ -f out/target.json ]; then args+=(--target out/target.json); fi
           if [ -f out/rebuild.json ]; then args+=(--rebuild out/rebuild.json); fi
           if [ -f out/ai-acceptance.json ]; then args+=(--ai-acceptance out/ai-acceptance.json); fi
+          if [ -f out/agent-review.json ]; then cp out/agent-review.json out/game/agent-review.json; fi
           python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
           python -m agent.provenance check out/game "$ENGINE"
       - name: Record quota deferred

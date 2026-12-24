@@ -1,0 +1,27 @@
+name: Read-only local AI reviewer
+on:
+  push:
+    paths:
+      - 'agent/reviewer.py'
+      - 'scripts/local-review-smoke.py'
+      - '.github/workflows/local-review-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare checksum-pinned public 7B CPU model
+        env:
+          GDA_LOCAL_MODEL_VARIANT: 7b
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Real model read-only reviewer test (no game production)
+        run: PYTHONPATH=. timeout 240 python scripts/local-review-smoke.py

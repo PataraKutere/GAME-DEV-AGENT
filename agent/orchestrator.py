@@ -187,6 +187,7 @@ def main():
     p.add_argument("--resume",action="store_true",help="Continue a clean existing local game repository")
     p.add_argument("--continue-tasks",action="store_true")
     p.add_argument("--rounds",type=int,choices=range(1,4),default=1)
+    p.add_argument("--review",action="store_true",help="Run one bounded advisory read-only model review after generation")
     p.add_argument("--repository",help="GitHub owner/repository to clone")
     p.add_argument("--branch",default="main")
     p.add_argument("--build-log",help="Diagnostic log from isolated build")
@@ -235,5 +236,10 @@ def main():
         round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
         instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
         if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks): raise SystemExit(1)
+    if a.review:
+        from .reviewer import review_candidate
+        review=review_candidate(provider,root,original_idea,a.engine,round_report)
+        print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
+
 
 if __name__=="__main__": main()

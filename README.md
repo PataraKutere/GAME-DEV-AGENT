@@ -123,3 +123,13 @@ readable. A separate fixture CI runs the existing template only (no generated
 game or APK).
 Planner and coder receive bounded read-only symbol declarations from related
 source files; the actual original mission is preserved for compiler repair.
+
+## 0.3.2: read-only AI critic
+Actual new/continued generation tasks run one independent advisory reviewer
+prompt on the existing free planner model after scoped code edits. It sees
+the concrete source, original mission, completed task scope, scene information
+and declarations. It cannot alter files, approve releases, claim runtime
+verification or spend extra retries if free budget is unavailable. The report
+is bound to the generation candidate tree and packaged with verification
+provenance; any later compiler repair may alter the final source, so it is
+not considered final gameplay acceptance. No automatic demo job was added.

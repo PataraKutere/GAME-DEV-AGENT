@@ -10,7 +10,7 @@ from .context import allowed, resolve
 
 RECEIPT = "build-provenance.json"
 BUILD_FILES = {RECEIPT, "game-arm64-debug.apk", "game-arm64-debug.apk.sha256",
-               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json"}
+               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json", "agent-review.json"}
 IGNORED_DIRS = {".git", ".godot", "node_modules", "dist", "__pycache__"}
 MAX_FILES = 5000
 MAX_BYTES = 256 * 1024 * 1024
@@ -116,6 +116,12 @@ def write_receipt(root, engine, target=None, rebuild=None, ai_acceptance=None):
         validate(json.loads(runtime_probe.read_text()))
         receipt["runtime_probe_sha256"]=sha(runtime_probe)
         receipt["verification_scope"]="artifact_integrity_and_runtime_launch"
+    review=root/"agent-review.json"
+    if review.is_file():
+        from .reviewer import validate_report
+        validate_report(json.loads(review.read_text()))
+        receipt["advisory_review_sha256"]=sha(review)
+        receipt["advisory_review_scope"]="generation_candidate_not_full_acceptance"
     (root / RECEIPT).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipt
 
@@ -142,6 +148,14 @@ def verify_receipt(root, engine):
         if not runtime_probe.is_file() or receipt["runtime_probe_sha256"]!=sha(runtime_probe):
             raise ValueError("Runtime observation hash mismatch")
         validate(json.loads(runtime_probe.read_text()))
+    review=root/"agent-review.json"
+    if review.exists() and "advisory_review_sha256" not in receipt:
+        raise ValueError("Unbound advisory review")
+    if "advisory_review_sha256" in receipt:
+        from .reviewer import validate_report
+        if not review.is_file() or receipt["advisory_review_sha256"]!=sha(review):
+            raise ValueError("Advisory review hash mismatch")
+        validate_report(json.loads(review.read_text()))
     return receipt
 
 def copy_scoped(source, destination):
