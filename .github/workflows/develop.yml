@@ -237,7 +237,7 @@ jobs:
           test -s out/game-mission.json
       - name: Decide local CPU fallback from actual free quota
         id: local_decision
-        if: vars.LOCAL_CPU_AI != '0' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
@@ -352,7 +352,7 @@ jobs:
           python-version: '3.12'
       - name: Decide repair CPU fallback from actual free quota
         id: repair_local_decision
-        if: vars.LOCAL_CPU_AI != '0' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
