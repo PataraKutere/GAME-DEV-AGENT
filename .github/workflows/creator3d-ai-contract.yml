@@ -11,7 +11,7 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Require actual playable scene probe before committing Creator3D patches'
+    if: github.event.head_commit.message == 'Preserve isolated runtime shell arguments and verify real model patches'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event.repository.visibility == 'public' && 360 || 20 }}
     steps:
@@ -24,18 +24,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Decide free-only fallback
-        id: local
-        env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
-          PROVIDER: auto
-        run: PYTHONPATH=. python scripts/local-cpu-decision.py
-      - name: Prepare verified keyless 7B model
-        if: steps.local.outputs.prepare == 'true'
-        env:
-          GDA_LOCAL_MODEL_VARIANT: 7b
-        run: bash scripts/local-cpu-prepare.sh
       - name: Prepare isolated Godot compiler
         run: bash scripts/godot-parser-prepare.sh
       - name: Verify isolated parser positive and negative fixture
@@ -53,6 +41,18 @@ jobs:
           ok,detail=verify(root,'godot'); assert not ok and 'Invalid assignment' in detail and 'src/main.gd' in detail,detail
           print('PASS isolated compiler and actual ready/input runtime positives and negatives, no user job')
           PYFIX
+      - name: Decide free-only fallback
+        id: local
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
+          PROVIDER: auto
+        run: PYTHONPATH=. python scripts/local-cpu-decision.py
+      - name: Prepare verified keyless 7B model
+        if: steps.local.outputs.prepare == 'true'
+        env:
+          GDA_LOCAL_MODEL_VARIANT: 7b
+        run: bash scripts/local-cpu-prepare.sh
       - name: Actual model plan and patch (engineering fixture, not user game)
         env:
           GDA_GREEN_TEMPLATE: '1'

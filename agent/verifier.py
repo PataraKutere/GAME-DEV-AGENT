@@ -41,6 +41,9 @@ def verify(root, engine, *, existing_missing=None, require_touch=False):
                 with NamedTemporaryFile(mode="w+",encoding="utf-8") as stream:
                     stream.write(log[:100000]);stream.flush()
                     detail=first_build_error(stream.name)
+                if detail=="Build failed without a concrete compiler diagnostic.":
+                    tool_error=next((line.strip()[:500] for line in log.splitlines() if re.match(r"^(?:bash|install|sudo|unshare|setpriv|cp|timeout|realpath|mktemp):",line.strip())),None)
+                    if tool_error:detail=tool_error
                 return False,("Isolated Godot runtime: " if "GDA_TRUSTED_STAGE=smoke" in log else "Isolated Godot compiler: ")+detail
             if require_touch:
                 from .creator3d import validate_touch

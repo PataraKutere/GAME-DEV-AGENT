@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fast Godot compiler validation of a throwaway model patch. No network,
 # runner credentials, signing material or writes to the original game tree.
-set -euo pipefail
+set -eEuo pipefail
+trap 'rc=$?; echo "ERROR: isolated verification runner exited $rc at setup/script line $LINENO" >&2' ERR
 umask 022
 root="$(realpath "$1")"
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,22 +24,22 @@ restricted=(sudo -n unshare --net --pid --fork --kill-child --mount-proc -- setp
 "${restricted[@]}" bash -c 'set -eu; test "$(id -u)" = 65534; test -z "$(ip route show default)$(ip -6 route show default)"; test "$(ip -o link show | wc -l)" = 1; test -z "${OPENROUTER_API_KEY:-}${GITHUB_TOKEN:-}${RUNNER_TOKEN:-}"; grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status; echo "PASS isolated compiler context"'
 # Import scans global script classes; editor tool scripts are prohibited by
 # creator scope validation. Every changed candidate is compiled in isolation.
-"${restricted[@]}" timeout -k 5 100 bash -c '
+"${restricted[@]}" timeout -k 5 100 bash -s -- "$engine" "$tmp/project" "$tmp/creator3d-smoke.gd" <<'GDA_GATE'
 set -euo pipefail
 godot=$1; project=$2
 cd "$project"
-"$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$HOME/import.log"
+"$godot" --headless --path "$project" --editor --import --quit </dev/null 2>&1 | tee "$HOME/import.log"
 if grep -Ei "SCRIPT ERROR|Parse Error|^ERROR:" "$HOME/import.log"; then exit 1; fi
 while IFS= read -r -d "" script; do
- "$godot" --headless --path "$project" --script "$script" --check-only --quit 2>&1 | tee "$HOME/check.log"
+ "$godot" --headless --path "$project" --script "$script" --check-only --quit </dev/null 2>&1 | tee "$HOME/check.log"
  if grep -Ei "SCRIPT ERROR|Parse Error|^ERROR:" "$HOME/check.log"; then exit 1; fi
 done < <(find "$project/src" -type f -name "*.gd" -print0)
 echo "PASS isolated Godot compiler per-patch check"
 echo "GDA_TRUSTED_STAGE=smoke"
-"$godot" --headless --fixed-fps 60 --path "$project" --script "$3" 2>&1 | tee "$HOME/scene.log"
+"$godot" --headless --fixed-fps 60 --path "$project" --script "$3" </dev/null 2>&1 | tee "$HOME/scene.log"
 if grep -Ei "SCRIPT ERROR|Parse Error|^ERROR:" "$HOME/scene.log"; then exit 1; fi
 if [ "$(grep -c '^GDA_CREATOR3D_PROBE ' "$HOME/scene.log" || true)" != 1 ] || [ "$(grep -c '^GDA_CREATOR3D_CAMERA ' "$HOME/scene.log" || true)" != 1 ]; then
  echo "ERROR: Creator3D scene did not return independent movement and camera evidence"; exit 1
 fi
 echo "PASS isolated Godot runtime per-patch check"
-' _ "$engine" "$tmp/project" "$tmp/creator3d-smoke.gd" 
+GDA_GATE

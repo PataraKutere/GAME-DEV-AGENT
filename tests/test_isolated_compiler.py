@@ -69,3 +69,30 @@ class IsolatedCompilerTests(unittest.TestCase):
         self.assertEqual(passed.returncode,0,passed.stdout)
         self.assertIn("GDA_CREATOR3D_PROBE ",passed.stdout)
         self.assertNotIn("SCRIPT ERROR",passed.stdout)
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit real shell/engine fixture")
+    def test_embedded_shell_gate_preserves_arguments_and_real_runtime(self):
+        # Run the exact trusted heredoc body with a handwritten fixture and
+        # paths containing spaces. CI separately verifies the real UID/namespace.
+        from test_creator3d import FIXTURE,REPO
+        from agent.diagnostics import first_build_error
+        root=self.root.parent/"game with spaces";initialize(root,VERSION)
+        path=root/"src/main.gd";path.write_text(FIXTURE)
+        home=self.root.parent/"gate home";home.mkdir()
+        shell=(REPO/"scripts/godot-check-isolated.sh").read_text()
+        prefix,body=shell.split("<<\'GDA_GATE\'\n",1)
+        self.assertIn('bash -s -- "$engine" "$tmp/project" "$tmp/creator3d-smoke.gd"',prefix)
+        script,tail=body.split("\nGDA_GATE",1);self.assertEqual(tail.strip(),"")
+        env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(home),"XDG_CACHE_HOME":str(home),"XDG_CONFIG_HOME":str(home)}
+        def run():
+            return subprocess.run(["bash","-s","--",shutil.which("godot"),str(root),str(REPO/"scripts/creator3d-smoke.gd")],input=script,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=40,env=env)
+        positive=run()
+        self.assertEqual(positive.returncode,0,positive.stdout)
+        self.assertIn("PASS isolated Godot runtime per-patch check",positive.stdout)
+        path.write_text(FIXTURE.replace("var actor: CharacterBody3D","var actor").replace("actor = CharacterBody3D.new()","actor = CharacterBody3D.new()\n\tactor.size = Vector3.ONE"))
+        negative=run()
+        self.assertNotEqual(negative.returncode,0,negative.stdout)
+        self.assertIn("PASS isolated Godot compiler per-patch check",negative.stdout)
+        self.assertNotIn("PASS isolated Godot runtime per-patch check",negative.stdout)
+        log=self.root.parent/"shell.log";log.write_text(negative.stdout)
+        self.assertIn("Invalid assignment",first_build_error(log))
