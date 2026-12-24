@@ -1,0 +1,119 @@
+name: Pro v1 real free AI creator regression
+# One explicit engineering regression, never a demo, user game, D1 task or release.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/creator3d-ai-contract.yml']
+permissions:
+  contents: read
+env:
+  GDA_TEMPLATE_PROFILE: creator3d
+  GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
+jobs:
+  generate:
+    if: github.event.head_commit.message == 'Improve creator planning and validate real free AI source'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Decide free-only fallback
+        id: local
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
+          PROVIDER: auto
+        run: PYTHONPATH=. python scripts/local-cpu-decision.py
+      - name: Prepare verified keyless 7B model
+        if: steps.local.outputs.prepare == 'true'
+        env:
+          GDA_LOCAL_MODEL_VARIANT: 7b
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Actual model plan and patch (engineering fixture, not user game)
+        env:
+          GDA_GREEN_TEMPLATE: '1'
+          GDA_SCOPE_RECEIPT: out/scope.json
+          GDA_CANCEL_ENFORCE: '0'
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
+          OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
+          OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
+        run: |
+          set -eo pipefail
+          mkdir -p out
+          python -m agent.orchestrator --engine godot --idea "Engineering test scene: a small blue 3D actor moves on a flat floor using move_right, active follow camera, visible geometry, CollisionShape3D and touch input. Display a short title and allow a key to reset the actor. Start directly in play; no menu or external resources." --provider auto --planner "" --coder "" --output out/game 2>&1 | tee out/generation.log
+          PYTHONPATH=. python scripts/creator-ai-contract.py out/game out/game-report.json out/scope.json out/model-receipt.json
+          python -m agent.diff_scope_guard transport out/scope.json out/game
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creator-ai-test-source
+          path: |
+            out/game/
+            out/scope.json
+            out/model-receipt.json
+            out/game-report.json
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: creator-ai-test-diagnostics
+          path: |
+            out/game-report.json
+            out/generation.log
+          if-no-files-found: warn
+          retention-days: 3
+  verify:
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: creator-ai-test-source
+          path: out
+      - name: Independently check generated source and actual Android APK
+        run: |
+          set -euo pipefail
+          python -m agent.diff_scope_guard check out/scope.json out/game
+          python scripts/apk-identity.py prepare out/game/export_presets.cfg new "$GITHUB_RUN_ID" > out/apk-identity.json
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json 2>&1 | tee out/runtime.log
+          python -m agent.provenance receipt out/game godot
+          python -m agent.provenance check out/game godot
+          PYTHONPATH=. python scripts/green-gate-report.py out/game develop.yml --receipt-only
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from agent.creator3d import verify_observation
+          data=json.load(open('out/model-receipt.json'))
+          proof=json.load(open('green-gate-receipt.json'))['proof']
+          assert data['source_sha256']==verify_observation(Path('out/game'))['source_sha256']
+          assert proof['schema']==3 and proof['source_changed'] and proof['input_observed']
+          print("PASS real AI-created source with independent 3D movement and signed Android APK:", proof['apk_sha256'])
+          print("Engineering-only verification. No user job, release, or D1 write.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: creator-ai-test-proof
+          path: |
+            out/runtime.log
+            out/model-receipt.json
+            out/game/game-runtime-probe.json
+            green-gate-receipt.json
+          if-no-files-found: warn
+          retention-days: 3

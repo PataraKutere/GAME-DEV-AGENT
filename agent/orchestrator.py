@@ -113,6 +113,8 @@ def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=Non
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
+    from .creator3d import is_creator,validate as validate_creator,VERSION as CREATOR_VERSION
+    creator=engine=="godot" and is_creator(root)
     existing_missing=missing_dependencies(root) if engine=="godot" else set()
     checkpoint=report.with_suffix(".pending.json")
     saved={}
@@ -226,11 +228,20 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                         context["missing_dependencies"]=describe(missing_dependencies(root))
                         context["scene_layout_read_only"]=scene_layout(root)
                     format_rule=("Return a JSON array of {old,new} without a path. The trusted tool binds the only allowed file: "+task["files"][0]+". If you include a path it must exactly match that file." if len(task["files"])==1 else "Return a JSON array of {path,old,new}; each path must exactly match allowed_edit_paths.")
+                    if creator:
+                        format_rule=format_rule.replace("Return a JSON array of","Return one JSON object with an edits array of")
+                        fields={"old":{"type":"string"},"new":{"type":"string","maxLength":16000}}
+                        if len(task["files"])>1:fields["path"]={"type":"string","enum":task["files"]}
+                        schema={"type":"object","additionalProperties":False,"required":["edits"],"properties":{"edits":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"object","additionalProperties":False,"required":list(fields),"properties":fields}}}}
+                    else:schema=None
                     reply=provider.ask("code",format_rule+" Implement ONLY this current task; the broader mission is context, not extra edit authorization. Use small exact replacements, unique exact blocks from current file, or old empty ONLY for a scoped new file. Read-only neighbouring declarations and scene data are context, never edit authorization. In excerpts use only exact old blocks visible inside one excerpt; never guess unseen source. Prefer at most two small edits per response. Godot: do not reference missing resources; create only scoped .tscn/.tres or construct nodes. Never invent resource paths. Avoid rewriting entire files. No commands. Preserve API contract. End code in newline.",
-                        json.dumps({"idea":idea,"task":task,"allowed_edit_paths":task["files"],"context":context,"previous_error":error},ensure_ascii=False))
+                        json.dumps({"idea":idea,"task":task,"allowed_edit_paths":task["files"],"context":context,"previous_error":error},ensure_ascii=False),**({"schema":schema} if creator else {}))
                     edits=normalize_task_edits(decode(reply),task)
                 enforce_visible_edits(edits,context)
                 apply_blocks(root,edits,task["files"])
+                # Catch forbidden/oversized creator changes inside the bounded
+                # retry transaction, before committing any candidate.
+                if creator:validate_creator(root,CREATOR_VERSION)
                 ok,error=verify(root,engine,existing_missing=existing_missing)
                 if not ok:
                     if engine=="godot":
