@@ -20,6 +20,11 @@ on:
         type: choice
         options: [rebuild, continue, resume_tasks]
         default: rebuild
+      require_verified_source:
+        description: Rebuild only the exact verified-game-build artifact; never fall back to unverified source
+        type: boolean
+        required: false
+        default: false
       repository:
         description: Existing public GitHub owner/repository (optional)
         required: false
@@ -131,8 +136,22 @@ jobs:
           path: out
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Require exact verified source for APK repackage
+        if: inputs.require_verified_source
+        env:
+          RESTORED: ${{ steps.restore_verified.outcome }}
+          MODE: ${{ inputs.resume_mode }}
+          RUN: ${{ inputs.resume_run }}
+          PUBLISH: ${{ inputs.publish_apk }}
+          PUSH: ${{ inputs.push_branch }}
+        run: |
+          test "$RESTORED" = success
+          test "$MODE" = rebuild
+          test -n "$RUN"
+          test "$PUBLISH" != true
+          test "$PUSH" != true
       - name: Restore requested source
-        if: inputs.resume_run != '' && steps.restore_verified.outcome != 'success' && steps.pending_quota.outcome != 'success'
+        if: inputs.resume_run != '' && !inputs.require_verified_source && steps.restore_verified.outcome != 'success' && steps.pending_quota.outcome != 'success'
         uses: actions/download-artifact@v4
         with:
           name: generated-source

@@ -384,3 +384,21 @@ test('provider readiness is private and unavailable until a verified snapshot ex
  assert.equal(res.status,200);assert.deepEqual(await res.json(),{available:false});
  assert.equal((await worker.fetch(req('/api/runner/provider-readiness','POST',{}),{...env,RUNNER_OIDC_ENABLED:'1'})).status,401);
 });
+test('verified APK repackage creates only one private no-AI rebuild and preserves original',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),next=crypto.randomUUID();
+ sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'Original game','godot','verified',uiRun+'123');
+ let dispatches=0,inputs,expired=false;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/runs/123'))return Response.json({id:123,event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed'});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'verified-game-build',size_in_bytes:100,expired},{name:'generated-source',size_in_bytes:100,expired:false}]});
+  dispatches++;inputs=JSON.parse(o.body).inputs;return new Response(null,{status:204});
+ });
+ const request=(request_id=next,token='test')=>worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id},token),env);
+ assert.equal((await request(next,'wrong')).status,401);
+ expired=true;assert.equal((await request()).status,409);assert.equal(dispatches,0);
+ expired=false;const result=await request();assert.equal(result.status,201);assert.deepEqual(inputs,{job_id:next,idea:'Original game',engine:'godot',resume_run:'123',resume_mode:'rebuild',require_verified_source:'true',publish_apk:'false',push_branch:'false'});
+ assert.equal((await request()).status,200);assert.equal((await request(crypto.randomUUID())).status,200);assert.equal(dispatches,1);
+ const parent=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),child=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);
+ assert.equal(parent.status,'verified');assert.equal(parent.recovered_by,next);assert.equal(child.resume_mode,'rebuild');assert.equal(child.status,'dispatched');
+});
