@@ -318,7 +318,7 @@ ranges after truncated inference. Explicit failed-generation recovery starts
 with this compact form for its first compatible pending task. The model
 returns only new code and visible range numbers; trusted code resolves the
 exact old text and file, rejects overlaps, unseen lines, oversized results
-and scope changes, and retains normal patch/resource/build gates. Local CPU
+and scope changes, and retains normal patch/resource/build gates. A compact one-line substitution preserves its observed original indentation (a missing leading tab is restored); structural changes require a multi-line range. Local CPU
 uses a constrained JSON object. Actual cumulative local compute exhaustion
 takes precedence over an earlier truncated remote response, preserving the
 exact checkpoint rather than treating it as a generic generation failure.

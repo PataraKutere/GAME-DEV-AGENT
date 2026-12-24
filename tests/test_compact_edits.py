@@ -48,6 +48,13 @@ class CompactTests(unittest.TestCase):
             self.assertTrue(develop(p,self.root,"Double score","godot",self.report,True));planner.assert_not_called()
         self.assertEqual(self.path.read_text(),SOURCE.replace("score+=1","score+=2"))
         self.assertEqual(p.ask.call_args.kwargs["schema"],SCHEMA)
+    def test_single_line_indent_bound_to_observed_old_line(self):
+        p=prepare(self.root,TASK,"Double score","")
+        # Reproduce the actual 1.5B output that omitted a GDScript tab.
+        edits=resolve_ranges({"edits":[{"start":4,"end":4,"new":"score+=2"}]},p)
+        self.assertEqual(edits[0]["new"],"\tscore+=2\n")
+        with self.assertRaisesRegex(ValueError,"indentation"):
+            resolve_ranges({"edits":[{"start":4,"end":4,"new":"    score+=2"}]},p)
     def test_invalid_ranges_do_not_grant_paths_or_unseen_text(self):
         p=prepare(self.root,TASK,"Double score","")
         good={"start":4,"end":4,"new":"\tscore+=2"}

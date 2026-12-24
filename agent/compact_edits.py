@@ -5,6 +5,7 @@ does not echo the old code, choose filenames, or control the patch mechanism.
 """
 import json
 from .context import collect, excerpt_context, resolve
+import re
 
 SCHEMA={
     "type":"object","additionalProperties":False,"required":["edits"],
@@ -18,7 +19,7 @@ SYSTEM=(
     'Numbers are inclusive original visible line numbers, not code. Replace at most 4 small ranges '
     '(24 lines per range); include only replacement code with original indentation. '
     'To insert, replace a visible anchor line with that line plus the insertion. '
-    'Keep unchanged code outside your ranges. Implement only the current task, not the entire mission. '
+    'Single-line replacements stay at the original indentation; use a multi-line range for structural changes. Keep unchanged code outside your ranges. Implement only the current task, not the entire mission. '
     'Use existing resource paths and APIs; no commands, no new files, no explanation.'
 )
 
@@ -74,6 +75,15 @@ def resolve_ranges(value,prepared):
         size+=len(new)
         if size>3500:raise ValueError("Compact response exceeds edit budget")
         old="".join(prepared["lines"][n] for n in range(start,end+1))
+        # A one-line substitution is contractually at the same nesting level.
+        # Weak models sometimes omit the leading tab entirely. The trusted old
+        # line supplies it, never a guessed indent. Structural changes require
+        # a multi-line range and their supplied indentation remains untouched.
+        if start==end and len(new.splitlines())==1 and old.strip():
+            indent=re.match(r"^[ \t]*",old).group()
+            supplied=re.match(r"^[ \t]*",new).group()
+            if indent and not supplied:new=indent+new
+            elif supplied!=indent:raise ValueError("Compact single-line replacement changes indentation; use a structural range")
         if old.endswith("\n") and not new.endswith("\n"):new+="\n"
         if old==new:raise ValueError("Compact range makes no change")
         chosen.append((start,{"path":prepared["path"],"old":old,"new":new}))
