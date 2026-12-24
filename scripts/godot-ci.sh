@@ -36,6 +36,7 @@ export/android/debug_keystore = "$HOME/.android/debug.keystore"
 export/android/debug_keystore_user = "androiddebugkey"
 export/android/debug_keystore_pass = "android"
 SETTINGS
+rm -f "$project/game-arm64-debug.apk" "$project/game-arm64-debug.apk.idsig" "$project/game-arm64-debug.apk.sha256" "$project/game-arm64-debug.apk.signing.json"
 timeout 180 "$godot" --headless --path "$project" --export-debug "Android ARM64" "$project/game-arm64-debug.apk" 2>&1 | tee "$tmp/export.log"
 test -s "$project/game-arm64-debug.apk"
 unzip -tq "$project/game-arm64-debug.apk"
@@ -55,6 +56,8 @@ while IFS= read -r candidate; do
 done < <(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
 : "${build_tools:?Android SDK build-tools missing}"
 apk="$project/game-arm64-debug.apk"
+source_apk_sha256="$(sha256sum "$apk" | cut -d' ' -f1)"
+if [ "$#" -ge 2 ]; then cp "$2" "$tmp/identity.json"; else python3 "$script_dir/apk-identity.py" prepare "$project/export_presets.cfg" preserve 0 > "$tmp/identity.json"; fi
 # Align before signing; re-sign with the runner debug key.
 "$build_tools/zipalign" -P 16 -f 4 "$apk" "$tmp/aligned.apk"
 "$build_tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
@@ -64,6 +67,7 @@ grep -q "Verified using v3 scheme.*: true" "$tmp/signing.txt"
 "$build_tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
 python3 "$script_dir/apk-native-check.py" "$tmp/signed.apk"
 "$build_tools/aapt2" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
+python3 "$script_dir/apk-identity.py" verify "$tmp/badging.txt" "$tmp/identity.json"
 grep -Eq "^package: name='[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+'" "$tmp/badging.txt"
 # aapt2 does not report Godot's activity-alias as launchable-activity.
 # Independently validate the actual MAIN/LAUNCHER intent and exported component.
@@ -140,10 +144,10 @@ cert="$(python3 "$script_dir/apk-signing-cert.py" "$tmp/signing.txt")"
 mv "$tmp/signed.apk" "$apk"
 (cd "$project" && sha256sum game-arm64-debug.apk > game-arm64-debug.apk.sha256)
 # A fresh Actions debug key cannot be assumed update-compatible with previous APKs.
-python3 - "$cert" "$apk.signing.json" "$apk.sha256" <<'PYSIGN'
+python3 - "$cert" "$apk.signing.json" "$apk.sha256" "$tmp/identity.json" "$source_apk_sha256" <<'PYSIGN'
 import json, sys
 cert = sys.argv[1]
 with open(sys.argv[2], "w", encoding="utf-8") as out:
-    json.dump({"signing": "debug-test", "certificate_sha256": cert, "apk_sha256": open(sys.argv[3], encoding="utf-8").read().split()[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
+    json.dump({"signing": "debug-test", "identity": json.load(open(sys.argv[4], encoding="utf-8")), "pre_resign_apk_sha256": sys.argv[5], "certificate_sha256": cert, "apk_sha256": open(sys.argv[3], encoding="utf-8").read().split()[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
     out.write("\n")
 PYSIGN

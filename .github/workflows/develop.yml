@@ -259,6 +259,14 @@ jobs:
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
+            # Keep identity outside model-editable src; target repos retain their configured identity.
+            identity_mode=preserve
+            if [ ! -f out/target.json ]; then
+              if [ -z "$RESUME_RUN" ]; then identity_mode=new
+              elif [ "$RESUME_MODE" = continue ]; then identity_mode=continue
+              fi
+            fi
+            python3 scripts/apk-identity.py prepare out/game/export_presets.cfg "$identity_mode" "$GITHUB_RUN_ID" > out/apk-identity.json
             git -C out/game init
             git -C out/game config user.email agent@localhost
             git -C out/game config user.name "Game Dev Agent"
@@ -268,7 +276,7 @@ jobs:
               candidate="out/build-$attempt"
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
-              if env -u OPENROUTER_API_KEY bash scripts/godot-ci.sh "$candidate" 2>&1 | tee "diagnostics/godot-$attempt.log"; then
+              if env -u OPENROUTER_API_KEY bash scripts/godot-ci.sh "$candidate" out/apk-identity.json 2>&1 | tee "diagnostics/godot-$attempt.log"; then
                 cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" out/game/
                 exit 0
               fi

@@ -189,3 +189,59 @@ test('continuation rejects expired source and skipped verification without dispa
  assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',body),env)).status,409);
  assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,1);
 });
+
+import {streamVerifiedArtifact,ARTIFACT_CAP} from '../cloud/artifact-delivery.mjs';
+const archiveBytes=Uint8Array.of(0x50,0x4b,3,4,1,2,3,4,5,6,7,8); // fixture header/length, not an installable APK
+const signedBlob='https://productionresultssa30.blob.core.windows.net/actions-results/fixture.zip?sig=fixture-only';
+const redirectTo=(location=signedBlob)=>new Response(null,{status:302,headers:{Location:location}});
+test('private archive stream uses one credentialed GitHub request and unauthenticated exact blob host',async()=>{
+ const {env}=realistic();const calls=[];
+ const fake=async(url,options)=>{calls.push({url,options});if(calls.length===1)return redirectTo();return new Response(new ReadableStream({start(c){c.enqueue(archiveBytes.subarray(0,2));c.enqueue(archiveBytes.subarray(2,6));c.enqueue(archiveBytes.subarray(6));c.close()}}),{headers:{'Content-Type':'application/octet-stream','Content-Length':String(archiveBytes.length)}})};
+ const out=await streamVerifiedArtifact(env,'579',archiveBytes.length,fake);assert.equal(out.status,200);assert.equal(out.headers.get('Access-Control-Allow-Origin'),null);assert.equal(out.headers.get('Location'),null);assert.equal(out.headers.get('X-GDA-Artifact-Bytes'),String(archiveBytes.length));assert.match(out.headers.get('Content-Disposition'),/gda-verified-579\.zip/);
+ assert.deepEqual(new Uint8Array(await out.arrayBuffer()),archiveBytes);
+ assert.equal(calls.length,2);assert.equal(calls[0].url,ghRepo+'/actions/artifacts/579/zip');assert.equal(calls[0].options.headers.Authorization,'Bearer fake-gh');assert.equal(calls[0].options.redirect,'manual');
+ assert.equal(calls[1].url,signedBlob);assert.equal(calls[1].options.headers.Authorization,undefined);assert.equal(calls[1].options.headers.Cookie,undefined);assert.equal(calls[1].options.redirect,'manual');
+});
+test('untrusted or undocumented redirect targets rejected without leaking signed URL or requesting destination',async()=>{
+ const {env}=realistic();
+ for(const target of ['https://evil.example/fixture?sig=secret','https://productionresultssa30.blob.core.windows.net.evil.example/a?sig=secret','http://productionresultssa30.blob.core.windows.net/a?sig=secret','https://productionresultssa30.blob.core.windows.net:444/a?sig=secret','https://productionresultssa20.blob.core.windows.net/a?sig=secret','https://otherstorage.blob.core.windows.net/a?sig=secret','https://user:pass@productionresultssa30.blob.core.windows.net/a?sig=secret']){
+  let calls=0;const result=await streamVerifiedArtifact(env,'579',archiveBytes.length,async()=>{calls++;return redirectTo(target)});assert.equal(result.status,502);assert.equal(calls,1);assert.doesNotMatch(await result.text(),/secret|evil|blob\.core/);
+ }
+ let calls=0;const cap=await streamVerifiedArtifact(env,'579',ARTIFACT_CAP+1,async()=>{calls++;throw Error('unexpected')});assert.equal(cap.status,413);assert.equal(calls,0);
+});
+test('archive body is bounded and rejects wrong content, second redirects, short and excessive streams',async()=>{
+ const {env}=realistic();
+ const response=(bytes,headers={})=>new Response(bytes,{headers:{'Content-Type':'application/zip',...headers}});
+ const stream=(r)=>{let first=true;return streamVerifiedArtifact(env,'579',archiveBytes.length,async()=>{if(first){first=false;return redirectTo()}return r})};
+ assert.equal((await stream(redirectTo('https://evil.example/second?sig=secret'))).status,502);
+ assert.equal((await stream(response(archiveBytes,{'Content-Length':'100'}))).status,502);
+ assert.equal((await stream(response(Uint8Array.of(88,89,90,91,1,2,3,4,5,6,7,8)))).status,502);
+ const short=new ReadableStream({start(c){c.enqueue(archiveBytes.subarray(0,6));c.close();}});
+ const truncated=await stream(response(short));assert.equal(truncated.status,200);await assert.rejects(truncated.arrayBuffer());
+ const long=new ReadableStream({start(c){c.enqueue(archiveBytes.subarray(0,6));c.enqueue(archiveBytes);c.close();}});
+ const oversized=await stream(response(long));assert.equal(oversized.status,200);await assert.rejects(oversized.arrayBuffer());
+});
+test('private job archive requires panel auth, exact verified run identity, unexpired matching artifact and no public release',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='912';
+ sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'test source','godot','verified',uiRun+rid);
+ let title='GDA | '+id,verification='success',expiry=false,metadataRun=rid,calls=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  calls.push({url,o});
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:title,path:'.github/workflows/develop.yml',event:'workflow_dispatch',status:'completed',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:verification},{name:'release',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length}]});
+  if(url.endsWith('/artifacts/579'))return Response.json({id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length,workflow_run:{id:Number(metadataRun)}});
+  if(url.endsWith('/artifacts/579/zip'))return redirectTo();
+  if(url===signedBlob)return new Response(archiveBytes,{headers:{'Content-Type':'application/zip','Content-Length':String(archiveBytes.length)}});
+  throw Error('unexpected');
+ });
+ const get=(auth='test')=>worker.fetch(req('/api/jobs/'+id+'/artifact-download','GET',null,auth),env);
+ assert.equal((await get('wrong')).status,401);assert.equal(calls.length,0);
+ sql.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);assert.equal((await get()).status,409);assert.equal(calls.length,0);
+ sql.prepare("UPDATE jobs SET status='verified' WHERE id=?").run(id);title='Oyun geliştir';assert.equal((await get()).status,409);title='GDA | '+id;
+ verification='skipped';assert.equal((await get()).status,409);verification='success';
+ expiry=true;assert.equal((await get()).status,409);expiry=false;
+ metadataRun='999';assert.equal((await get()).status,409);metadataRun=rid;
+ const result=await get();assert.equal(result.status,200);assert.deepEqual(new Uint8Array(await result.arrayBuffer()),archiveBytes);
+ assert.ok(calls.every(x=>x.o.method!=='POST'));assert.equal(calls.at(-1).o.headers.Authorization,undefined);
+});

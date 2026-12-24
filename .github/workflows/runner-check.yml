@@ -8,6 +8,9 @@ on:
       - '.github/workflows/runner-check.yml'
       - 'cloud/worker.mjs'
       - 'cloud/github-auth.mjs'
+      - 'cloud/artifact-delivery.mjs'
+      - 'cloud/artifact-probe.mjs'
+      - 'scripts/artifact-probe.py'
 permissions:
   contents: read
 jobs:
@@ -59,3 +62,15 @@ jobs:
               state='complete configuration (certificate validation pending)' if all(have) else 'incomplete configuration' if any(have) else 'not configured'
               print(label+' signing: '+state)
           PY
+  artifact-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify streaming a previously built real APK archive without generating a game
+        run: python3 scripts/artifact-probe.py

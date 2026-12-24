@@ -48,3 +48,13 @@ test('diagnostic OIDC identity cannot access the runner report and vice versa',a
  assert.equal(await verifyDiagnosticOidc(await sign(),'123',jwks,now),false);
  assert.equal(await verifyDiagnosticOidc(await sign({...diag,event_name:'pull_request'}),'123',jwks,now),false);
 });
+
+test('artifact probe credential is scoped to one read-only workflow and distinguished from report and sync tokens',async()=>{
+ const {verifyArtifactProbeOidc,verifyDiagnosticOidc,artifactAudience}=await import('../cloud/github-auth.mjs');
+ const probe={...good,aud:artifactAudience,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/runner-check.yml@refs/heads/main',event_name:'push'};
+ const signed=await sign(probe);
+ assert.equal(await verifyArtifactProbeOidc(signed,'123',jwks,now),true);
+ assert.equal(await verifyRunnerOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyDiagnosticOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyArtifactProbeOidc(await sign({...probe,ref:'refs/heads/dev'}),'123',jwks,now),false);
+});

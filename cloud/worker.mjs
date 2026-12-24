@@ -1,5 +1,7 @@
+import {handleArtifactProbe} from './artifact-probe.mjs';
 import {handleOidcDiagnostic} from './runner-diagnostics.mjs';
 import {panel} from './panel.mjs';
+import {ARTIFACT_CAP,streamVerifiedArtifact} from './artifact-delivery.mjs';
 import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc} from './github-auth.mjs';
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-GDA-Response':'1'}});
 const engines=new Set(['canvas','three','godot']);
@@ -165,6 +167,34 @@ async function continueJob(env,row,b){
  if(!claimed.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='continue'&&prior.idea===idea?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)},200):json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);}
  return dispatch(env,id,{idea:context,engine:row.engine,resume_run:source.rid,resume_mode:'continue',publish_apk:b.publish_apk===true&&row.engine==='godot'?'true':'false'});
 }
+async function jobArtifactDownload(env,id){
+ const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(!row)return json({error:'Görev bulunamadı'},404);
+ if(row.engine!=='godot'||row.status!=='verified')return json({error:'Yalnızca doğrulanmış Android görev arşivi indirilebilir'},409);
+ const rid=decodeRun(row.run_url);
+ if(!rid)return json({error:'Göreve bağlı GitHub çalışması bulunamadı'},409);
+ if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
+ const proof=await gh(env,'/actions/runs/'+rid);
+ if(!proof.ok)return json({error:'GitHub çalışma doğrulaması HTTP '+proof.status},502);
+ const run=await proof.json();
+ // A historical callback link alone does not authorize private archive delivery.
+ if(String(run.id)!==rid||run.display_title!=='GDA | '+id||run.event!=='workflow_dispatch'||run.status!=='completed'||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)return json({error:'Görev ve kaynak çalışma kimliği kesin doğrulanamadı'},409);
+ const verify=await gh(env,'/actions/runs/'+rid+'/jobs?per_page=50');
+ if(!verify.ok)return json({error:'GitHub test doğrulaması yapılamadı'},502);
+ const steps=(await verify.json()).jobs||[];
+ if(!steps.some(x=>x.name==='generate'&&x.conclusion==='success')||!steps.some(x=>x.name==='verify'&&x.conclusion==='success'))return json({error:'Üretim ve doğrulama başarıyla tamamlanmadı'},409);
+ const result=await gh(env,'/actions/runs/'+rid+'/artifacts?per_page=100');
+ if(!result.ok)return json({error:'GitHub arşiv listesi alınamadı'},502);
+ const found=((await result.json()).artifacts||[]).filter(x=>x.name==='verified-game-build'&&x.expired===false&&runId.test(String(x.id))&&x.size_in_bytes>0&&(!x.expires_at||Date.parse(x.expires_at)>Date.now()));
+ if(found.length!==1)return json({error:'Tek, süresi dolmamış doğrulanmış arşiv bulunamadı'},409);
+ const aid=String(found[0].id);
+ const metadata=await gh(env,'/actions/artifacts/'+aid);
+ if(!metadata.ok)return json({error:'GitHub arşiv bilgisi alınamadı'},502);
+ const artifact=await metadata.json();
+ if(String(artifact.id)!==aid||artifact.name!=='verified-game-build'||artifact.expired!==false||artifact.size_in_bytes!==found[0].size_in_bytes||String(artifact.workflow_run?.id)!==rid||artifact.expires_at&&!(Date.parse(artifact.expires_at)>Date.now()))return json({error:'Arşiv ve çalışma kimliği eşleşmedi'},409);
+ if(!Number.isSafeInteger(artifact.size_in_bytes)||artifact.size_in_bytes<4||artifact.size_in_bytes>ARTIFACT_CAP)return json({error:'Arşiv 512 MiB indirme sınırını aşıyor veya boyutu geçersiz'},413);
+ return streamVerifiedArtifact(env,aid,artifact.size_in_bytes);
+}
 async function authorized(request,secret){
  if(!secret)return false;
  const raw=request.headers.get('Authorization')||'';
@@ -177,8 +207,9 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.8',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.9',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
+   if(path==='/api/runner/artifact-check'&&method==='POST')return handleArtifactProbe(request,env,gh);
    if(path==='/api/runner/oidc-check'&&method==='POST')return handleOidcDiagnostic(request,env,syncPending);
    if(path==='/api/runner/check'&&method==='GET'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -246,6 +277,8 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
     const result=await env.DB.prepare('SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 50').bind(id).all();
     return json({jobs:result.results});
    }
+   const artifactDownload=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/artifact-download$/i);
+   if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id))return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
    const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue)$/);
    if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id))return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
    if(jobAction&&jobAction[2]!=='events'&&method==='POST'){

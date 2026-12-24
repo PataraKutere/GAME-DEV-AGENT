@@ -25,6 +25,18 @@ class SourceProvenanceTests(unittest.TestCase):
         (self.new/"game-arm64-debug.apk").write_bytes(b"other")
         with self.assertRaisesRegex(ValueError,"APK receipt"):
             verify_receipt(self.new,"godot")
+    def test_bound_signing_metadata(self):
+        import hashlib, json
+        signing = self.new/"game-arm64-debug.apk.signing.json"
+        meta = {"apk_sha256":hashlib.sha256(b"debug").hexdigest(),"identity":{"package":"com.game.test","version_code":1,"version_name":"1.0"}}
+        signing.write_text(json.dumps(meta))
+        receipt=write_receipt(self.new,"godot")
+        self.assertEqual(receipt["apk_identity"],meta["identity"])
+        verify_receipt(self.new,"godot")
+        meta["identity"]["package"]="com.other.game"
+        signing.write_text(json.dumps(meta))
+        with self.assertRaisesRegex(ValueError,"signing metadata"):
+            verify_receipt(self.new,"godot")
     def test_scoped_copy_with_deletion(self):
         (self.new/"src/main.gd").unlink()
         (self.new/"src/add.gd").write_text("new")

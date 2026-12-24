@@ -24,12 +24,16 @@ printf '%s' "$APK_KEYSTORE_B64" | base64 -d > "$temp/release.jks"
 unset APK_KEYSTORE_B64
 build_tools=""
 while IFS= read -r candidate; do
-    if [[ -x "$candidate/apksigner" && -x "$candidate/zipalign" ]]; then
+    if [[ -x "$candidate/apksigner" && -x "$candidate/zipalign" && -x "$candidate/aapt2" ]]; then
         build_tools="$candidate"
         break
     fi
 done < <(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
 : "${build_tools:?Android SDK build-tools missing}"
+# Identity is read from the actual verified APK, with source-side manifest receipt cross-check.
+"$build_tools/aapt2" dump badging "$apk" > "$temp/badging.txt"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["identity"]))' "$apk.signing.json" > "$temp/identity.json"
+python3 "$script_dir/apk-identity.py" verify "$temp/badging.txt" "$temp/identity.json"
 "$build_tools/zipalign" -P 16 -f 4 "$apk" "$temp/aligned.apk"
 "$build_tools/apksigner" sign --ks "$temp/release.jks" --ks-key-alias "$APK_KEY_ALIAS" --ks-pass env:APK_STORE_PASSWORD --key-pass env:APK_KEY_PASSWORD --v2-signing-enabled true --v3-signing-enabled true --out "$temp/signed.apk" "$temp/aligned.apk"
 unset APK_STORE_PASSWORD APK_KEY_PASSWORD
@@ -42,12 +46,14 @@ grep -q '^Number of signers: 1$' "$temp/verify.txt"
 "$build_tools/zipalign" -c -P 16 4 "$temp/signed.apk"
 python3 "$script_dir/apk-native-check.py" "$temp/signed.apk"
 unzip -tq "$temp/signed.apk"
+"$build_tools/aapt2" dump badging "$temp/signed.apk" > "$temp/final-badging.txt"
+python3 "$script_dir/apk-identity.py" verify "$temp/final-badging.txt" "$temp/identity.json"
 mv "$temp/signed.apk" "$out"
 (cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
-python3 - "$actual" "$out.signing.json" "$apk.sha256" "$out.sha256" <<'PYMETA'
+python3 - "$actual" "$out.signing.json" "$apk.sha256" "$out.sha256" "$temp/identity.json" <<'PYMETA'
 import json, sys
 with open(sys.argv[2], "w", encoding="utf-8") as stream:
-    json.dump({"signing":"configured-stable-key","certificate_sha256":sys.argv[1],
+    json.dump({"signing":"configured-stable-key","identity":json.load(open(sys.argv[5], encoding="utf-8")),"certificate_sha256":sys.argv[1],
                "source_apk_sha256":open(sys.argv[3], encoding="utf-8").read().split()[0],
                "apk_sha256":open(sys.argv[4], encoding="utf-8").read().split()[0],
                "update_compatibility":"requires matching previous certificate and package ID",

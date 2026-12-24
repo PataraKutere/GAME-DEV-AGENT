@@ -27,7 +27,7 @@ final class ApkDelivery {
   if(!d.isDirectory()&&!d.mkdirs())throw new IOException("APK klasörü açılamadı");return d;
  }
  static void purge(Context c){
-  try{File[] files=directory(c).listFiles();if(files!=null)for(File f:files){String name=f.getName();if(NativePolicy.isCacheName(name)||name.endsWith(".part"))f.delete();}}catch(IOException ignored){}
+  try{File[] files=directory(c).listFiles();if(files!=null)for(File f:files){String name=f.getName();if(NativePolicy.isCacheName(name)||name.endsWith(".part")||name.endsWith(".zip.part"))f.delete();}}catch(IOException ignored){}
  }
  private static void ensure(Consent consent)throws IOException{if(!consent.active()||Thread.currentThread().isInterrupted())throw new IOException("İşlem iptal edildi");}
  private static HttpsURLConnection open(String url)throws Exception{
@@ -72,6 +72,14 @@ final class ApkDelivery {
   if(expected==null||!NativePolicy.isFingerprint(cert)||kind.isEmpty())throw new SecurityException("APK hash veya imza bildirimi eksik");
   boolean release=name.endsWith("-release.apk");
   if((release&&!"configured-stable-key".equals(kind))||(!release&&!"debug-test".equals(kind)))throw new SecurityException("Release imza bildirimi doğrulanmadı");
+  if(signing.has("apk_sha256")&&(!NativePolicy.isFingerprint(signing.optString("apk_sha256"))||!expected.equalsIgnoreCase(signing.optString("apk_sha256"))))throw new SecurityException("İmza bildirimi APK hash eşleşmiyor");
+  for(String key:new String[]{"pre_resign_apk_sha256","source_apk_sha256"})if(signing.has(key)&&!NativePolicy.isFingerprint(signing.optString(key)))throw new SecurityException("Kaynak APK hash geçersiz");
+  JSONObject identity=signing.has("identity")?signing.getJSONObject("identity"):signing;
+  if(identity!=signing&&(signing.has("package_name")||signing.has("version_code")||signing.has("version_name")))throw new SecurityException("Tekrarlanan paket bilgisi");
+  String pkg=identity.has("package")?identity.getString("package"):identity.has("package_name")?identity.getString("package_name"):null,verName=identity.has("version_name")?identity.getString("version_name"):null;
+  Long verCode=null;if(identity.has("version_code")){Object raw=identity.get("version_code");if(!(raw instanceof Integer)&&!(raw instanceof Long))throw new SecurityException("Sürüm kodu geçersiz");verCode=((Number)raw).longValue();}
+  if(identity!=signing&&(pkg==null||verName==null||verCode==null))throw new SecurityException("Paket bilgisi eksik");
+  PrivateArtifactZip.validatePackageMetadata(pkg,verCode,verName);
   ensure(consent);File dir=directory(context);String id=UUID.randomUUID().toString();File part=new File(dir,id+".part"),target=new File(dir,id+".apk");
   boolean success=false;
   try{
@@ -82,8 +90,36 @@ final class ApkDelivery {
    }finally{c.disconnect();}
    if(total==0||!expected.equals(hex(sha.digest())))throw new SecurityException("APK SHA256 eşleşmiyor");
    if(!part.renameTo(target))throw new IOException("APK dosyası kaydedilemedi");
+   Result result=verify(context,target,cert,kind,pkg,verCode,verName,consent);success=true;return result;
+  }finally{part.delete();if(!success)target.delete();}
+ }
+ private static HttpsURLConnection openPrivate(String job,String token)throws Exception{
+  if(!NativePolicy.isJobId(job)||token==null||token.isEmpty()||token.length()>4096||token.indexOf('\r')>=0||token.indexOf('\n')>=0)throw new SecurityException("Özel arşiv oturumu geçersiz");
+  // Construct the endpoint from a validated ID. Do not accept a URL from the task or artifact.
+  HttpsURLConnection c=(HttpsURLConnection)new URL(AgentSession.BASE+"/api/jobs/"+job+"/artifact-download").openConnection();
+  c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);
+  c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/zip");
+  int status=c.getResponseCode();if(status!=200){c.disconnect();if(status==401)throw new AgentSession.AuthException();throw new IOException("Özel arşiv HTTP "+status);}
+  String type=c.getContentType();if(type==null||!type.toLowerCase(Locale.ROOT).split(";",2)[0].trim().equals("application/zip")){c.disconnect();throw new SecurityException("Özel arşiv içerik türü geçersiz");}
+  long size=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();if(size<=0||size>PrivateArtifactZip.MAX_ZIP){c.disconnect();throw new IOException("Arşiv boyut sınırı");}
+  return c;
+ }
+ static Result downloadPrivate(Context context,String job,String token,Consent consent)throws Exception{
+  ensure(consent);File dir=directory(context);String id=UUID.randomUUID().toString();File archive=new File(dir,id+".zip.part"),part=new File(dir,id+".part"),target=new File(dir,id+".apk");boolean success=false;
+  try{
+   HttpsURLConnection c=openPrivate(job,token);
+   try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(archive)){
+    long expected=c.getContentLength();long received=PrivateArtifactZip.copyBounded(in,out,expected,consent::active);if(received!=expected)throw new IOException("Özel arşiv boyutu eksik veya farklı");
+   }finally{c.disconnect();}
+   PrivateArtifactZip.Metadata meta=PrivateArtifactZip.extract(archive,part,consent::active);
+   if(!part.renameTo(target))throw new IOException("APK dosyası kaydedilemedi");
+   Result result=verify(context,target,meta.certificate,meta.kind,meta.packageName,meta.versionCode,meta.versionName,consent);success=true;return result;
+  }finally{archive.delete();part.delete();if(!success)target.delete();}
+ }
+ private static Result verify(Context context,File target,String cert,String kind,String pkg,Long verCode,String verName,Consent consent)throws Exception{
    PackageManager pm=context.getPackageManager();PackageInfo archive=pm.getPackageArchiveInfo(target.getAbsolutePath(),flags());
    if(archive==null||archive.applicationInfo==null)throw new SecurityException("Android APK paketini okuyamadı");
+   if((pkg!=null&&!pkg.equals(archive.packageName))||(verCode!=null&&verCode.longValue()!=version(archive))||(verName!=null&&!verName.equals(archive.versionName)))throw new SecurityException("APK paket veya sürüm bilgisi bildirime uymuyor");
    if(context.getPackageName().equals(archive.packageName))throw new SecurityException("Oyun sonucu uygulama ajanını güncelleyemez");
    String actual=signingCertificate(archive);
    if(!actual.equalsIgnoreCase(cert))throw new SecurityException("APK sertifikası bildirime uymuyor");
@@ -95,7 +131,7 @@ final class ApkDelivery {
     if(version(archive)<version(prior))throw new SecurityException("Kurulu sürüm daha yeni; geri yükleme yapılmadı.");
     diagnostic="Görünür kurulu paket ile sertifika eşleşiyor; yükleme sonucunu Android doğrular.";
    }catch(PackageManager.NameNotFoundException ignored){}
-   ensure(consent);success=true;return new Result(target,archive.packageName,actual,kind,version(archive),diagnostic);
-  }finally{part.delete();if(!success)target.delete();}
+   ensure(consent);return new Result(target,archive.packageName,actual,kind,version(archive),diagnostic);
+
  }
 }

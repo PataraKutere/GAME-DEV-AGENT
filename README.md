@@ -46,3 +46,9 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 `Runner bağlantı kontrolü` içindeki ayrı `oidc-check` işi, uzun ömürlü RUNNER_TOKEN kullanmadan GitHub imzalı kısa ömürlü kimliği doğrular. Denetim kimliği rapor yazamaz, görev başlatamaz, yalnızca en fazla iki mevcut görevin GitHub durumunu kontrol eder; özel görev içeriği yerine toplam sayıları döndürür. Sonuç raporu için ayrı workflow/audience kuralı geçerlidir.
 
 0.1.8: Worker OIDC doğrulaması ve ayrı gerçek Runner denetimi etkin. Sonuç raporunda kısa ömürlü OIDC varsayılan; yalnız `RUNNER_OIDC_ENABLED=0` Actions değişkeni açıkça seçilirse eski RUNNER_TOKEN kullanılır. İlk çalışıyor raporu hâlâ eski bağlantıya veya durum eşitlemesine dayanır. GitHub App kurulumu ve cihaz testleri ayrı kabul koşullarıdır.
+
+## 0.1.9 doğrulanmış özel APK teslimi
+- Doğrulanmış Godot görevinde `GET /api/jobs/<uuid>/artifact-download` yalnız panel kimliği, kesin GitHub görevi eşleşmesi, başarılı üretim/doğrulama ve süresi dolmamış arşiv ile açılır. Worker yönlendirmeyi kendisi işler; GitHub/panel anahtarları veya imzalı depolama URL'si tarayıcıya gönderilmez.
+- Android Agent APK'yı özel önbelleğe akışla alır, ZIP üye adlarını ve boyutlarını sınırlar, APK SHA-256 ve sertifikasını kontrol eder, önceki kurulu paket ile karşılaştırır ve yükleme için açık kullanıcı onayı bekler. Doğrudan herkese açık yayın zorunlu değildir. Geçici imza üretim imzası değildir.
+- CI, önceki doğrulanmış ve AI kullanılmadan kurtarılan gerçek APK arşivini ayrı kısa ömürlü OIDC kimliğiyle Worker üzerinden indirerek bütünlüğünü sınar. Bu kimlik oyun üretemez ve görev kaydı değiştiremez.
+- Yeni bağımsız Android oyunlarına benzersiz paket kimliği verilir; doğrulanmış kaynaktan yeni sürüm oluştururken mevcut paket korunur ve sürüm kodu artırılır. Eski debug anahtarlar yeni sürümün güncelleme uyumluluğunu garanti etmez. Kalıcı yayın imzası için kullanıcıya ait mevcut/pinlenmiş anahtarın yapılandırılması gerekir.

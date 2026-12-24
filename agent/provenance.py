@@ -72,6 +72,14 @@ def write_receipt(root, engine, target=None):
         raise ValueError("Unknown engine")
     receipt = {"schema": 1, "engine": engine, "target": target, "sources": snapshot(root),
                "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None}
+    signing = root / "game-arm64-debug.apk.signing.json"
+    if engine == "godot" and signing.is_file():
+        meta = json.loads(signing.read_text())
+        if meta.get("apk_sha256") != receipt["apk_sha256"]:
+            raise ValueError("Signing metadata APK hash mismatch")
+        if "identity" in meta:
+            receipt["apk_identity"] = meta["identity"]
+            receipt["signing_metadata_sha256"] = sha(signing)
     (root / RECEIPT).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipt
 
@@ -83,6 +91,13 @@ def verify_receipt(root, engine):
         raise ValueError("Verified source receipt mismatch")
     if engine == "godot" and receipt.get("apk_sha256") != sha(root / "game-arm64-debug.apk"):
         raise ValueError("Verified APK receipt mismatch")
+    if "signing_metadata_sha256" in receipt:
+        signing = root / "game-arm64-debug.apk.signing.json"
+        if receipt["signing_metadata_sha256"] != sha(signing):
+            raise ValueError("Verified signing metadata mismatch")
+        meta = json.loads(signing.read_text())
+        if meta.get("apk_sha256") != receipt["apk_sha256"] or meta.get("identity") != receipt.get("apk_identity"):
+            raise ValueError("Verified APK identity/hash mismatch")
     return receipt
 
 def copy_scoped(source, destination):
