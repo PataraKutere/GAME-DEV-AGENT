@@ -37,7 +37,8 @@ jobs:
           java -cp out/policy-tests com.patarakutere.gamedevagent.PrivateArtifactZipTest
           javac -source 8 -target 8 -classpath "$JAR" -d out/classes $(find android-agent/src -name '*.java')
           "$BT/d8" --min-api 23 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
-          "$BT/aapt2" link -I "$JAR" --manifest android-agent/AndroidManifest.xml -o out/unsigned.apk
+          "$BT/aapt2" compile --dir android-agent/res -o out/resources.zip
+          "$BT/aapt2" link -I "$JAR" --manifest android-agent/AndroidManifest.xml -o out/unsigned.apk out/resources.zip
           (cd out/dex && zip ../unsigned.apk classes.dex)
           "$BT/zipalign" -P 16 -f 4 out/unsigned.apk out/aligned.apk
       - name: Sign and verify wrapper
@@ -80,8 +81,11 @@ jobs:
           "$bt/aapt" dump badging out/agent/DemirGame-test.apk | tee out/agent/badging.txt
           "$bt/aapt" dump xmltree out/agent/DemirGame-test.apk AndroidManifest.xml | tee out/agent/manifest.txt
           grep -Eq 'android:label[^=]*="DemirGame"( |$)' out/agent/manifest.txt
+          grep -q 'ic_demirgame.xml' out/agent/badging.txt
+          unzip -p out/agent/DemirGame-test.apk res/drawable-nodpi-v4/demirgame_portrait.webp > out/agent/portrait.webp
+          cmp android-agent/res/drawable-nodpi/demirgame_portrait.webp out/agent/portrait.webp
       - name: Android 16 launch and brand verification
-        run: bash scripts/android16-install-test.sh out/agent/DemirGame-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.8 DemirGame
+        run: bash scripts/android16-install-test.sh out/agent/DemirGame-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.9 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

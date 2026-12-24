@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Use the original user-approved CV-derived Demir Junior avatar without modifying its pixels. -->
+    <item android:drawable="@drawable/demirgame_portrait"
+        android:width="52dp" android:height="52dp"
+        android:bottom="10dp" android:gravity="center"/>
+    <item android:drawable="@drawable/demirgame_controller_badge"
+        android:width="38dp" android:height="24dp"
+        android:top="44dp" android:gravity="center"/>
+</layer-list>
