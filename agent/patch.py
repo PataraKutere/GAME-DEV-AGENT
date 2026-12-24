@@ -42,3 +42,17 @@ def apply_blocks(root, edits, scope):
         r=subprocess.run(["git","apply",*args,"-"],cwd=root,input=patch,capture_output=True)
         if r.returncode: raise ValueError(r.stderr.decode(errors="replace"))
     return patch.decode(errors="replace")
+
+def resolve_indexed_edits(edits, blocks):
+    """Turn model-chosen block IDs into exact, tool-owned old source text."""
+    if not isinstance(edits,list) or not edits or len(edits)>12: raise ValueError("Invalid indexed edits")
+    result=[];seen=set()
+    for edit in edits:
+        if not isinstance(edit,dict) or set(edit)!={"block","new"}: raise ValueError("Invalid indexed edit schema")
+        block=edit["block"]
+        if not isinstance(block,str) or block not in blocks or block in seen: raise ValueError("Unknown or repeated source block ID")
+        if not isinstance(edit["new"],str) or not edit["new"].strip(): raise ValueError("Empty indexed replacement")
+        seen.add(block)
+        source=blocks[block]
+        result.append({"path":source["path"],"old":source["old"],"new":edit["new"]})
+    return result
