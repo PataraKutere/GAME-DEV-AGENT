@@ -1,0 +1,122 @@
+name: Kayisdagi Drive recovery APK
+on:
+  push:
+    branches: ['recovery/kayisdagi-drive']
+    paths: ['recovery/kayisdagi-drive/**','.github/workflows/kayisdagi-recovery.yml']
+permissions:
+  contents: read
+env:
+  GDA_TEMPLATE_PROFILE: creator3d
+  GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare immutable recovery candidate
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp -a recovery/kayisdagi-drive/game out/game
+          python -m agent.creator3d validate out/game
+          python scripts/apk-identity.py prepare out/game/export_presets.cfg new "$GITHUB_RUN_ID" > out/apk-identity.json
+          bash scripts/godot-parser-prepare.sh
+      - name: Observe complete actual vehicle tours and boundary collision
+        run: |
+          set -euo pipefail
+          # The recovery source and test are authored and committed, not arbitrary
+          # downloaded model code. No provider or signing secrets in this job.
+          mkdir -p "$RUNNER_TEMP/kayis-test"
+          cp -a out/game/. "$RUNNER_TEMP/kayis-test/"
+          "$GDA_CREATOR_CHECK_ENGINE" --headless --path "$RUNNER_TEMP/kayis-test" --editor --import --quit 2>&1 | tee out/route-import.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' out/route-import.log; then exit 1; fi
+          timeout 120 "$GDA_CREATOR_CHECK_ENGINE" --headless --fixed-fps 60 --path "$RUNNER_TEMP/kayis-test" --script "$PWD/recovery/kayisdagi-drive/route-test.gd" 2>&1 | tee out/route-test.log
+          grep -F 'PASS actual car tour' out/route-test.log
+          grep -F 'PASS actual bike tour' out/route-test.log
+          grep -F 'PASS slope and boundary collision' out/route-test.log
+          if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' out/route-test.log; then exit 1; fi
+      - name: Isolated ARM64 export and signing
+        run: |
+          set -euo pipefail
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json 2>&1 | tee out/build.log
+          python -m agent.provenance receipt out/game godot
+          python -m agent.provenance check out/game godot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kayisdagi-recovery-candidate
+          path: |
+            out/game/
+            out/apk-identity.json
+            out/route-test.log
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: kayisdagi-recovery-diagnostics
+          path: out/*.log
+          if-no-files-found: warn
+          retention-days: 3
+  independently-verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: kayisdagi-recovery-candidate
+          path: out
+      - name: Check independent downloaded APK signature, hash, source and tours
+        run: |
+          set -euo pipefail
+          python -m agent.provenance check out/game godot
+          python - <<'PY'
+          import importlib.util,json
+          from pathlib import Path
+          from agent import creator3d
+          from agent.provenance import sha
+          root=Path("out/game")
+          apk=root/"game-arm64-debug.apk"
+          proof=json.loads((root/"green-apk-proof.json").read_text())
+          obs=creator3d.verify_observation(root)
+          assert proof=={"schema":3,"apk_sha256":sha(apk),"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True,"profile":"creator3d","scene_3d":True,"template_version":creator3d.VERSION,"source_changed":True,"input_observed":True},proof
+          assert sha(apk)==(root/"game-arm64-debug.apk.sha256").read_text().split()[0]
+          spec=importlib.util.spec_from_file_location("gate","scripts/green-gate-report.py")
+          gate=importlib.util.module_from_spec(spec);spec.loader.exec_module(gate)
+          assert gate.verify_downloaded_apk(root)==apk.stat().st_size
+          route=Path("out/route-test.log").read_text()
+          assert all(x in route for x in ("PASS actual car tour","PASS actual bike tour","PASS slope and boundary collision"))
+          receipt={"kind":"manual_recovery_not_agent_generation","source_sha256":obs["source_sha256"],"apk_sha256":sha(apk),"apk_bytes":apk.stat().st_size,"verified_arm64_signing":True,"car_tour":True,"bike_tour":True,"collision":True,"d1_registered":False,"physical_device_verified":False}
+          Path("out/recovery-verification.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt,indent=2))
+          PY
+          cp out/game/game-arm64-debug.apk out/KAYISDAGI-DRIVE-RECOVERY-0.1.0.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kayisdagi-drive-verified-apk
+          path: |
+            out/KAYISDAGI-DRIVE-RECOVERY-0.1.0.apk
+            out/recovery-verification.json
+            out/route-test.log
+          if-no-files-found: error
+          retention-days: 7
