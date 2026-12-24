@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 project="$(realpath "$1")"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 version=4.8-stable
 version_dir=4.8.stable
 base="https://github.com/godotengine/godot-builds/releases/download/$version"
@@ -57,8 +58,11 @@ apk="$project/game-arm64-debug.apk"
 # Align before signing; re-sign with the runner debug key.
 "$build_tools/zipalign" -P 16 -f 4 "$apk" "$tmp/aligned.apk"
 "$build_tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
-"$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$tmp/signed.apk"
+"$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$tmp/signed.apk" | tee "$tmp/signing.txt"
+grep -q "Verified using v2 scheme.*: true" "$tmp/signing.txt"
+grep -q "Verified using v3 scheme.*: true" "$tmp/signing.txt"
 "$build_tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
+python3 "$script_dir/apk-native-check.py" "$tmp/signed.apk"
 "$build_tools/aapt2" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
 grep -Eq "^package: name='[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+'" "$tmp/badging.txt"
 # aapt2 does not report Godot's activity-alias as launchable-activity.
@@ -133,4 +137,15 @@ check(any(launchable(item) for item in children(app, "activity") + children(app,
 print("APK manifest package and launcher verified")
 PYMANIFEST
 mv "$tmp/signed.apk" "$apk"
-sha256sum "$project/game-arm64-debug.apk" > "$project/game-arm64-debug.apk.sha256"
+(cd "$project" && sha256sum game-arm64-debug.apk > game-arm64-debug.apk.sha256)
+# A fresh Actions debug key cannot be assumed update-compatible with previous APKs.
+python3 - "$tmp/signing.txt" "$apk.signing.json" <<'PYSIGN'
+import json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})$", text, re.M)
+if len(certs) != 1:
+    raise SystemExit("Expected exactly one signing certificate")
+with open(sys.argv[2], "w", encoding="utf-8") as out:
+    json.dump({"signing": "debug-test", "certificate_sha256": certs[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
+    out.write("\n")
+PYSIGN

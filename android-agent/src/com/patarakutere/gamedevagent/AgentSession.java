@@ -48,15 +48,18 @@ final class AgentSession {
   cipher.updateAAD(BASE.getBytes(StandardCharsets.UTF_8));return new String(cipher.doFinal(Base64.decode(encrypted,Base64.NO_WRAP)),StandardCharsets.UTF_8);
  }
  static synchronized void clear(Context c){disableNotifications(c);preferences(c).edit().clear().commit();try{KeyStore s=KeyStore.getInstance("AndroidKeyStore");s.load(null);s.deleteEntry(ALIAS);}catch(Exception ignored){}}
- static synchronized boolean enableNotifications(Context c){
-  if(!preferences(c).edit().putBoolean("notify",true).remove("seen").commit())return false;
+ static synchronized boolean enableNotifications(Context c,JSONArray baseline)throws Exception{
+  if(!preferences(c).edit().putBoolean("notify",true).putString("seen",snapshot(baseline).toString()).commit())return false;
   JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
   if(scheduler==null||scheduler.schedule(new JobInfo.Builder(JOB_ID,new ComponentName(c,JobNotifications.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())!=JobScheduler.RESULT_SUCCESS){disableNotifications(c);return false;}return true;
  }
  static synchronized void disableNotifications(Context c){preferences(c).edit().putBoolean("notify",false).remove("seen").commit();JobScheduler js=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);if(js!=null)js.cancel(JOB_ID);}
+ static JSONObject snapshot(JSONArray jobs)throws Exception{
+  JSONObject seen=new JSONObject();for(int i=0;i<jobs.length();i++){JSONObject row=jobs.getJSONObject(i);String id=row.optString("id");if(NativePolicy.isJobId(id))seen.put(id,NativePolicy.snapshot(row.optString("status"),row.optString("apk_url"),row.optString("artifact_url")));}return seen;
+ }
  static final class AuthException extends Exception{}
  static JSONArray jobs(String token)throws Exception{return request(token,"/api/jobs",false).getJSONArray("jobs");}
- static JSONObject sync(String token,String id)throws Exception{if(!id.matches("[0-9a-fA-F-]{36}"))throw new IllegalArgumentException("Geçersiz görev");return request(token,"/api/jobs/"+id+"/sync",true);}
+ static JSONObject sync(String token,String id)throws Exception{if(!NativePolicy.isJobId(id))throw new IllegalArgumentException("Geçersiz görev");return request(token,"/api/jobs/"+id+"/sync",true);}
  private static JSONObject request(String token,String path,boolean post)throws Exception{
   HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+path).openConnection();if(post)c.setRequestMethod("POST");
   c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/json");

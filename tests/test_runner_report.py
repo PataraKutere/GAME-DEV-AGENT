@@ -1,0 +1,33 @@
+import importlib.util
+import pathlib
+import io
+import json
+import unittest
+import urllib.error
+spec=importlib.util.spec_from_file_location('runner_report',pathlib.Path(__file__).resolve().parents[1]/'scripts/runner-report.py')
+r=importlib.util.module_from_spec(spec);spec.loader.exec_module(r)
+class Reply(io.BytesIO):
+    def __enter__(self):return self
+    def __exit__(self,*args):self.close()
+class Transport:
+    def __init__(self,statuses):self.statuses=iter(statuses);self.requests=[]
+    def open(self,req,timeout):
+        self.requests.append(req);status,marker=next(self.statuses)
+        if status!=200:raise urllib.error.HTTPError(req.full_url,status,'error',{'X-GDA-Response':marker},None)
+        return Reply(b'{"runner":"accepted","github":"accepted"}')
+class RunnerReportTest(unittest.TestCase):
+    def test_403_edge_uses_only_known_same_app_proxy(self):
+        t=Transport([(403,''),(200,'1')])
+        self.assertTrue(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t))
+        self.assertEqual([x.full_url for x in t.requests],[r.WORKER+'/api/runner/check',r.PAGES+'/api/runner/check'])
+    def test_application_auth_failure_not_retried(self):
+        t=Transport([(401,'1')])
+        self.assertFalse(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t));self.assertEqual(len(t.requests),1)
+    def test_unsafe_destination_no_token_sent(self):
+        t=Transport([])
+        with self.assertRaises(ValueError):r.send({'PANEL_URL':'https://evil.example','RUNNER_TOKEN':'fake'},check=True,opener=t)
+        self.assertEqual(t.requests,[])
+    def test_no_redirect(self):
+        self.assertIsNone(r.NoRedirect().redirect_request(None,None,302,'',{},'https://evil.example'))
+    def test_no_credential_no_http(self):
+        self.assertFalse(r.send({},check=True,opener=Transport([])))

@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/android-smoke.yml'
       - 'scripts/godot-ci.sh'
+      - 'scripts/apk-native-check.py'
       - 'templates/godot/**'
 permissions:
   contents: read
@@ -31,5 +32,6 @@ jobs:
           path: |
             out/game/game-arm64-debug.apk
             out/game/game-arm64-debug.apk.sha256
+            out/game/game-arm64-debug.apk.signing.json
           if-no-files-found: error
           retention-days: 3

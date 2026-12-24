@@ -1,0 +1,23 @@
+name: Runner bağlantı kontrolü
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/runner-report.py'
+      - '.github/workflows/runner-check.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check live callback without creating a task
+        env:
+          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: python3 scripts/runner-report.py --check

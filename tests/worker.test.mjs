@@ -66,9 +66,69 @@ test('report callback 403 does not invalidate verified build, but a skipped veri
  const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);const r=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(r.status,200);return (await r.json()).job;};
  const first=await sync();assert.equal(first.status,'verified');assert.equal(first.artifact_url,uiRun+rid+'/artifacts/999');assert.equal(artifacts,1);
  jobs=[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'skipped'},{name:'report',conclusion:'failure'}];
- const second=await sync();assert.equal(second.status,'failed');assert.equal(second.artifact_url,null);assert.equal(artifacts,1);
+ const second=await sync();assert.equal(second.status,'failed');assert.equal(second.artifact_url,null);assert.equal(artifacts,2);
  sql.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);runStatus='in_progress';
- const third=await sync();assert.equal(third.status,'static_pass');assert.equal(artifacts,1);
+ const third=await sync();assert.equal(third.status,'static_pass');assert.equal(artifacts,2);
  runStatus='completed';jobs=[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'release',conclusion:'failure'},{name:'report',conclusion:'failure'}];
  const fourth=await sync();assert.equal(fourth.status,'verified');assert.match(fourth.detail,/yayın tamamlanmadı/);assert.equal(fourth.apk_url,null);assert.ok(fourth.artifact_url);
+});
+test('0003 retains old progress and adds bounded timeline columns',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT,engine TEXT,status TEXT,created TEXT,run_url TEXT,detail TEXT); INSERT INTO jobs(id,idea,engine,status) VALUES('saved','original','godot','verified')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0002-job-progress.sql',import.meta.url),'utf8'));
+ sql.exec(readFileSync(new URL('../cloud/migrations/0003-progress-events.sql',import.meta.url),'utf8'));
+ const row=sql.prepare('SELECT * FROM jobs').get();assert.equal(row.status,'verified');assert.equal(row.progress_json,null);assert.equal(row.diagnostics_url,null);
+ assert.ok(sql.prepare("SELECT name FROM sqlite_master WHERE name='job_events'").get());
+});
+test('real step progress persisted; failure diagnostics linked, event history authorized and deduplicated',async(t)=>{
+ const {env,sql}=realistic();const id=crypto.randomUUID(),rid='699';sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'test game task','godot','running',uiRun+rid);
+ let finished=false;
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:finished?'completed':'in_progress',conclusion:finished?'failure':null,run_attempt:1});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success',steps:[{name:'plan',conclusion:'success'},{name:'write code',conclusion:'success'}]},{name:'verify',status:'in_progress',conclusion:finished?'failure':null,steps:[{name:'build ARM64',status:'in_progress',conclusion:finished?'failure':null}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:101,name:'build-diagnostics',expired:false,size_in_bytes:50}]});
+  throw Error('unexpected '+url);
+ });
+ const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL').run();const r=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(r.status,200);return (await r.json()).job;};
+ let job=await sync();assert.deepEqual([JSON.parse(job.progress_json).completed,JSON.parse(job.progress_json).total],[2,3]);assert.equal(job.status,'static_pass');
+ await sync();assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_events').get().n,1);
+ finished=true;job=await sync();assert.equal(job.status,'failed');assert.equal(job.diagnostics_url,uiRun+rid+'/artifacts/101');assert.deepEqual(JSON.parse(job.progress_json).failed,['verify / build ARM64']);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/events','GET',null,'bad'),env)).status,401);
+ const events=await(await worker.fetch(req('/api/jobs/'+id+'/events'),env)).json();assert.equal(events.events.length,2);assert.equal(events.events[0].status,'failed');
+});
+test('automatic bounded sync uses no dispatch and records denied GitHub status without false failure',async(t)=>{
+ const {env,sql}=realistic();for(let ix=0;ix<3;ix++)sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(crypto.randomUUID(),'test game task','godot','running',uiRun+(700+ix));
+ let calls=0;t.mock.method(globalThis,'fetch',async(url,o)=>{calls++;assert.match(url,/\/actions\/runs\/70\d$/);assert.equal(o.method,undefined);return new Response('{}',{status:403});});
+ const result=await worker.fetch(req('/api/sync','POST'),env);assert.deepEqual(await result.json(),{checked:2,failed:2});assert.equal(calls,2);assert.equal(sql.prepare("SELECT COUNT(*) n FROM jobs WHERE status='running'").get().n,3);assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_events WHERE detail LIKE ?').get('%403%').n,2);
+ const next=await worker.fetch(req('/api/sync','POST'),env);assert.equal((await next.json()).checked,1);assert.equal(calls,3);
+ const empty=await worker.fetch(req('/api/sync','POST'),env);assert.equal((await empty.json()).checked,0);assert.equal(calls,3);
+});
+test('runner read-only check distinguishes worker authorization from GitHub access',async(t)=>{
+ const {env,sql}=realistic();
+ let calls=0;
+ t.mock.method(globalThis,'fetch',async(url)=>{assert.equal(url,ghRepo+'/actions/workflows/develop.yml');calls++;return new Response(null,{status:200});});
+ const deny=await worker.fetch(req('/api/runner/check','GET',null,'test'),env);
+ assert.equal(deny.status,401);assert.equal(deny.headers.get('X-GDA-Response'),'1');assert.equal(calls,0);
+ const good=await worker.fetch(req('/api/runner/check','GET',null,'runner'),env);
+ assert.deepEqual(await good.json(),{runner:'accepted',github:'accepted'});
+ assert.equal(calls,1);assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,0);
+});
+test('OIDC mode rejects unsigned tokens without a side effect',async()=>{
+ const {env,sql}=realistic();
+ const bad=new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:'OIDC x.y.z'},body:JSON.stringify({id:'12345678-1234-1234-1234-123456789abc',status:'verified',detail:'test',run_url:uiRun+'123'})});
+ assert.equal((await worker.fetch(bad,{...env,RUNNER_OIDC_ENABLED:'1'})).status,401);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,0);
+});
+test('configured stable APK is preferred over debug release without inventing a URL',async(t)=>{
+ const {env,sql}=realistic(),id='12345678-1234-1234-1234-123456789abc';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)").run(id,'test','godot','running',uiRun+'123');
+ const base='https://github.com/PataraKutere/GAME-DEV-AGENT/releases/download/game-123-1/';
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/actions/runs/123'))return Response.json({id:123,event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed',run_attempt:1,conclusion:'success'});
+  if(url.includes('/jobs?'))return Response.json({jobs:['generate','verify','release'].map(name=>({name,conclusion:'success'}))});
+  if(url.includes('/artifacts?'))return Response.json({artifacts:[]});
+  if(url.endsWith('/releases/tags/game-123-1'))return Response.json({assets:['game-arm64-debug.apk','game-arm64-release.apk'].map(name=>({name,browser_download_url:base+name,state:'uploaded',size:100}))});
+  throw Error('Unexpected URL');
+ });
+ const result=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);
+ assert.equal((await result.json()).job.apk_url,base+'game-arm64-release.apk');
 });

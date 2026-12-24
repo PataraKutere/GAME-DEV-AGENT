@@ -24,14 +24,15 @@ public class JobNotifications extends JobService {
    JSONArray jobs=AgentSession.jobs(token);
    if(active==p&&prefs.getBoolean("notify",false)){
     java.util.ArrayList<Integer> candidates=new java.util.ArrayList<>();
-    for(int i=0;i<jobs.length();i++){String status=jobs.getJSONObject(i).optString("status");if(status.equals("dispatching")||status.equals("dispatched")||status.equals("running")||status.equals("static_pass"))candidates.add(i);}
+    for(int i=0;i<jobs.length();i++){String status=jobs.getJSONObject(i).optString("status");JSONObject row=jobs.getJSONObject(i);if(NativePolicy.isActive(status)||("verified".equals(status)&&"godot".equals(row.optString("engine"))&&!NativePolicy.isDownload(row.optString("apk_url"))&&!NativePolicy.isArtifact(row.optString("artifact_url"))))candidates.add(i);}
     if(!candidates.isEmpty()){int index=candidates.get((int)((System.currentTimeMillis()/900000L)%candidates.size()));try{JSONObject result=AgentSession.sync(token,jobs.getJSONObject(index).optString("id"));JSONObject updated=result.optJSONObject("job");if(updated!=null&&updated.optString("id").equals(jobs.getJSONObject(index).optString("id")))jobs.put(index,updated);}catch(AgentSession.AuthException e){throw e;}catch(Exception ignored){}}
    }
    synchronized(AgentSession.class){
     if(active!=p||!prefs.getBoolean("notify",false)||!token.equals(AgentSession.load(this)))return;
     if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return;
-    String last=prefs.getString("seen",null);JSONObject before=last==null?new JSONObject():new JSONObject(last),now=new JSONObject();int changes=0;
-    for(int i=0;i<jobs.length();i++){JSONObject j=jobs.getJSONObject(i);String id=j.optString("id"),status=j.optString("status");if(id.isEmpty())continue;now.put(id,status);if(last!=null&&(status.equals("verified")||status.equals("failed")||status.equals("cancelled"))&&!status.equals(before.optString(id)))changes++;}
+    NotificationManager manager=getSystemService(NotificationManager.class);if(manager==null||(Build.VERSION.SDK_INT>=24&&!manager.areNotificationsEnabled()))return;
+    String last=prefs.getString("seen",null);JSONObject before=last==null?new JSONObject():new JSONObject(last),now=AgentSession.snapshot(jobs);int changes=0;
+    java.util.Iterator<String> ids=now.keys();while(ids.hasNext()){String id=ids.next();if(last!=null&&NativePolicy.changed(before.optString(id),now.optString(id)))changes++;}
     if(!prefs.edit().putString("seen",now.toString()).commit())return;
     if(changes>0&&active==p)notifyUpdate(changes);
    }
@@ -40,7 +41,7 @@ public class JobNotifications extends JobService {
  private void notifyUpdate(int count){
   NotificationManager manager=getSystemService(NotificationManager.class);if(manager==null||(Build.VERSION.SDK_INT>=24&&!manager.areNotificationsEnabled()))return;
   if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Görev sonuçları",NotificationManager.IMPORTANCE_DEFAULT));
-  PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+  PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).setAction(MainActivity.ACTION_RESULTS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   Notification.Builder builder=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
   manager.notify(8001,builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Game Dev Agent").setContentText(count+" görev sonucu güncellendi. Ayrıntı için dokunun.").setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build());
  }

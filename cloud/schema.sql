@@ -11,7 +11,9 @@ CREATE TABLE IF NOT EXISTS jobs (
  apk_url TEXT,
  artifact_url TEXT,
  synced_at INTEGER,
- recovered_by TEXT
+ recovered_by TEXT,
+ progress_json TEXT,
+ diagnostics_url TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -20,4 +22,14 @@ CREATE TABLE IF NOT EXISTS projects (
  branch TEXT NOT NULL,
  memory TEXT NOT NULL DEFAULT '',
  updated TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS job_events (
+ job_id TEXT NOT NULL,
+ event_key TEXT NOT NULL,
+ status TEXT NOT NULL,
+ detail TEXT NOT NULL,
+ progress_json TEXT,
+ created_at TEXT NOT NULL DEFAULT (datetime('now')),
+ PRIMARY KEY(job_id,event_key)
 );

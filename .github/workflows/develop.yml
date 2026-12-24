@@ -71,16 +71,7 @@ jobs:
         env:
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
-        run: |
-          python - <<'PY'
-          import os,json,urllib.request,urllib.error
-          if os.environ.get('RUNNER_TOKEN') and os.environ.get('PANEL_URL'):
-              data={'id':os.environ['JOB_ID'],'status':'running','detail':'AI planlama ve kod üretimi başladı','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
-              req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
-              try: urllib.request.urlopen(req,timeout=15).close()
-              except urllib.error.HTTPError as error: print('Panel callback HTTP', error.code, '(permission/edge response; check PANEL_URL and RUNNER_TOKEN)')
-              except OSError: print('Panel callback unavailable')
-          PY
+        run: python3 scripts/runner-report.py --running || echo 'Callback unavailable; GitHub reconciliation remains available'
       - name: Restore previous AI source
         if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
         uses: actions/download-artifact@v4
@@ -139,14 +130,29 @@ jobs:
           path: out
           run-id: 51448434127
           github-token: ${{ github.token }}
+      - name: Restore verified repaired source when available
+        if: inputs.resume_run != '' && inputs.engine == 'godot' && inputs.repository == ''
+        id: restore_verified
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-game-build
+          path: out/game
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
       - name: Restore requested source
-        if: inputs.resume_run != ''
+        if: inputs.resume_run != '' && steps.restore_verified.outcome != 'success'
         uses: actions/download-artifact@v4
         with:
           name: generated-source
           path: out
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Discard prior binary outputs before new verification
+        if: inputs.resume_run != ''
+        run: |
+          test -d out/game/src
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig
       - name: Restore requested repair checkpoint
         if: inputs.resume_run != ''
         id: restore_checkpoint
@@ -157,8 +163,14 @@ jobs:
           path: out/resume-checkpoint
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Preserve recovered build report without replacing verified code
+        if: inputs.resume_run != '' && steps.restore_verified.outcome == 'success' && steps.restore_checkpoint.outcome == 'success'
+        run: |
+          test -f out/resume-checkpoint/game-report.json
+          cp out/resume-checkpoint/game-report.json out/game-report.json
+          rm -rf out/resume-checkpoint
       - name: Apply requested repair checkpoint
-        if: inputs.resume_run != '' && steps.restore_checkpoint.outcome == 'success'
+        if: inputs.resume_run != '' && steps.restore_verified.outcome != 'success' && steps.restore_checkpoint.outcome == 'success'
         run: |
           test -d out/resume-checkpoint/game/src
           test -d out/game/src
@@ -254,7 +266,7 @@ jobs:
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
               if env -u OPENROUTER_API_KEY bash scripts/godot-ci.sh "$candidate" 2>&1 | tee "diagnostics/godot-$attempt.log"; then
-                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" out/game/
+                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" out/game/
                 exit 0
               fi
               if [ "$attempt" = 3 ]; then exit 1; fi
@@ -334,28 +346,61 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: verified-game-build
           path: build
+      - name: Sign with explicitly configured stable key
+        id: stable_sign
+        env:
+          APK_KEYSTORE_B64: ${{ secrets.GAME_APK_KEYSTORE_B64 }}
+          APK_STORE_PASSWORD: ${{ secrets.GAME_APK_STORE_PASSWORD }}
+          APK_KEY_PASSWORD: ${{ secrets.GAME_APK_KEY_PASSWORD }}
+          APK_KEY_ALIAS: ${{ secrets.GAME_APK_KEY_ALIAS }}
+          APK_CERT_SHA256: ${{ vars.GAME_APK_CERT_SHA256 }}
+        run: |
+          set -eu
+          if [ -z "$APK_KEYSTORE_B64" ]; then
+            if [ -n "$APK_STORE_PASSWORD$APK_KEY_PASSWORD$APK_KEY_ALIAS$APK_CERT_SHA256" ]; then
+              echo 'Incomplete stable signing configuration' >&2
+              exit 1
+            fi
+            echo 'No stable signing key configured; publishing clearly labeled debug test.'
+            echo "apk=build/game-arm64-debug.apk" >> "$GITHUB_OUTPUT"
+            echo "kind=Debug test" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/apk-release-sign.sh build/game-arm64-debug.apk build/game-arm64-release.apk
+            echo "apk=build/game-arm64-release.apk" >> "$GITHUB_OUTPUT"
+            echo "kind=Configured stable signer" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish verified APK
         env:
           GH_TOKEN: ${{ secrets.GAME_RELEASE_TOKEN || github.token }}
+          APK_PATH: ${{ steps.stable_sign.outputs.apk }}
+          SIGNING_KIND: ${{ steps.stable_sign.outputs.kind }}
         run: |
-          apk=build/game-arm64-debug.apk
+          apk="$APK_PATH"
           test -s "$apk"
           unzip -tq "$apk"
           test -s "$apk.sha256"
           expected=$(cut -d " " -f1 "$apk.sha256")
           actual=$(sha256sum "$apk" | cut -d " " -f1)
           test "$expected" = "$actual"
-          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; gameplay acceptance pending."
+          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" "$apk.signing.json" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SIGNING_KIND Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; physical Android installation and gameplay acceptance pending. Updates require matching signer certificate and package ID."
   report:
     if: always() && inputs.job_id != ''
     needs: [generate, verify, release]
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
+      id-token: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Report honest status
         env:
           JOB_ID: ${{ inputs.job_id }}
@@ -363,14 +408,6 @@ jobs:
           VERIFY: ${{ needs.verify.result }}
           RELEASE: ${{ needs.release.result }}
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          RUNNER_OIDC_ENABLED: ${{ vars.RUNNER_OIDC_ENABLED }}
           PANEL_URL: ${{ vars.PANEL_URL }}
-        run: |
-          python - <<'PY'
-          import os,json,urllib.request,urllib.error
-          if not os.environ['RUNNER_TOKEN'] or not os.environ['PANEL_URL']: raise SystemExit('Panel callback not configured')
-          ok=os.environ['GENERATE']=='success' and os.environ['VERIFY']=='success' and os.environ['RELEASE'] in ('success','skipped')
-          data={'id':os.environ['JOB_ID'],'status':'verified' if ok else 'failed','detail':'Build and smoke checks passed; gameplay acceptance pending' if ok else 'Generation or verification unsuccessful','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
-          req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
-          try: print(urllib.request.urlopen(req,timeout=30).status)
-          except urllib.error.HTTPError as error: raise SystemExit('Panel callback HTTP '+str(error.code)+'; authenticated GitHub reconciliation remains available')
-          PY
+        run: python3 scripts/runner-report.py

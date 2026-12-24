@@ -1,0 +1,107 @@
+"""Authenticate a dedicated runner callback, never forward credentials to arbitrary hosts."""
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+WORKER = 'https://game-dev-agent.28berat28.workers.dev'
+PAGES = 'https://game-dev-agent.pages.dev'
+AUDIENCE = WORKER + '/api/report'
+ALLOWED = {WORKER, PAGES}
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def configured_origins(value):
+    value = (value or WORKER).rstrip('/')
+    if value not in ALLOWED:
+        raise ValueError('PANEL_URL must be the exact configured Worker or Pages origin')
+    return [value, PAGES if value == WORKER else WORKER]
+
+
+def oidc_token(env, opener):
+    # GitHub supplies these URLs/credentials only in the isolated report job.
+    url = env.get('ACTIONS_ID_TOKEN_REQUEST_URL', '')
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.actions.githubusercontent.com') or parsed.username or parsed.password:
+        raise ValueError('Invalid GitHub OIDC endpoint')
+    query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    query = [(k,v) for k,v in query if k != 'audience'] + [('audience', AUDIENCE)]
+    url = urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(query)))
+    req = urllib.request.Request(url, headers={'Authorization': 'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'], 'User-Agent':'GameDevAgent-Runner/1.1'})
+    with opener.open(req, timeout=12) as reply:
+        token = json.loads(reply.read(32768))['value']
+    if not isinstance(token, str) or len(token) > 16000:
+        raise ValueError('Invalid OIDC token response')
+    return 'OIDC '+token
+
+
+def send(env, data=None, check=False, opener=None):
+    opener = opener or urllib.request.build_opener(NoRedirect)
+    origins = configured_origins(env.get('PANEL_URL'))
+    if env.get('RUNNER_OIDC_ENABLED') == '1' and not check:
+        auth = oidc_token(env, opener)
+    else:
+        token = env.get('RUNNER_TOKEN','')
+        if not token:
+            print('Runner credential not configured')
+            return False
+        auth = 'Bearer '+token
+    body = None if check else json.dumps(data).encode()
+    path = '/api/runner/check' if check else '/api/report'
+    for origin in origins:
+        request = urllib.request.Request(origin+path, data=body, headers={'Authorization':auth, 'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.1'})
+        try:
+            with opener.open(request, timeout=20) as reply:
+                response=json.loads(reply.read(8192))
+                if check and response.get('runner')=='accepted' or not check and isinstance(response.get('updated'),int):
+                    print('Runner callback accepted via '+urllib.parse.urlsplit(origin).hostname)
+                    if check:
+                        result=response.get('github','unknown')
+                        print('Worker GitHub Actions read: '+(result if re.fullmatch(r'accepted|not_configured|unavailable|HTTP [0-9]{3}|unknown',str(result)) else 'unknown'))
+                        return result=='accepted'
+                    return True
+                print('Unexpected callback response; reconciliation remains available')
+        except urllib.error.HTTPError as error:
+            # Do not echo body, request headers, secrets or generated game content.
+            marker=error.headers.get('X-GDA-Response') if error.headers else None
+            print('Runner HTTP '+str(error.code)+' via '+urllib.parse.urlsplit(origin).hostname+' ('+('Worker auth/application' if marker=='1' else 'edge/proxy or older Worker')+')')
+            if error.code in (401,400,409) and marker=='1':
+                return False
+            if error.code not in (403,404,429,500,502,503,504):
+                return False
+        except (OSError,ValueError):
+            print('Runner endpoint unavailable via '+urllib.parse.urlsplit(origin).hostname)
+    return False
+
+
+def main():
+    env=os.environ
+    if '--check' in sys.argv:
+        return 0 if send(env,check=True) else 1
+    if not re.fullmatch(r'[a-fA-F0-9-]{36}',env.get('JOB_ID','')):
+        return 1
+    running='--running' in sys.argv
+    verified=env.get('GENERATE')=='success' and env.get('VERIFY')=='success'
+    release=env.get('RELEASE')
+    status='running' if running else 'verified' if verified else 'failed'
+    detail='AI planlama ve kod üretimi başladı' if running else ('Build and smoke checks passed; gameplay acceptance pending' if verified else 'Generation or verification unsuccessful')
+    if verified and release not in ('success','skipped'):
+        detail+='; release unsuccessful'
+    data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
+    try:
+        ok=send(env,data)
+    except (ValueError,KeyError,OSError):
+        print('Runner callback configuration or credential unavailable')
+        ok=False
+    return 0 if ok else 1
+
+
+if __name__=='__main__':
+    sys.exit(main())
