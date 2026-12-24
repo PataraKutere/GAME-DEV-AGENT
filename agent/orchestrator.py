@@ -9,6 +9,7 @@ from .godot_resources import inventory, missing_dependencies, describe, scene_la
 from .dependency_order import prerequisite_move, MAX_MOVES
 from . import compact_edits
 from .pipeline_tasks import build_only
+from .gdscript_preflight import GODOT4_GUIDE,check_source
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
@@ -216,7 +217,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     # or line ranges. The trusted tool binds the exact old file.
                     original=(root/"src/main.gd").read_text()
                     context={"files":{"src/main.gd":original},"tree":["src/main.gd"]}
-                    system='Return ONLY JSON {"source":"complete Godot 4 GDScript with escaped newlines"}. The file is a previously empty Node3D root at src/main.gd. Implement the assigned playable first task using real nodes, active Camera3D, collision-bearing player, input-responsive movement in _physics_process, visible geometry and on-screen control. Begin with extends Node3D. No fake test output, commands, external assets or networking. Keep code concise and self-contained; no old code or path fields.'
+                    system='Return ONLY JSON {"source":"complete Godot 4 GDScript with escaped newlines"}. The file is a previously empty Node3D root at src/main.gd. Implement the assigned playable first task using real nodes, active Camera3D, collision-bearing player, input-responsive movement in _physics_process, visible geometry and on-screen control. Begin with extends Node3D. No fake test output, commands, external assets or networking. Keep code concise and self-contained. Prefer at most 70 short lines with no comments; complete the movement, camera and collision core before optional extras. No old code or path fields.' + ' '+GODOT4_GUIDE
                     schema={"type":"object","additionalProperties":False,"required":["source"],"properties":{"source":{"type":"string"}}}
                     answer=decode(provider.ask("code",system,json.dumps({"idea":idea,"task":task,"previous_error":error[:600]},ensure_ascii=False),schema=schema))
                     if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not 1<=len(answer["source"])<=16000 or not re.search(r"(?m)^\s*extends\s+Node3D\b",answer["source"]):raise ValueError("Creator bootstrap must return complete Node3D source")
@@ -228,7 +229,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     path=task["files"][0]
                     context={"files":{},"tree":[path]}
                     schema={"type":"object","additionalProperties":False,"required":["source"],"properties":{"source":{"type":"string"}}}
-                    system='Return ONLY JSON {"source":"complete contents of the exact new scoped Godot source file"}. Implement the assigned task, not the entire game. Preserve existing APIs. Use only existing resource paths; create no other files. No network, commands, explanation or fake test output.'
+                    system='Return ONLY JSON {"source":"complete contents of the exact new scoped Godot source file"}. Implement the assigned task, not the entire game. Preserve existing APIs. Use only existing resource paths; create no other files. No network, commands, explanation or fake test output.' + (' '+GODOT4_GUIDE if path.endswith('.gd') else '')
                     args={"task":task,"idea":idea,"authorized_new_file":path,"existing_resources":inventory(root,40),"read_only_symbols":source_symbols(root,task["acceptance"],task["files"],1800),"previous_error":error[:600]}
                     answer=decode(provider.ask("code",system,json.dumps(args,ensure_ascii=False),schema=schema))
                     if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not answer["source"].strip() or len(answer["source"])>16000:raise ValueError("Creator new module must return only its complete source")
@@ -241,7 +242,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     prefer_compact=True
                     prepared=compact_edits.prepare(root,task,idea,error,limit=6500 if attempt<2 else 4000)
                     context=prepared["context"]
-                    reply=provider.ask("code",compact_edits.SYSTEM,compact_edits.prompt(prepared,task,idea,error,inventory(root,40),source_symbols(root,task["acceptance"],task["files"],900)),schema=compact_edits.SCHEMA)
+                    reply=provider.ask("code",compact_edits.SYSTEM+(" "+GODOT4_GUIDE if creator else ""),compact_edits.prompt(prepared,task,idea,error,inventory(root,40),source_symbols(root,task["acceptance"],task["files"],900)),schema=compact_edits.SCHEMA)
                     edits=compact_edits.resolve_ranges(decode(reply),prepared)
                 else:
                     context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
@@ -266,7 +267,12 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 apply_blocks(root,edits,task["files"])
                 # Catch forbidden/oversized creator changes inside the bounded
                 # retry transaction, before committing any candidate.
-                if creator:validate_creator(root,CREATOR_VERSION)
+                if creator:
+                    validate_creator(root,CREATOR_VERSION)
+                    # Reject incomplete expressions and known Godot 3 API
+                    # regressions before committing or spending more on build.
+                    for path in {e["path"] for e in edits if e["path"].endswith(".gd")}:
+                        check_source(resolve(root,path).read_text(),path,bootstrap=initial_creator and path=="src/main.gd")
                 ok,error=verify(root,engine,existing_missing=existing_missing)
                 if not ok:
                     if engine=="godot":

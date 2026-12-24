@@ -26,3 +26,10 @@ test('creator planner recovery accepts exact single-batch and later structured f
  assert.equal(creatorPlannerCheckpoint(later,multipart,[{...error,batch:2}]),false);
  assert.equal(creatorPlannerCheckpoint(later,multipart,[receipt,error]),false);
 });
+import {resumeDelay,LOCAL_CHECKPOINT_PAUSE_MS,AUTO_PAUSE_MS} from '../cloud/auto-resume.mjs';
+test('local process checkpoint is promptly eligible; real remote quota is not bypassed',()=>{
+ assert.equal(resumeDelay('local_cpu_budget'),60000);
+ assert.equal(resumeDelay('remote_quota'),AUTO_PAUSE_MS);
+ assert.equal(resumeDelay('free_model_budget'),AUTO_PAUSE_MS);
+ assert.ok(LOCAL_CHECKPOINT_PAUSE_MS<AUTO_PAUSE_MS);
+});

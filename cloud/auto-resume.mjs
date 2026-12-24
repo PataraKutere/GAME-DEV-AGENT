@@ -6,6 +6,8 @@ import {TEMPLATE_CREATOR_3D} from './template-profile.mjs';
 export const AUTO_BUDGET=2;
 export const AUTO_WINDOW_MS=24*60*60*1000;
 export const AUTO_PAUSE_MS=15*60*1000;
+export const LOCAL_CHECKPOINT_PAUSE_MS=60*1000;
+export const resumeDelay=reason=>reason==='local_cpu_budget'?LOCAL_CHECKPOINT_PAUSE_MS:AUTO_PAUSE_MS;
 const PROBE_INTERVAL_MS=2*60*60*1000;
 const REMOTE_FRESH_MS=30*60*1000;
 const kinds=new Set(['local_cpu_budget','free_model_budget','remote_quota','unknown']);
@@ -14,7 +16,7 @@ export function autoPreference(enabled,now=Date.now()){return enabled===true?[AU
 export async function markWaitingQuota(env,id,reason,now=Date.now()){
  // Signed late callbacks may improve an earlier sync-only unknown reason,
  // but never reset the existing deadline or extend original opt-in.
- await env.DB.prepare("UPDATE jobs SET quota_reason=CASE WHEN ?='unknown' THEN COALESCE(quota_reason,'unknown') ELSE ? END,quota_deferred_at=COALESCE(quota_deferred_at,?),auto_resume_due_at=CASE WHEN auto_resume_budget>0 AND auto_resume_until>? THEN COALESCE(auto_resume_due_at,?) ELSE auto_resume_due_at END WHERE id=? AND status='waiting_quota' AND cancel_requested_at IS NULL").bind(quotaKind(reason),quotaKind(reason),now,now,now+AUTO_PAUSE_MS,id).run();
+ await env.DB.prepare("UPDATE jobs SET quota_reason=CASE WHEN ?='unknown' THEN COALESCE(quota_reason,'unknown') ELSE ? END,quota_deferred_at=COALESCE(quota_deferred_at,?),auto_resume_due_at=CASE WHEN auto_resume_budget>0 AND auto_resume_until>? THEN COALESCE(auto_resume_due_at,?) ELSE auto_resume_due_at END WHERE id=? AND status='waiting_quota' AND cancel_requested_at IS NULL").bind(quotaKind(reason),quotaKind(reason),now,now,now+resumeDelay(quotaKind(reason)),id).run();
 }
 async function note(env,row,detail,due,budget=null){
  await env.DB.prepare("UPDATE jobs SET auto_resume_detail=?,auto_resume_due_at=?,auto_resume_budget=COALESCE(?,auto_resume_budget) WHERE id=? AND status='waiting_quota' AND cancel_requested_at IS NULL AND recovered_by IS NULL").bind(detail,due,budget,row.id).run();
@@ -55,7 +57,7 @@ export async function processAutoResume(env,gh,resume,now=Date.now()){
   // Unknown provider/Actions state is not permission to start more work.
   const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first();
   if(active||!await githubIdle(env,gh)){
-   await note(env,row,'GitHub başka bir görev çalıştırıyor veya durumu doğrulanamıyor; bekleniyor.',delay);
+   await note(env,row,'GitHub başka bir görev çalıştırıyor veya durumu doğrulanamıyor; bekleniyor.',now+resumeDelay(row.quota_reason));
    return {state:'busy'};
   }
   const fresh=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
@@ -66,7 +68,7 @@ export async function processAutoResume(env,gh,resume,now=Date.now()){
   if(result.ok&&body.dispatched===true)return {state:'resumed',id};
   const current=await env.DB.prepare('SELECT recovered_by FROM jobs WHERE id=?').bind(row.id).first();
   if(current?.recovered_by)return {state:'dispatch_uncertain',id:current.recovered_by};
-  if(body.busy===true){await note(env,row,'Bir kullanıcı görevi başlatıldı; otomatik devam sırada kalıyor.',delay);return {state:'busy'};}
+  if(body.busy===true){await note(env,row,'Bir kullanıcı görevi başlatıldı; otomatik devam sırada kalıyor.',now+resumeDelay(row.quota_reason));return {state:'busy'};}
   if(result.status===409||result.status===400){
    await note(env,row,'Otomatik devam için kesin kaynak veya durum doğrulanamadı; otomatik deneme durduruldu.',null,0);
    return {state:'blocked'};

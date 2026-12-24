@@ -11,6 +11,9 @@ MODEL_7B_SHA256 = "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894
 CONTEXT = 8192
 CALL_LIMIT = 8
 TOTAL_SECONDS = 600
+CREATOR_SECONDS = 900
+CREATOR_CALL_LIMIT = 12
+CREATOR_RESPONSE_SECONDS = 210
 
 def verify_model(path, variant="1.5b"):
     if variant not in ("1.5b","7b"): raise ValueError("Unsupported local model")
@@ -55,15 +58,18 @@ class LocalCpuProvider:
         self.calls=0
         self.response_metadata=[]
         self.started=None
+        self.creator=os.environ.get("GDA_TEMPLATE_PROFILE")=="creator3d"
 
     def ask(self, role, system, prompt, schema=None):
         if role not in self.models:
             raise ValueError("Unknown local inference role")
-        if self.calls >= CALL_LIMIT:
+        call_limit=CREATOR_CALL_LIMIT if self.creator else CALL_LIMIT
+        total=CREATOR_SECONDS if self.creator else TOTAL_SECONDS
+        if self.calls >= call_limit:
             raise RuntimeError("Local CPU call budget exhausted")
         if self.started is None:
             self.started=time.monotonic()
-        if time.monotonic()-self.started >= TOTAL_SECONDS:
+        if time.monotonic()-self.started >= total:
             raise RuntimeError("Local CPU time budget exhausted")
         # Long contexts cannot be silently cut: incorrect partial source is unsafe.
         if len(system)+len(prompt)>24000:
@@ -84,7 +90,7 @@ class LocalCpuProvider:
         start=time.monotonic()
         # Stream tokens so the public chat-completion API needs no private
         # stopping-criteria parameter. Always close the iterator on expiry.
-        deadline=min(self.started+TOTAL_SECONDS,start+150)
+        deadline=min(self.started+total,start+(CREATOR_RESPONSE_SECONDS if self.creator else 150))
         options={"response_format":{"type":"json_object","schema":grammar_safe_schema(schema)}} if schema else {}
         stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
             max_tokens=max_tokens,temperature=0.0,stream=True,**options)
@@ -93,7 +99,7 @@ class LocalCpuProvider:
         try:
             for frame in stream:
                 now=time.monotonic()
-                if now>=self.started+TOTAL_SECONDS:
+                if now>=self.started+total:
                     raise RuntimeError("Local CPU time budget exhausted")
                 if now>=deadline:
                     raise ValueError("Local CPU response truncated; time budget reached")
@@ -105,7 +111,7 @@ class LocalCpuProvider:
             close=getattr(stream,"close",None)
             if close: close()
         now=time.monotonic()
-        if now>=self.started+TOTAL_SECONDS:
+        if now>=self.started+total:
             raise RuntimeError("Local CPU time budget exhausted")
         if now>=deadline or reason!="stop":
             raise ValueError("Local CPU response truncated; use smaller edits")

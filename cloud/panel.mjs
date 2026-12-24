@@ -88,7 +88,7 @@ footer{margin-top:12px}.gda-native main{padding-top:6px}
 <button type="button" id="completedTab" class="secondary taskTab" aria-pressed="false" aria-controls="taskCurrent">Tamamlanan <span id="doneCount" class="tabCount">—</span></button>
 <button type="button" id="archiveLink" class="secondary taskTab" aria-pressed="false" aria-controls="jobArchive">Arşiv <span id="archiveTabCount" class="tabCount">—</span></button>
 </nav>
-<div id="taskCurrent"><details class="taskFilters" id="activeFilters"><summary>Durum filtresi</summary><label class="srOnly" for="jobFilter">Duruma göre filtrele</label><select id="jobFilter"><option value="">Tüm devam edenler</option><option value="waiting_quota">Kota bekleyenler</option><option value="queued">Sırada</option><option value="dispatching">Başlatılıyor</option><option value="dispatched">Başlatıldı</option><option value="running">Çalışıyor</option><option value="static_pass">Doğrulanıyor</option></select></details><div id="jobs"><p class="empty">Giriş yaptıktan sonra görevler burada görünür.</p></div></div>
+<div id="taskCurrent"><details class="taskFilters" id="activeFilters"><summary>Durum filtresi</summary><label class="srOnly" for="jobFilter">Duruma göre filtrele</label><select id="jobFilter"><option value="">Tüm devam edenler</option><option value="waiting_quota">Devam bekleyenler</option><option value="queued">Sırada</option><option value="dispatching">Başlatılıyor</option><option value="dispatched">Başlatıldı</option><option value="running">Çalışıyor</option><option value="static_pass">Doğrulanıyor</option></select></details><div id="jobs"><p class="empty">Giriş yaptıktan sonra görevler burada görünür.</p></div></div>
 <section id="jobArchive" aria-labelledby="archiveTitle" hidden><details id="archiveDetails" open><summary><span id="archiveTitle">Geçmiş kayıtlar</span> <span id="archiveCount" class="tag">Giriş gerekli</span></summary><p class="description">Başarısız, iptal edilen, iptal bekleyen ve yerine devam görevi oluşturulan kayıtlar.</p><div class="toolbar taskFilters"><div><label for="archiveFilter">Arşivi filtrele</label><select id="archiveFilter"><option value="">Tümü</option><option value="failed">Başarısız</option><option value="partial_blocked">Kısmi / engellendi</option><option value="continued">Devam edilmiş eski kayıtlar</option><option value="cancel_requested">İptal bekleniyor</option><option value="cancelled">İptal edildi</option></select></div></div><div id="archiveJobs"><p class="empty">Giriş gerekli.</p></div></details></section>
 </section>
 <details class="card" id="technicalDetails"><summary class="technicalHead">Teknik Detay / Log</summary><small id="lastSync" aria-live="off"></small><div id="rememberedBox" hidden><div class="sectionHead"><small>Güvenli oturum açık</small><button class="secondary compact" id="panelLogout">Çıkış yap</button></div></div>
@@ -220,7 +220,7 @@ async function downloadVerifiedArchive(path,proof){
  const match=(r.headers.get('Content-Disposition')||'').match(/filename="(gda-verified-[0-9]+\\.zip)"/);
  if(epoch!==sessionEpoch)throw Error('Oturum kapandı; indirme teslim edilmedi.');const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=match?match[1]:'gda-verified.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);$('message').textContent='Doğrulanmış ZIP indirildi. İçindeki APK imzalama bilgisini kontrol et.';
 }
-const statusLabels={queued:'Sırada',dispatching:'Başlatılıyor',dispatched:'Başlatıldı',running:'Çalışıyor',static_pass:'Üretim tamamlandı, doğrulanıyor',verified:'Derleme doğrulandı',failed:'Başarısız',partial_blocked:'Kısmi / engellendi',cancelled:'İptal edildi',cancel_requested:'İptal bekleniyor',waiting_quota:'Ücretsiz bütçe bekliyor',success:'Başarılı',failure:'Başarısız',in_progress:'Çalışıyor',completed:'Tamamlandı',skipped:'Atlandı',timed_out:'Zaman aşımı',startup_failure:'Başlatma hatası',action_required:'İşlem gerekli',unknown:'Bilinmiyor'};
+const statusLabels={queued:'Sırada',dispatching:'Başlatılıyor',dispatched:'Başlatıldı',running:'Çalışıyor',static_pass:'Üretim tamamlandı, doğrulanıyor',verified:'Derleme doğrulandı',failed:'Başarısız',partial_blocked:'Kısmi / engellendi',cancelled:'İptal edildi',cancel_requested:'İptal bekleniyor',waiting_quota:'Devam için bekliyor',success:'Başarılı',failure:'Başarısız',in_progress:'Çalışıyor',completed:'Tamamlandı',skipped:'Atlandı',timed_out:'Zaman aşımı',startup_failure:'Başlatma hatası',action_required:'İşlem gerekli',unknown:'Bilinmiyor'};
 const label=s=>statusLabels[s]||s||'Bilinmiyor';
 const element=(tag,text,klass)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(klass)e.className=klass;return e;};
 const button=(text,fn,klass='secondary')=>{const b=element('button',text,klass);b.type='button';b.onclick=fn;return b;};
@@ -270,7 +270,7 @@ function showMetrics(summary){
  $('activeCount').textContent=String(active+(counts.waiting_quota||0));completedTotal=counts.verified||0;$('doneCount').textContent=String(completedTotal);$('archiveTabCount').textContent=String(archived);
  $('summary').textContent=active+' aktif · '+(counts.waiting_quota||0)+' bekliyor · '+(counts.verified||0)+' hazır';
  $('archiveCount').textContent=String(archived)+' kayıt'+(archived>50?' · son 50 gösteriliyor':'');
- const tiles=[['Aktif / sırada',active],['Derleme doğrulandı',counts.verified||0],['Bütçe bekliyor',counts.waiting_quota||0]];
+ const tiles=[['Aktif / sırada',active],['Derleme doğrulandı',counts.verified||0],['Devam bekliyor',counts.waiting_quota||0]];
  $('metrics').replaceChildren(...tiles.map(([name,count])=>{const tile=element('div',undefined,'metric');tile.append(element('strong',String(count)),element('span',name));return tile;}));
 }
 function showQualityMetrics(q){
@@ -309,7 +309,7 @@ function appendProgress(article,job){
 function appendAgentProgress(article,job){
  let p;try{p=JSON.parse(job.agent_progress_json||'null')}catch{return}
  if(!p||!Number.isInteger(p.planned)||!Number.isInteger(p.completed)||p.completed<0||p.planned<p.completed||p.planned>64)return;
- const labels={planning:'Plan hazırlanıyor',planned:'Plan hazır',coding:'Kod yazılıyor',task_pass:'Statik kod kontrolü geçti',split:'Görev daha küçük parçalara bölündü',paused:'Ücretsiz bütçe bekleniyor',failed:'Kod üretimi durdu',review:'AI kod incelemesi',review_correction:'AI inceleme düzeltmesi',generation_done:'Kod üretim aşaması sonuçlandı'};
+ const labels={planning:'Plan hazırlanıyor',planned:'Plan hazır',coding:'Kod yazılıyor',task_pass:'Statik kod kontrolü geçti',split:'Görev daha küçük parçalara bölündü',paused:'Kaynak kaydedildi; devam bekliyor',failed:'Kod üretimi durdu',review:'AI kod incelemesi',review_correction:'AI inceleme düzeltmesi',generation_done:'Kod üretim aşaması sonuçlandı'};
  if(!Object.hasOwn(labels,p.phase))return;
  const box=element('div',undefined,'progressBox');const ended=['failed','partial_blocked','cancelled','cancel_requested','verified','waiting_quota'].includes(job.status);
  box.append(element('p',(ended?'Son AI aşaması: ':'AI: ')+labels[p.phase]+(ended&&job.status!=='verified'?' · Durdu':''),ended?'step':'step current'));
@@ -386,7 +386,10 @@ function appendTaskSnapshot(article,job){
  }
  if(isArchived(job)){if(job.status==='partial_blocked'&&jobEngineOption(job)==='creator3d'&&!job.recovered_by&&job.auto_resume_budget>0&&job.auto_resume_until>Date.now())article.append(element('p',job.auto_resume_detail||'Otomatik kurtarma açık; güvenli kaynak kontrolü bekleniyor.','scope'));return;}
  const box=element('div',undefined,'taskMiniProgress');let p;try{p=JSON.parse(job.progress_json||'null');}catch{}
- if(job.status==='waiting_quota'){box.append(element('p','Ücretsiz bütçe bekliyor.'));article.append(box);return;}
+ if(job.status==='waiting_quota'){
+  const reason={local_cpu_budget:'Bu çalışmanın işlem süresi doldu. Kod kaydedildi; sonraki çalıştırma kaldığı yerden devam eder.',free_model_budget:'Bu çalışmanın ücretsiz model istek sınırı doldu. Kod kaydedildi.',remote_quota:'Ücretsiz uzak model kotası doldu; ücretli model kullanılmayacak.'};
+  box.append(element('p',reason[job.quota_reason]||'Çalışma durdu; ücretsiz devam koşulları denetleniyor.','scope'));article.append(box);return;
+ }
  const stage=p?.steps?.find(x=>x.status==='in_progress');
  const labels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK doğrulaması','green-gate':'APK doğrulaması',report:'Durum kaydı',release:'Yayın',push:'Kaynak kaydı'};
  if(stage)box.append(element('p',labels[stage.name]||'Görev işleniyor'));

@@ -59,6 +59,11 @@ class LocalCpuTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"time budget exhausted"):
                 p.ask("plan","short","short")
             self.assertFalse(p.response_metadata)
+    def test_creator_larger_but_bounded_local_window(self):
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum),patch.dict(os.environ,{"GDA_TEMPLATE_PROFILE":"creator3d"}),patch("agent.local_cpu.TOTAL_SECONDS",10),patch("agent.local_cpu.CREATOR_SECONDS",900),patch("agent.local_cpu.time.monotonic",side_effect=[0,11,11,12,12,12,12]):
+            p=LocalCpuProvider(self.path,FakeEngine)
+            self.assertEqual(p.ask("code","short","short"),"[]")
+            self.assertTrue(p.creator)
     def test_long_string_schema_bounds_do_not_expand_native_grammar(self):
         schema={"type":"object","additionalProperties":False,"required":["edits"],"properties":{"edits":{"type":"array","maxItems":2,"items":{"type":"object","required":["new","path"],"properties":{"new":{"type":"string","minLength":1,"maxLength":16000},"path":{"type":"string","enum":["src/main.gd"]}}}}}}
         converted=grammar_safe_schema(schema)
