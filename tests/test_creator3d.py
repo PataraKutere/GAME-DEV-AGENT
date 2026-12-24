@@ -121,7 +121,7 @@ class Creator3DTests(unittest.TestCase):
                 calls.append(role)
                 assert kwargs.get("schema",{}).get("type")=="object"
                 if role=="plan":
-                    return json.dumps({"tasks":[{"title":"World movement","acceptance":"Create working 3D world and movement","files":["src/main.gd"]}]})
+                    return json.dumps({"tasks":[{"title":"World movement","acceptance":"Create working 3D world and movement"}]})
                 if calls.count("code")==1:return json.dumps({"edits":[{"old":(c.TEMPLATE/"src/main.gd").read_text(),"new":"extends Node3D\nfunc _ready(): OS.execute(\"whoami\", [])\n"}]})
                 return json.dumps({"edits":[{"old":(c.TEMPLATE/"src/main.gd").read_text(),"new":FIXTURE}]})
         env={"GDA_TEMPLATE_PROFILE":"creator3d","GDA_TEMPLATE_VERSION":c.VERSION,"GDA_GREEN_TEMPLATE":"1","GDA_SCOPE_RECEIPT":str(scope),"GDA_CANCEL_ENFORCE":"0","GDA_PROGRESS_TOKEN":""}

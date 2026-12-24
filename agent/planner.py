@@ -31,13 +31,26 @@ def _plan_once(provider, root, idea, engine, error, scope=None):
         empty_entry=(root/"src/main.gd").read_bytes()==(TEMPLATE/"src/main.gd").read_bytes()
         system=system.replace("Return a top-level JSON array only, not an object.","Return exactly one JSON object with a tasks array.").replace("Example: [","Example: {\"tasks\":[").replace("]}]. Return","]}]}." + " Return",1)
         system += " For the empty Creator3D entrypoint, make the first scoped task an immediately movable collision-bearing 3D actor, active camera, visible world and usable input, anchored in src/main.gd. Prefer one playable vertical slice for small missions; subsequent tasks must preserve that first playable core. No placeholder or non-code task."
-        schema={"type":"object","additionalProperties":False,"required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":max_tasks,"items":{"type":"object","additionalProperties":False,"required":["title","acceptance","files"],"properties":{"title":{"type":"string","minLength":1,"maxLength":100},"acceptance":{"type":"string","minLength":1,"maxLength":320},"files":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string"}}}}}}}
+        properties={"title":{"type":"string","minLength":1,"maxLength":100},"acceptance":{"type":"string","minLength":1,"maxLength":320}}
+        if empty_entry:
+            # Initial 3D bootstrap has exactly one writable game entrypoint.
+            # Bind this trusted route before asking the model. Model still
+            # defines the gameplay plan and produces all implementation code.
+            if scope is not None and "src/main.gd" not in scope:raise ValueError("Creator bootstrap outside explicit scope")
+            system='Return only JSON {"tasks":[{"title":"short title","acceptance":"specific playable gameplay"}]}. Plan up to two ordered implementation steps for the requested playable 3D core. Both steps will edit src/main.gd, the only authorized entrypoint. Do not select filenames. First task must make a visible collision-bearing player, an active Camera3D, and responsive movement in _physics_process. The second, if needed, adds the request-specific mechanic or UI while preserving the first. Return actual implementation goals, not build/test tasks.'
+            max_tasks=min(max_tasks,2)
+        else:
+            properties["files"]={"type":"array","minItems":1,"maxItems":5,"items":{"type":"string"}}
+        schema={"type":"object","additionalProperties":False,"required":["tasks"],"properties":{"tasks":{"type":"array","minItems":1,"maxItems":max_tasks,"items":{"type":"object","additionalProperties":False,"required":list(properties),"properties":properties}}}}
         tasks=decode(provider.ask("plan",system,prompt,schema=schema))
     else:tasks=decode(provider.ask("plan",system,prompt))
     if isinstance(tasks,dict) and set(tasks)=={"tasks"}: tasks=tasks["tasks"]
     if not isinstance(tasks,list) or not 1<=len(tasks)<=max_tasks: raise ValueError("Invalid plan")
     for t in tasks:
         if not isinstance(t, dict): raise ValueError("Invalid task object")
+        if creator and empty_entry:
+            if "files" in t and t["files"]!=["src/main.gd"]:raise ValueError("Creator bootstrap may not select another path")
+            t["files"]=["src/main.gd"]
         if not all(isinstance(t.get(k),str) and t[k].strip() for k in ("title","acceptance")): raise ValueError("Invalid task")
         if not isinstance(t.get("files"),list) or not 1<=len(t["files"])<=5 or not all(isinstance(p,str) and allowed(p) for p in t["files"]): raise ValueError("Invalid task scope")
         if creator and any(not permitted_source(path) for path in t["files"]):raise ValueError("Creator3D plan may only choose .gd/.tscn/.tres/.json under src/")
