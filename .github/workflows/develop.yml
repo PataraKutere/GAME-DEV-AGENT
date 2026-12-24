@@ -419,6 +419,15 @@ jobs:
                 exit 1
               fi
               checkpoint=$(git -C out/game rev-parse HEAD)
+              # First try a narrowly compiler-proven syntax conversion; no model request.
+              if python -m agent.godot_repair out/game "diagnostics/godot-$attempt.log"; then
+                git -C out/game add src
+                git -C out/game commit -m "Compiler-proven GDScript syntax repair"
+                echo "Compiler rule applied; next isolated build must still verify it."
+                continue
+              fi
+              git -C out/game reset --hard "$checkpoint"
+              git -C out/game clean -fd
               if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path, including Joystick. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
                 if python3 -m agent.quota_checkpoint out/game-report.json; then
                   echo "Preserving exact partial repair checkpoint on quota deferral"
