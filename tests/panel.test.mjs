@@ -30,9 +30,9 @@ test('console renders actual progress/version and sends only explicit repair and
  const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',failed='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',quota='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
  const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
  const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run}];
- const requests=[];
+ const requests=[];let createCalls=0;
  const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs':{jobs},'/api/summary':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
- const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
+ const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
  new vm.Script(script).runInContext(ctx);
  // Let remembered-session lookup and initial refresh settle.
  await new Promise(resolve=>setTimeout(resolve,30));
@@ -49,4 +49,11 @@ test('console renders actual progress/version and sends only explicit repair and
  ids.jobFilter.value='waiting_quota';ids.jobFilter.onchange();
  const resume=all(ids.jobs).find(n=>n.textContent==='Kaldığı görevden devam et (ücretsiz)');assert.ok(resume);
  await resume.onclick();assert.ok(requests.find(r=>r.path.endsWith('/resume-quota')&&r.opts.method==='POST'));
+ ids.engine.value='godot';ids.project.value='';ids.idea.value='A new bounded task';await ids.submit.onclick();
+ assert.match(ids.message.textContent,/uncertain dispatch/);await ids.submit.onclick();
+ const creations=requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST');
+ assert.equal(creations.length,2);
+ const first=JSON.parse(creations[0].opts.body),second=JSON.parse(creations[1].opts.body);
+ assert.match(first.request_id,/^[a-f0-9-]{36}$/);assert.equal(first.request_id,second.request_id);
+
 });

@@ -486,3 +486,68 @@ test('failed Godot repair uses real failure, exact prior artifacts and immutable
  assert.equal(sql.prepare('SELECT resume_mode FROM jobs WHERE id=?').get(next).resume_mode,'repair_failed');
  assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'failed');
 });
+test('project task automatically uses exact last verified source, preserves manual memory and deduplicates request',async(t)=>{
+ const {env,sql}=realistic(),old=crypto.randomUUID(),next=crypto.randomUUID(),rid='19001';
+ sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('iron','PataraKutere/IRON-KINGDOM','main','Keep offline Vulkan');
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,project_id,dispatch_inputs_json) VALUES(?,?,'godot','verified',?,?,?)").run(old,'Previous task outcome',uiRun+rid,'iron',JSON.stringify({repository:'PataraKutere/IRON-KINGDOM',branch:'main'}));
+ let count=0,inputs,expired=false;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/dispatches')){count++;inputs=JSON.parse(o.body).inputs;return new Response(null,{status:204});}
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+old,status:'completed',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:100,name:'verified-game-build',expired,size_in_bytes:123,workflow_run:{id:Number(rid)}}]});
+  throw Error(url);
+ });
+ const body={request_id:next,idea:'Add a polished menu',engine:'godot',project_id:'iron'};
+ const start=()=>worker.fetch(req('/api/jobs','POST',body),env);
+ expired=true;assert.equal((await start()).status,409);assert.equal(count,0);expired=false;
+ const res=await start();assert.equal(res.status,201);assert.equal((await res.json()).id,next);
+ assert.equal(inputs.resume_mode,'continue');assert.equal(inputs.require_verified_source,'true');assert.equal(inputs.resume_run,rid);assert.equal(inputs.repository,undefined);
+ assert.match(inputs.idea,/Keep offline Vulkan/);assert.match(inputs.idea,/Previous task outcome/);
+ const saved=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);
+ assert.equal(saved.parent_job_id,old);assert.equal(saved.project_id,'iron');assert.equal(JSON.parse(saved.dispatch_inputs_json).project_repository,'PataraKutere/IRON-KINGDOM');
+ const again=await start();assert.equal(again.status,200);assert.equal((await again.json()).existing,true);assert.equal(count,1);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{...body,idea:'A different instruction'}),env)).status,409);
+ const active=await worker.fetch(req('/api/jobs','POST',{...body,request_id:crypto.randomUUID(),idea:'Next task in project'}),env);assert.equal(active.status,409);assert.equal(count,1);
+});
+test('project branch change cannot silently use old verified checkpoint; explicit GitHub baseline is separate',async(t)=>{
+ const {env,sql}=realistic(),old=crypto.randomUUID(),rid='19002';
+ sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('iron','PataraKutere/IRON-KINGDOM','newbranch','Keep settings');
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,project_id,dispatch_inputs_json) VALUES(?,?,'godot','verified',?,?,?)").run(old,'Previous task outcome',uiRun+rid,'iron',JSON.stringify({repository:'PataraKutere/IRON-KINGDOM',branch:'oldbranch'}));
+ let inputs,count=0;t.mock.method(globalThis,'fetch',async(url,o)=>{assert.ok(url.endsWith('/dispatches'));count++;inputs=JSON.parse(o.body).inputs;return new Response(null,{status:204});});
+ const payload={engine:'godot',idea:'Use the newly selected project',project_id:'iron',request_id:crypto.randomUUID()};
+ assert.equal((await worker.fetch(req('/api/jobs','POST',payload),env)).status,409);assert.equal(count,0);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{...payload,use_repository_base:true}),env)).status,201);assert.equal(count,1);assert.equal(inputs.branch,'newbranch');assert.equal(inputs.resume_run,undefined);
+});
+test('new-task idempotency retains uncertain dispatch without submitting twice',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID();let calls=0;
+ t.mock.method(globalThis,'fetch',async()=>{calls++;throw Error('simulated uncertain response');});
+ const b={request_id:id,engine:'godot',idea:'Create a bounded task'};
+ assert.equal((await worker.fetch(req('/api/jobs','POST',b),env)).status,502);assert.equal(calls,1);
+ const again=await worker.fetch(req('/api/jobs','POST',b),env);assert.equal(again.status,200);const body=await again.json();assert.equal(body.existing,true);assert.equal(body.dispatched,false);assert.equal(calls,1);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,1);
+});
+test('simultaneous distinct requests cannot create two continuations for one project',async(t)=>{
+ const {env,sql}=realistic();
+ sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('parallel','PataraKutere/IRON-KINGDOM','main','');
+ let count=0;t.mock.method(globalThis,'fetch',async()=>{count++;return new Response(null,{status:204})});
+ const payload={engine:'godot',idea:'Continue the same selected project',project_id:'parallel'};
+ const [a,b]=await Promise.all([worker.fetch(req('/api/jobs','POST',{...payload,request_id:crypto.randomUUID()}),env),worker.fetch(req('/api/jobs','POST',{...payload,request_id:crypto.randomUUID()}),env)]);
+ assert.deepEqual([a.status,b.status].sort(),[201,409]);assert.equal(count,1);
+ assert.equal(sql.prepare("SELECT COUNT(*) n FROM jobs WHERE project_id='parallel'").get().n,1);
+});
+test('verified project checkpoint changing during proof blocks stale continuation',async(t)=>{
+ const {env,sql}=realistic(),old=crypto.randomUUID(),newer=crypto.randomUUID(),rid='19003';
+ sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('race','PataraKutere/IRON-KINGDOM','main','');
+ const insert=sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,project_id,dispatch_inputs_json,created) VALUES(?,?,'godot','verified',?,?,?,?)");
+ const snapshot=JSON.stringify({repository:'PataraKutere/IRON-KINGDOM',branch:'main'});
+ insert.run(old,'Earlier verified job',uiRun+rid,'race',snapshot,'2026-12-24 00:00:01');
+ let calls=0;t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+old,status:'completed',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});
+  if(url.endsWith('/artifacts?per_page=100')){insert.run(newer,'Newer verified job',uiRun+'19004','race',snapshot,'2026-12-24 00:00:02');return Response.json({artifacts:[{id:1,name:'verified-game-build',expired:false,size_in_bytes:10,workflow_run:{id:Number(rid)}}]});}
+  calls++;return new Response(null,{status:204});
+ });
+ const r=await worker.fetch(req('/api/jobs','POST',{request_id:crypto.randomUUID(),idea:'Add one new feature',engine:'godot',project_id:'race'}),env);
+ assert.equal(r.status,409);assert.equal(calls,0);assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,2);
+});

@@ -154,3 +154,15 @@ also checks the exact AI repair outcome. The free OpenRouter quota snapshot
 is bounded to 45 seconds and decremented for each attempted request; a real
 429 switches to the other configured free option instead of repeated calls.
 No paid fallback or automatic game generation is enabled.
+
+## 0.3.5: verified project continuity
+Selecting a registered project now defaults to its most recent exact verified
+artifact instead of silently reopening the original repository branch. The
+agent checks the project repository/branch lineage, engine, canonical run,
+verified jobs and expiration. The original instruction, bounded project notes
+and previous verified build context are persisted in the dispatched mission.
+If a previous build is unavailable or belongs to another source, the user can
+explicitly select the repository baseline. A running task on that project
+prevents an accidental second continuation from a stale source. New-task UUIDs
+are retained across ambiguous dispatch retries to avoid duplicate work. No
+previous failed production game is restarted automatically.

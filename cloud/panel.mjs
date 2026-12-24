@@ -15,7 +15,7 @@ article{border:1px solid var(--line);background:#10161e;border-radius:9px;paddin
 <div class="formRow"><div><label for="engine">Oyun motoru</label><select id="engine"><option value="godot">Godot 4 (Android)</option><option value="canvas">Canvas 2D</option><option value="three">Three.js 3D</option></select></div><div><label for="project">Proje</label><select id="project"><option value="">Yeni oyun</option></select></div></div>
 <div id="resumeBox" hidden><p id="resumeInfo"></p><button class="secondary wide" id="cancelResume">Kaynak seçimini kaldır</button></div>
 <label for="idea">Geliştirme talimatı</label><textarea id="idea" placeholder="Örn. Mevcut oyunda karakter kontrolünü iyileştir, Android derlemesini doğrula."></textarea>
-<details><summary>Yayın seçenekleri</summary><label class="checklabel"><input id="publish" type="checkbox"> Herkese açık GitHub Release oluştur (yalnız doğrulanmış Android APK)</label><p class="description">Kapalı olduğunda doğrulanmış özel arşiv teslimi değişmez.</p></details>
+<details><summary>Kaynak ve yayın seçenekleri</summary><div id="projectSourceBox" hidden><label class="checklabel"><input id="repositoryBase" type="checkbox"> Son doğrulanmış kaynak yerine GitHub dalını esas al</label><p class="description" id="projectSourceHint">Varsayılan: son doğrulanmış proje kaynağından devam.</p></div><label class="checklabel"><input id="publish" type="checkbox"> Herkese açık GitHub Release oluştur (yalnız doğrulanmış Android APK)</label><p class="description">Kapalı olduğunda doğrulanmış özel arşiv teslimi değişmez.</p></details>
 <button id="submit" class="wide">Görevi başlat</button><p id="message" role="status" aria-live="polite"></p></section>
 <section class="card"><details id="projectDetails"><summary>Proje hafızası</summary><p class="description">Var olan projeyi ve korunacak kararları kaydet. Yeni görevde proje seçildiğinde bağlam kullanılır.</p><label for="projectId">Proje kimliği</label><input id="projectId" placeholder="iron-kingdom"><label for="repository">GitHub deposu</label><input id="repository" placeholder="PataraKutere/IRON-KINGDOM"><label for="branch">Dal</label><input id="branch" value="main"><label for="memory">Korunacak kararlar ve notlar</label><textarea id="memory"></textarea><div class="buttonRow"><button id="saveProject">Projeyi kaydet</button><button id="projectHistory" class="secondary">Görev geçmişi</button></div><div id="projectHistoryRows"></div></details></section>
 </div><div class="column"><section class="card" aria-labelledby="jobsTitle"><div class="sectionHead"><h2 id="jobsTitle">Görevler</h2><button class="secondary compact" id="refresh">Yenile</button></div><p id="summary" aria-live="polite">Giriş yaptıktan sonra gerçek görev durumlarını gör.</p><div id="metrics" class="metrics" aria-label="Görev özeti"></div>
@@ -28,7 +28,19 @@ let resume=null;
 const quotaRequests=new Map();
 const rebuildRequests=new Map(),repairRequests=new Map();
 const openTools=new Set(),eventCache=new Map();
-let latestJobs=[];
+let latestJobs=[],newRequest=null;
+const PENDING_CREATE='gda.pending-create.v1';
+async function createRequestKey(body){
+ const signature=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)))),x=>x.toString(16).padStart(2,'0')).join('');
+ if(!newRequest||newRequest.signature!==signature){
+  let saved;try{saved=JSON.parse(localStorage.getItem(PENDING_CREATE)||'null');}catch{}
+  newRequest=saved?.signature===signature&&/^[a-f0-9-]{36}$/i.test(saved.id)&&Number.isFinite(saved.created)&&Date.now()-saved.created<86400000&&Date.now()>=saved.created?saved:{signature,id:crypto.randomUUID(),created:Date.now()};
+ }
+ try{localStorage.setItem(PENDING_CREATE,JSON.stringify(newRequest));}catch{}
+ return newRequest.id;
+}
+function clearCreateRequest(){newRequest=null;try{localStorage.removeItem(PENDING_CREATE);}catch{}}
+
 let remembered=false,sessionEpoch=0;
 const embeddedWebView=navigator.userAgent.toLowerCase().includes('; wv)');
 function loginState(value){if(remembered!==value)sessionEpoch++;remembered=value;$('loginBox').hidden=value;$('rememberedBox').hidden=!value;}
@@ -37,12 +49,12 @@ function clearPrivatePanel(){
  $('jobs').replaceChildren();$('projectHistoryRows').replaceChildren();$('project').replaceChildren(new Option('Yeni oyun',''));
  $('summary').textContent='Giriş gerekli.';$('metrics').replaceChildren();$('lastSync').textContent='';latestJobs=[];openTools.clear();eventCache.clear();$('providerHint').textContent='Giriş gerekli.';
  for(const id of ['projectId','repository','memory','idea'])$(id).value='';
- clearResume();quotaRequests.clear();rebuildRequests.clear();repairRequests.clear();
+ clearCreateRequest();$("repositoryBase").checked=false;$("projectSourceBox").hidden=true;clearResume();quotaRequests.clear();rebuildRequests.clear();repairRequests.clear();
 }
 if(embeddedWebView){$('rememberLogin').hidden=true;$('loginHint').textContent='Android uygulamasında üstteki Giriş düğmesinden “Bu cihazda güvenli sakla (otomatik giriş)” seçeneğini işaretle.';}
 
-function clearResume(){resume=null;$('resumeBox').hidden=true;$('project').disabled=false;$('engine').disabled=false;}
-function setResume(job){resume={id:job.id,request_id:crypto.randomUUID(),idea:null,publish:null};$('resumeInfo').textContent='Kaynak çalışma: '+job.id+' · '+job.engine+' (yeni talimat kaydedin; önceki kaynak korunur)';$('resumeBox').hidden=false;$('engine').value=job.engine;$('project').value=job.project_id||'';$('project').disabled=true;$('engine').disabled=true;$('idea').value='';$('idea').focus();$('idea').scrollIntoView({block:'nearest'});}
+function clearResume(){resume=null;$("repositoryBase").disabled=false;$('resumeBox').hidden=true;$('project').disabled=false;$('engine').disabled=false;}
+function setResume(job){$("repositoryBase").checked=false;$("repositoryBase").disabled=true;resume={id:job.id,request_id:crypto.randomUUID(),idea:null,publish:null};$('resumeInfo').textContent='Kaynak çalışma: '+job.id+' · '+job.engine+' (yeni talimat kaydedin; önceki kaynak korunur)';$('resumeBox').hidden=false;$('engine').value=job.engine;$('project').value=job.project_id||'';$('project').disabled=true;$('engine').disabled=true;$('idea').value='';$('idea').focus();$('idea').scrollIntoView({block:'nearest'});}
 $('cancelResume').onclick=clearResume;
 async function api(path,method='GET',body){const epoch=sessionEpoch;const r=await fetch(path,{method,credentials:'same-origin',headers:panelHeaders(),...(body?{body:JSON.stringify(body)}:{})});const j=await r.json();if(epoch!==sessionEpoch)throw Error('Oturum değişti.');if(r.status===401&&remembered){loginState(false);clearPrivatePanel();}if(!r.ok)throw Error(j.error||'HTTP '+r.status);return j;}
 async function restorePanelLogin(){
@@ -146,7 +158,7 @@ async function refresh(){
  const epoch=sessionEpoch;const [j,summary,projectData,readiness]=await Promise.all([api('/api/jobs'),api('/api/summary'),api('/api/projects'),api('/api/provider-readiness').catch(()=>({available:false}))]);if(epoch!==sessionEpoch)return;
  showReadiness(readiness);showMetrics(summary);
  const selected=$('project').value;$('project').replaceChildren(new Option('Yeni oyun',''));for(const p of projectData.projects)$('project').append(new Option(p.id+' · '+p.repository,p.id));$('project').value=selected;
- $('project').onchange=()=>{const p=projectData.projects.find(x=>x.id===$('project').value);if(p){$('projectId').value=p.id;$('repository').value=p.repository;$('branch').value=p.branch;$('memory').value=p.memory;}};
+ $('project').onchange=()=>{const p=projectData.projects.find(x=>x.id===$('project').value);$('repositoryBase').checked=false;$('projectSourceBox').hidden=!p;if(p&&p.last_verified_engine)$('engine').value=p.last_verified_engine;if(p){$('projectId').value=p.id;$('repository').value=p.repository;$('branch').value=p.branch;$('memory').value=p.memory;}};
  latestJobs=j.jobs;showJobs();$('lastSync').textContent='Son güncelleme: '+new Date().toLocaleTimeString('tr-TR');
 }
 async function action(fn){$('submit').disabled=true;$('refresh').disabled=true;try{await fn();}catch(e){$('message').textContent=e.message;try{await refresh()}catch{}}finally{$('submit').disabled=false;$('refresh').disabled=false;}}
@@ -161,7 +173,7 @@ $('projectHistory').onclick=()=>action(async()=>{const id=$('projectId').value||
 $('jobFilter').onchange=showJobs;
 $('refresh').onclick=()=>action(refresh);
 $('checkQuota').onclick=()=>action(async()=>{const r=await api('/api/provider-readiness/check','POST');$('message').textContent=r.requested?'Kota denetimi GitHub’da başlatıldı. Son durum geldiğinde burada görünecek.':'Kota denetimi zaten istendi.';});
-$('submit').onclick=()=>action(async()=>{let j;const idea=$('idea').value,publish=$('publish').checked;if(resume){if(resume.idea!==null&&(resume.idea!==idea||resume.publish!==publish))throw Error('Önce önceki devam isteğini eşitle veya kaynak seçimini kaldır.');resume.idea=idea;resume.publish=publish;j=await api('/api/jobs/'+resume.id+'/continue','POST',{request_id:resume.request_id,idea,publish_apk:publish});clearResume();}else j=await api('/api/jobs','POST',{engine:$('engine').value,idea,...($('project').value?{project_id:$('project').value}:{}),publish_apk:publish});$('message').textContent=j.dispatched?'GitHub çalıştırması talep edildi.':'Görev kaydedildi; GitHub bağlantısı bekleniyor.';$('idea').value='';await refresh();});
+$('submit').onclick=()=>action(async()=>{let j;const idea=$('idea').value,publish=$('publish').checked;if(resume){if(resume.idea!==null&&(resume.idea!==idea||resume.publish!==publish))throw Error('Önce önceki devam isteğini eşitle veya kaynak seçimini kaldır.');resume.idea=idea;resume.publish=publish;j=await api('/api/jobs/'+resume.id+'/continue','POST',{request_id:resume.request_id,idea,publish_apk:publish});clearResume();}else{const body={engine:$('engine').value,idea,...($('project').value?{project_id:$('project').value,use_repository_base:$('repositoryBase').checked}:{}),publish_apk:publish};const request_id=await createRequestKey(body);j=await api('/api/jobs','POST',{...body,request_id});clearCreateRequest();}$('message').textContent=j.dispatched?'GitHub çalıştırması talep edildi.':'Görev kaydedildi; GitHub bağlantısı bekleniyor.';$('idea').value='';await refresh();});
 restorePanelLogin();
 fetch('/health').then(r=>r.json()).then(j=>{$('liveVersion').textContent=typeof j.version==='string'&&/^\\d+(?:\\.\\d+){1,3}(?:[-+][A-Za-z0-9.-]+)?$/.test(j.version)?'Canlı v'+j.version:'Sürüm bilinmiyor';$('health').textContent=j.configured?(j.dispatch&&j.runner?'Görev sistemi hazır':'GitHub / Runner kurulumu bekliyor'):'Kurulum bekliyor';}).catch(()=>{$('health').textContent='Bağlantı yok';$('liveVersion').textContent='Sürüm bilinmiyor';});
 </script></body></html>`;

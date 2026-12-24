@@ -146,10 +146,12 @@ jobs:
           PUSH: ${{ inputs.push_branch }}
         run: |
           test "$RESTORED" = success
-          test "$MODE" = rebuild
+          [[ "$MODE" = rebuild || "$MODE" = continue ]]
           test -n "$RUN"
-          test "$PUBLISH" != true
-          test "$PUSH" != true
+          if [ "$MODE" = rebuild ]; then
+            test "$PUBLISH" != true
+            test "$PUSH" != true
+          fi
       - name: Restore requested source
         if: inputs.resume_run != '' && !inputs.require_verified_source && steps.restore_verified.outcome != 'success' && steps.pending_quota.outcome != 'success'
         uses: actions/download-artifact@v4

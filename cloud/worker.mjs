@@ -152,13 +152,14 @@ async function syncPending(env){
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
 }
-async function sourceFromJob(env,row,requireVerified=false){
+async function sourceFromJob(env,row,requireVerified=false,strictIdentity=false){
  const rid=decodeRun(row?.run_url);
  if(!rid)return {error:'Göreve bağlı kaynak çalışma yok.',status:409};
  const proof=await gh(env,'/actions/runs/'+rid);
  if(!proof.ok)return {error:'GitHub HTTP '+proof.status+' (kaynak doğrulama)',status:502};
  const run=await proof.json();
  if(String(run.id)!==rid||run.event!=='workflow_dispatch'||run.status!=='completed'||String(run.display_title||'').startsWith('GDA | ')&&run.display_title!=='GDA | '+row.id||run.path&&run.path!=='.github/workflows/develop.yml'||run.repository?.full_name&&run.repository.full_name!==repo)return {error:'Kaynak çalışma kimliği veya tamamlanma durumu doğrulanamadı.',status:409};
+ if(strictIdentity&&(run.display_title!=='GDA | '+row.id||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo))return {error:'Proje kaynağı kesin eşleştirilemedi',status:409};
  if(requireVerified){
   const check=await gh(env,'/actions/runs/'+rid+'/jobs?per_page=50');
   if(!check.ok)return {error:'GitHub HTTP '+check.status+' (kaynak testleri)',status:502};
@@ -168,8 +169,40 @@ async function sourceFromJob(env,row,requireVerified=false){
  const r=await gh(env,'/actions/runs/'+rid+'/artifacts?per_page=100');
  if(!r.ok)return {error:'GitHub HTTP '+r.status+' (kaynak arşivi)',status:502};
  const available=(await r.json()).artifacts||[];
- if(!available.some(a=>(a.name==='generated-source'||requireVerified&&a.name==='verified-game-build')&&!a.expired&&a.size_in_bytes>0))return {error:'Eksiksiz kaynak arşivi bulunamadı veya süresi doldu. Mevcut veriler korunuyor.',status:409};
+ const exact=available.filter(a=>a.name===(requireVerified?'verified-game-build':'generated-source')&&a.expired===false&&Number.isSafeInteger(a.size_in_bytes)&&a.size_in_bytes>0&&(!a.expires_at||Date.parse(a.expires_at)>Date.now())&&(!a.workflow_run||String(a.workflow_run.id)===rid));
+ if(exact.length!==1)return {error:'Eksiksiz kaynak arşivi bulunamadı veya süresi doldu. Mevcut veriler korunuyor.',status:409};
  return {rid,available,repaired:available.some(a=>a.name==='repair-checkpoint'&&!a.expired&&a.size_in_bytes>0)};
+}
+// Only follow known project lineage. A repository/branch change must never
+// silently select an older unrelated verified artifact.
+async function projectLineageMatches(env,row,project){
+ const visited=new Set();
+ for(let depth=0;depth<12&&row;depth++){
+  if(row.project_id!==project.id||row.diagnostic||visited.has(row.id))return false;
+  visited.add(row.id);
+  let snapshot;try{snapshot=JSON.parse(row.dispatch_inputs_json||'null');}catch{}
+  if(snapshot?.project_repository||snapshot?.repository){
+   return (snapshot.project_repository||snapshot.repository)===project.repository&&(snapshot.project_branch||snapshot.branch)===project.branch;
+  }
+  if(!row.parent_job_id)return false;
+  row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.parent_job_id).first();
+ }
+ return false;
+}
+function projectContext(idea,project,previous){
+ let context=idea;
+ const append=text=>{if(text&&context.length<7900)context+=text.slice(0,7900-context.length);};
+ if(project.memory)append('\n\nKayıtlı proje notları:\n'+project.memory);
+ if(previous)append('\n\nÖnceki doğrulanmış derleme (tam oyun kabulü değil): '+String(previous.idea||'').replace(/\s+/g,' ').slice(0,500)+'. Kaynak çalışma: '+decodeRun(previous.run_url)+'. Mevcut özellikleri koru; yeni talimata odaklan.');
+ return context;
+}
+async function jobFingerprint(b){
+ const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true});
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),x=>x.toString(16).padStart(2,'0')).join('');
+}
+function sameCreatedJob(row,fingerprint){
+ let snapshot;try{snapshot=JSON.parse(row.dispatch_inputs_json||'null');}catch{}
+ return snapshot?.request_fingerprint===fingerprint?json({id:row.id,existing:true,dispatched:!['queued','dispatching'].includes(row.status)}):json({error:'İstek kimliği başka bir görevde kullanılmış'},409);
 }
 async function continueJob(env,row,b){
  if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
@@ -189,7 +222,7 @@ async function continueJob(env,row,b){
  if(row.project_id){const project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(row.project_id).first();if(project?.memory)context+='\n\nKayıtlı proje notları:\n'+project.memory;}
  const claimed=await env.DB.prepare('INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode) VALUES(?,?,?,?,?,?,?)').bind(id,idea,row.engine,row.project_id||null,source.rid,row.id,'continue').run();
  if(!claimed.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='continue'&&prior.idea===idea?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)},200):json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);}
- return dispatch(env,id,{idea:context,engine:row.engine,resume_run:source.rid,resume_mode:'continue',publish_apk:b.publish_apk===true&&row.engine==='godot'?'true':'false'});
+ return dispatch(env,id,{idea:context,engine:row.engine,resume_run:source.rid,resume_mode:'continue',require_verified_source:'true',publish_apk:b.publish_apk===true&&row.engine==='godot'?'true':'false'});
 }
 async function rebuildVerifiedJob(env,row,b){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
@@ -395,7 +428,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.4',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.5',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);
@@ -460,14 +493,39 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(!b||!engines.has(b.engine)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Motor ve 10–4000 karakter talimat gerekli'},400);
      if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantıları yapılandırılmalı; görev başlatılmadı.'},503);
      if(b.project_id!==undefined&&(typeof b.project_id!=='string'||!projectId.test(b.project_id)))return json({error:'Proje kimliği geçersiz'},400);
+     if(b.request_id!==undefined&&(typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id)))return json({error:'Geçerli istek kimliği gerekli'},400);
+     if(b.use_repository_base!==undefined&&(typeof b.use_repository_base!=='boolean'||!b.project_id))return json({error:'Kaynak seçimi kayıtlı proje gerektirir'},400);
+     const id=b.request_id||crypto.randomUUID(),fingerprint=b.request_id?await jobFingerprint(b):null;
+     if(b.request_id){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();if(existing)return sameCreatedJob(existing,fingerprint);}
      const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false'};
-     if(b.project_id){const proj=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();if(!proj)return json({error:'Proje bulunamadı'},404);if(!validSource(proj.repository,proj.branch))return json({error:'Proje kaynağı geçersiz'},400);inputs.repository=proj.repository;inputs.branch=proj.branch;if(proj.memory)inputs.idea+='\n\nKayıtlı proje notları:\n'+proj.memory;}
-     const id=crypto.randomUUID();
-     await env.DB.prepare('INSERT INTO jobs(id,idea,engine,project_id) VALUES(?,?,?,?)').bind(id,b.idea.trim(),b.engine,b.project_id||null).run();
+     let project=null,previous=null,parent=null;
+     if(b.project_id){
+      project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();if(!project)return json({error:'Proje bulunamadı'},404);if(!validSource(project.repository,project.branch))return json({error:'Proje kaynağı geçersiz'},400);
+      if(!b.use_repository_base){
+       const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass') ORDER BY created DESC LIMIT 1").bind(project.id).first();
+       if(active)return json({error:'Bu projede bir görev çalışıyor; son kaynak doğrulanmadan yeni devam başlatılmadı',active_job_id:active.id},409);
+       previous=await env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1").bind(project.id).first();
+      }
+      if(previous){
+       if(previous.engine!==b.engine)return json({error:'Seçilen motor son doğrulanmış proje kaynağıyla uyuşmuyor'},409);
+       if(!await projectLineageMatches(env,previous,project))return json({error:'Projenin depo/dal kökeni değişmiş veya eski kayıt doğrulanamıyor. GitHub kaynak seçimini açıkça kullanabilirsin.'},409);
+       const source=await sourceFromJob(env,previous,true,true);if(source.error)return json({error:source.error+' GitHub kaynak seçimiyle yeni temel seçebilirsin.'},source.status);
+       inputs.resume_run=source.rid;inputs.resume_mode='continue';inputs.require_verified_source='true';parent=previous.id;
+      }else{inputs.repository=project.repository;inputs.branch=project.branch;}
+      inputs.idea=projectContext(inputs.idea,project,previous);
+     }
+     const snapshot={...inputs,...(project?{project_repository:project.repository,project_branch:project.branch}:{}),...(fingerprint?{request_fingerprint:fingerprint}:{})};
+     const insertArgs=[id,b.idea.trim(),b.engine,b.project_id||null,inputs.resume_run||null,parent,inputs.resume_mode||null,JSON.stringify(snapshot)];
+     const guarded=!!project&&!b.use_repository_base;
+     // Atomic check+insert prevents two distinct simultaneous requests from
+     // branching the same mutable project checkpoint unintentionally.
+     const insert=guarded?"INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass')) AND COALESCE((SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1),'')=?":'INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) VALUES(?,?,?,?,?,?,?,?)';
+     const created=await env.DB.prepare(insert).bind(...insertArgs,...(guarded?[project.id,project.id,previous?.id||'']:[])).run();
+     if(!created.meta.changes){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return existing&&fingerprint?sameCreatedJob(existing,fingerprint):json({error:guarded?'Bu projede başka görev başlatıldı; aynı kaynakla çakışan iş açılmadı':'Görev kimliği çakıştı'},409);}
      return dispatch(env,id,inputs);
    }
 
-   if(path==='/api/projects'&&method==='GET'){const r=await env.DB.prepare("SELECT projects.*,(SELECT id FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_job,(SELECT run_url FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_run FROM projects ORDER BY updated DESC LIMIT 50").all();return json({projects:r.results});}
+   if(path==='/api/projects'&&method==='GET'){const r=await env.DB.prepare("SELECT projects.*,(SELECT id FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_job,(SELECT run_url FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_run,(SELECT engine FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_engine FROM projects ORDER BY updated DESC LIMIT 50").all();return json({projects:r.results});}
    if(path==='/api/projects'&&method==='POST'){
      const b=await request.json();
      if(!b||typeof b.id!=='string'||!projectId.test(b.id)||!validSource(b.repository,b.branch)||typeof b.memory!=='string'||b.memory.length>4000)return json({error:'Proje, GitHub deposu, dal ve en çok 4000 karakter not gerekli'},400);
