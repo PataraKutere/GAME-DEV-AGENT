@@ -1,0 +1,35 @@
+name: Android Agent 0.1.7 install and launch
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/agent-android-install-test.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore exact signed 0.1.7 test package
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 51563674478
+          name: GAME-DEV-AGENT-app-test
+          path: out/agent
+          github-token: ${{ github.token }}
+      - name: Verify exact APK integrity
+        run: cd out/agent && sha256sum -c GAME-DEV-AGENT-test.apk.sha256
+      - name: Install, launch and verify actual native version header
+        run: bash scripts/android16-install-test.sh out/agent/GAME-DEV-AGENT-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-android16-native-evidence
+          path: out/agent-install/
+          if-no-files-found: warn
+          retention-days: 7

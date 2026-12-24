@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/partial-android.yml'
       - 'scripts/godot-ci.sh'
+      - 'scripts/godot-isolated.sh'
+      - 'agent/build_source_guard.py'
       - 'scripts/apk-signing-cert.py'
       - 'scripts/apk-native-check.py'
   workflow_dispatch:
@@ -12,7 +14,7 @@ permissions:
   actions: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +30,7 @@ jobs:
         run: |
           test -d out/game/src
           rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json
-          bash scripts/godot-ci.sh out/game
+          bash scripts/godot-isolated.sh out/game
       - uses: actions/upload-artifact@v4
         with:
           name: recovered-native-apk

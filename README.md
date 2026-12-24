@@ -166,3 +166,17 @@ explicitly select the repository baseline. A running task on that project
 prevents an accidental second continuation from a stale source. New-task UUIDs
 are retained across ambiguous dispatch retries to avoid duplicate work. No
 previous failed production game is restarted automatically.
+
+## 0.3.6: isolated Godot verification and native APK smoke
+Production Godot verification prepares official engine archives before
+execution, then runs the candidate under UID/GID 65534 with no new privileges,
+a separate PID and network namespace, and an allowlisted clean environment.
+The API credentials used by the model repair step are not inherited by the
+generated-code process. Isolation is mandatory for production; if unavailable,
+the build stops instead of falling back. After execution, the trusted wrapper
+checks that all original source/config/asset bytes stay unchanged, validates
+the expected output hashes and copies only the known APK/evidence artifacts.
+This is defense in depth, not a claim of complete OS/container security.
+The fixed existing Android Agent 0.1.7 test APK also has a real API 36
+emulator launch/version-header test without entering credentials or creating
+a game. Physical installation and signer compatibility remain separate.

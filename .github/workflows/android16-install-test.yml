@@ -4,7 +4,6 @@ on:
   push:
     paths:
       - '.github/workflows/android16-install-test.yml'
-      - 'scripts/android16-install-test.sh'
 permissions:
   contents: read
   actions: read
