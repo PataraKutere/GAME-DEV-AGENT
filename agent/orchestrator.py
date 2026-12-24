@@ -33,6 +33,27 @@ def split_task(provider,root,task,engine):
         raise ValueError("Duplicate subtasks")
     return children
 
+def receipts(provider, start=0):
+    data=getattr(provider,"response_metadata",[])
+    if not isinstance(data,list): return []
+    output=[]
+    for item in data[start:start+25]:
+        if not isinstance(item,dict): continue
+        model=item.get("model");role=item.get("role")
+        if not isinstance(model,str) or len(model)>160 or role not in ("plan","code"): continue
+        provider_name=item.get("provider",getattr(provider,"name",None))
+        if provider_name not in ("openrouter","gemini","nvidia","ollama","local_cpu"): continue
+        entry={"provider":provider_name,"role":role,"model":model}
+        cost=item.get("cost")
+        if type(cost) in (int,float) and 0<=cost<float("inf"):entry["reported_cost"]=cost
+        if provider_name=="local_cpu" and item.get("local") is True:entry["local"]=True
+        output.append(entry)
+    return output
+
+def receipt_count(provider):
+    data=getattr(provider,"response_metadata",[])
+    return len(data) if isinstance(data,list) else 0
+
 def develop(provider,root,idea,engine,report,continue_tasks=False):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
     checkpoint=report.with_suffix(".pending.json")
@@ -43,6 +64,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         tasks=saved["tasks"]
     else:
         tasks=None
+    plan_start=receipt_count(provider)
     try:
         if tasks is None: tasks=plan(provider,root,idea,engine)
     except QuotaDeferred as exc:
@@ -51,6 +73,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
     except (ValueError,RuntimeError) as exc:
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
         return False
+    planner_receipts=receipts(provider,plan_start)
     results=[]
     pending=[(task,0) for task in tasks]
     split_budget=5
@@ -60,6 +83,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         base=git(root,"rev-parse","HEAD").strip()
         error=""
         failures=[]
+        code_start=receipt_count(provider)
         for attempt in range(3):
             try:
                 context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
@@ -73,12 +97,12 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                 if not ok: raise ValueError(error)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures})
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
                 break
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
-                results.append({"task":task,"status":"deferred","error":str(e)})
+                results.append({"task":task,"status":"deferred","error":str(e),"model_responses":receipts(provider,code_start)})
                 report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
                 return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
@@ -103,7 +127,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                     results.append({"task":task,"status":"split","children":children,"previous_failures":failures})
                     pending[0:0]=[(child,depth+1) for child in children]
                     continue
-            results.append({"task":task,"status":"failed","error":error,"previous_failures":failures})
+            results.append({"task":task,"status":"failed","error":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
             report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
             return False
         report.write_text(json.dumps(results,ensure_ascii=False,indent=2))

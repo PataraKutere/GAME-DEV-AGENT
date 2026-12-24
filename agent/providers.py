@@ -131,6 +131,7 @@ class ModelRouter:
         if not self.providers:
             raise ValueError('No explicitly configured free AI provider')
         self.calls = 0
+        self.response_metadata = []
 
     def ask(self, role, system, prompt):
         failures = []
@@ -156,7 +157,17 @@ class ModelRouter:
                 if quota is not None and getattr(provider, 'name', None) == 'openrouter':
                     quota -= 1
                 try:
-                    return provider.ask(role, system, prompt)
+                    prior=getattr(provider,"response_metadata",None)
+                    count=len(prior) if isinstance(prior,list) else 0
+                    answer=provider.ask(role, system, prompt)
+                    receipts=getattr(provider,"response_metadata",None)
+                    if isinstance(receipts,list) and len(receipts)>count:
+                        receipt=receipts[-1]
+                        provider_name=getattr(provider,"name",None)
+                        if isinstance(receipt,dict) and provider_name in ("openrouter","gemini","nvidia","ollama","local_cpu"):
+                            if not hasattr(self,"response_metadata"): self.response_metadata=[]
+                            self.response_metadata.append({**{k:receipt[k] for k in ("role","model","cost","local") if k in receipt},"provider":provider_name})
+                    return answer
                 except (TransientProviderError, OSError) as exc:
                     failures.append(str(exc) if isinstance(exc, TransientProviderError) else type(exc).__name__)
                     if attempt == 0 and self.calls < 25:
@@ -167,7 +178,9 @@ class ModelRouter:
                     failures.append(type(exc).__name__)
                     break
         if deferred:
-            raise QuotaDeferred('Free quota exhausted; resume after renewal')
+            local_attempted=any(getattr(p,"name",None)=="local_cpu" for p in self.providers)
+            reason="; local CPU fallback did not complete the request" if local_attempted else "; local CPU fallback not prepared"
+            raise QuotaDeferred('Free quota exhausted'+reason+'; checkpoint retained')
         raise RuntimeError('All configured free providers unavailable: ' + ', '.join(failures))
 
 
