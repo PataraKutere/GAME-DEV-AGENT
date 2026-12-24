@@ -62,11 +62,11 @@ try{
  if(await old.locator('progress').count())throw Error('Old failed quota parent showed a full success-like progress bar');
  if(await old.getByRole('button',{name:'Kaldığı görevden devam et (ücretsiz)'}).count())throw Error('Duplicate continue control exposed');
  await page.locator('#archiveFilter').selectOption('cancel_requested');
- await page.locator('#archiveJobs').getByText('Fixture: unlinked cancellation pending').waitFor();
+ await page.locator('#archiveJobs').getByText('Fixture: unlinked cancellation pending',{exact:true}).filter({visible:true}).waitFor();
  await page.locator('#archiveJobs').getByText('İptal bekleniyor',{exact:true}).waitFor();
  if(await page.locator('#archiveJobs').getByRole('button',{name:'Görevi iptal et'}).count())throw Error('Pending cancellation could be repeated');
  await page.locator('#archiveFilter').selectOption('');
- await page.locator('#archiveJobs').getByText('Fixture: engine source verification').waitFor();
+ await page.locator('#archiveJobs').getByText('Fixture: engine source verification',{exact:true}).filter({visible:true}).waitFor();
  const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
  console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
@@ -103,7 +103,7 @@ try{
  await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='5 kayıt');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'}).count())throw Error('Cancelled task remained in working list');
  await page.locator('#archiveFilter').selectOption('cancelled');
- await page.locator('#archiveJobs').getByText('Fixture: queued cancellable task').waitFor();
+ await page.locator('#archiveJobs').getByText('Fixture: queued cancellable task',{exact:true}).filter({visible:true}).waitFor();
  if(await page.locator('#archiveJobs').getByText('Fixture: failed generation').count())throw Error('Archive filter not applied');
  await page.locator('#archiveFilter').selectOption('');
  await page.locator('#archiveDetails summary').first().click();
