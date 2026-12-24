@@ -427,7 +427,7 @@ jobs:
           GENERATE: ${{ needs.generate.result }}
           VERIFY: ${{ needs.verify.result }}
           RELEASE: ${{ needs.release.result }}
-          RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
-          RUNNER_OIDC_ENABLED: ${{ vars.RUNNER_OIDC_ENABLED }}
+          RUNNER_TOKEN: ${{ vars.RUNNER_OIDC_ENABLED == '0' && secrets.RUNNER_TOKEN || '' }}
+          RUNNER_OIDC_ENABLED: ${{ vars.RUNNER_OIDC_ENABLED || '1' }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: python3 scripts/runner-report.py

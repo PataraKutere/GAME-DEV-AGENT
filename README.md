@@ -44,3 +44,5 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 
 ## OIDC canlı bağlantı denetimi
 `Runner bağlantı kontrolü` içindeki ayrı `oidc-check` işi, uzun ömürlü RUNNER_TOKEN kullanmadan GitHub imzalı kısa ömürlü kimliği doğrular. Denetim kimliği rapor yazamaz, görev başlatamaz, yalnızca en fazla iki mevcut görevin GitHub durumunu kontrol eder; özel görev içeriği yerine toplam sayıları döndürür. Sonuç raporu için ayrı workflow/audience kuralı geçerlidir.
+
+0.1.8: Worker OIDC doğrulaması ve ayrı gerçek Runner denetimi etkin. Sonuç raporunda kısa ömürlü OIDC varsayılan; yalnız `RUNNER_OIDC_ENABLED=0` Actions değişkeni açıkça seçilirse eski RUNNER_TOKEN kullanılır. İlk çalışıyor raporu hâlâ eski bağlantıya veya durum eşitlemesine dayanır. GitHub App kurulumu ve cihaz testleri ayrı kabul koşullarıdır.
