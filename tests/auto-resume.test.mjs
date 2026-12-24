@@ -33,3 +33,20 @@ test('local process checkpoint is promptly eligible; real remote quota is not by
  assert.equal(resumeDelay('free_model_budget'),AUTO_PAUSE_MS);
  assert.ok(LOCAL_CHECKPOINT_PAUSE_MS<AUTO_PAUSE_MS);
 });
+import {markWaitingQuota} from '../cloud/auto-resume.mjs';
+test('D1 checkpoint eligibility uses short local delay without touching archived jobs',async()=>{
+ const db=new DatabaseSync(':memory:');
+ db.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,status TEXT,quota_reason TEXT,quota_deferred_at INTEGER,auto_resume_due_at INTEGER,auto_resume_budget INTEGER,auto_resume_until INTEGER,cancel_requested_at INTEGER);");
+ const add=db.prepare("INSERT INTO jobs VALUES(?,?,NULL,NULL,NULL,2,?,NULL)");
+ const now=1700000000000;
+ add.run('local','waiting_quota',now+3600000);add.run('remote','waiting_quota',now+3600000);add.run('archive','failed',now+3600000);
+ const env={DB:{prepare:sql=>({bind:(...args)=>({run:async()=>db.prepare(sql).run(...args)})})}};
+ await markWaitingQuota(env,'local','local_cpu_budget',now);
+ await markWaitingQuota(env,'remote','remote_quota',now);
+ await markWaitingQuota(env,'archive','local_cpu_budget',now);
+ const read=db.prepare("SELECT quota_reason,auto_resume_due_at FROM jobs WHERE id=?");
+ assert.equal(read.get('local').auto_resume_due_at,now+60000);
+ assert.equal(read.get('remote').auto_resume_due_at,now+AUTO_PAUSE_MS);
+ assert.equal(read.get('archive').auto_resume_due_at,null);
+ db.close();
+});
