@@ -35,6 +35,8 @@ class Provider:
         if key and not self.key:
             raise ValueError(f"Missing {key}")
         self.calls = 0
+        self.timeout = 120
+        self.response_metadata = []
 
     def ask(self, role, system, prompt):
         if self.calls >= 25:
@@ -49,12 +51,17 @@ class Provider:
         if self.key: headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.url, json.dumps(body).encode(), headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=120) as res:
+            with urllib.request.urlopen(req, timeout=self.timeout) as res:
                 result=json.load(res)
         except urllib.error.HTTPError as e:
             if e.code in (408, 429, 500, 502, 503, 504):
                 raise TransientProviderError(f"Provider HTTP {e.code}") from None
             raise RuntimeError(f"Provider HTTP {e.code}; stopped, no paid fallback") from None
+        model=result.get("model")
+        usage=result.get("usage")
+        cost=usage.get("cost") if isinstance(usage,dict) else None
+        if isinstance(model,str) and len(model)<=160:
+            self.response_metadata.append({"role":role,"model":model,"cost":cost if type(cost) in (int,float) else None})
         choice=result["choices"][0]
         if choice.get("finish_reason")=="length": raise ValueError("Truncated model response; use smaller edits")
         content=choice["message"]["content"]

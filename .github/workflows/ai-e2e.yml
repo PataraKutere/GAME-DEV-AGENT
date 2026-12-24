@@ -1,0 +1,23 @@
+name: One-shot free-AI existing-game acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ai-e2e.yml'
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: gda-one-shot-ai-acceptance
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify one bounded genuine free-AI continuation through Worker and GitHub
+        run: python3 scripts/ai-e2e.py

@@ -250,9 +250,12 @@ test('0005 preserves normal historical jobs and marks only new diagnostic explic
  sql.exec(readFileSync(new URL('../cloud/migrations/0005-diagnostic-jobs.sql',import.meta.url),'utf8'));
  assert.deepEqual({...sql.prepare('SELECT * FROM jobs').get()},{id:'saved',idea:'unchanged',diagnostic:0,diagnostic_report_auth:null});
 });
-test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves late callback',async(t)=>{
- const {env,sql}=realistic();Object.assign(env,{RUNNER_E2E_ENABLED:'1',RUNNER_OIDC_ENABLED:'1'});
- const id='51523132-2930-4000-8000-000000000005',source='51523132293',rid='86999',control='98765';
+for(const ai of [false,true])test('one-shot OIDC diagnostic '+(ai?'AI continuation':'rebuild')+' is isolated, fixed, idempotent and proves late callback',async(t)=>{
+ const flag=ai?'RUNNER_AI_E2E_ENABLED':'RUNNER_E2E_ENABLED',mode=ai?'continue':'rebuild';
+ const {env,sql}=realistic();Object.assign(env,{[flag]:'1',RUNNER_OIDC_ENABLED:'1'});
+ const priorId='51523132-2930-4000-8000-000000000005';
+ const id=ai?'51541173-2920-4000-8000-000000000006':priorId,source=ai?'51541173292':'51523132293',rid='86999',control='98765';
+ const idea=ai?'Improve existing Crystal Run HUD: during play show Crystals: <collected>/8 | Time: <seconds>, on all 8 collected show YOU WIN | Score: 8/8, on timeout before 8 show TIME UP | Score: <n>/8. Modify only src/main.gd; preserve all other gameplay.':'One-shot verified rebuild acceptance';
  const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
  const jwk=await crypto.subtle.exportKey('jwk',pair.publicKey);
  const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
@@ -261,13 +264,13 @@ test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves
   const prefix=b64({alg:'RS256',kid:'e2e'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud,repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/'+workflow+'@refs/heads/main',run_id:actionRun,iat:now-5,nbf:now-5,exp:now+240});
   return 'OIDC '+prefix+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,Buffer.from(prefix))).toString('base64url');
  }
- const endpoint='/api/runner/e2e-check',origin='https://game-dev-agent.28berat28.workers.dev';
- const diagnostic=await sign('e2e-recovered.yml',control,origin+endpoint),report=await sign('develop.yml',rid,origin+'/api/report');
+ const endpoint=ai?'/api/runner/ai-e2e-check':'/api/runner/e2e-check',origin='https://game-dev-agent.28berat28.workers.dev';
+ const diagnostic=await sign(ai?'ai-e2e.yml':'e2e-recovered.yml',control,origin+endpoint),wrongScope=await sign(ai?'e2e-recovered.yml':'ai-e2e.yml',control,origin+endpoint),report=await sign('develop.yml',rid,origin+'/api/report');
  const call=(action,auth=diagnostic,extra={},settings=env)=>worker.fetch(new Request('https://unit.test'+endpoint,{method:'POST',headers:{Authorization:auth},body:JSON.stringify({run_id:control,action,...extra})}),settings);
  const original=crypto.randomUUID();sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,?,'verified')").run(original,'user saved task','godot');
  let nDispatch=0,blocking=true,completed=false;
  const buildRun={id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'completed',conclusion:'success',run_attempt:1};
- const sourceRun={...buildRun,id:Number(source),display_title:'Oyun geliştir'};
+ const sourceRun={...buildRun,id:Number(source),display_title:ai?'GDA | '+priorId:'Oyun geliştir'};
  const stages={jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'report',conclusion:'success'},{name:'release',conclusion:'skipped'}]};
  const archive={id:4321,name:'verified-game-build',expired:false,size_in_bytes:6,workflow_run:{id:Number(rid)},digest:'sha256:'+'a'.repeat(64)};
  t.mock.method(globalThis,'fetch',async(url,opts)=>{
@@ -276,7 +279,7 @@ test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves
   if(url===ghRepo+'/actions/runs/'+source+'/jobs?per_page=50')return Response.json(stages);
   if(url===ghRepo+'/actions/runs/'+source+'/artifacts?per_page=100')return Response.json({artifacts:[{name:'verified-game-build',expired:false,size_in_bytes:6}]});
   if(url===ghRepo+'/actions/workflows/develop.yml/runs?per_page=20')return Response.json({workflow_runs:blocking?[{status:'in_progress'}]:[]});
-  if(url.endsWith('/dispatches')){nDispatch++;assert.deepEqual(JSON.parse(opts.body).inputs,{job_id:id,idea:'One-shot verified rebuild acceptance',engine:'godot',resume_run:source,resume_mode:'rebuild',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url.endsWith('/dispatches')){nDispatch++;assert.deepEqual(JSON.parse(opts.body).inputs,{job_id:id,idea,engine:'godot',resume_run:source,resume_mode:mode,publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
   if(url===ghRepo+'/actions/workflows/develop.yml/runs?event=workflow_dispatch&per_page=50')return Response.json({workflow_runs:completed?[buildRun]:[]});
   if(url===ghRepo+'/actions/runs/'+rid)return Response.json(buildRun);
   if(url===ghRepo+'/actions/runs/'+rid+'/jobs?per_page=50')return Response.json(stages);
@@ -286,10 +289,15 @@ test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves
   if(url.startsWith('https://productionresultssa0.blob.core.windows.net/'))return new Response(Uint8Array.of(80,75,3,4,0,0),{headers:{'Content-Type':'application/zip','Content-Length':'6'}});
   throw Error('unexpected '+url);
  });
- assert.equal((await call('start',diagnostic,{}, {...env,RUNNER_E2E_ENABLED:'0'})).status,503);
+ assert.equal((await call('start',diagnostic,{}, {...env,[flag]:'0'})).status,503);
  assert.equal((await call('start','Bearer test')).status,401);
  assert.equal((await call('start',diagnostic,{artifact_id:'1'})).status,400);
  assert.equal((await call('start',report)).status,401);
+ assert.equal((await call('start',wrongScope)).status,401);
+ if(ai){
+  assert.equal((await call('start')).status,409);assert.equal(nDispatch,0);
+  sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,diagnostic,diagnostic_report_auth) VALUES(?,?,'godot','verified',?,1,'oidc')").run(priorId,'Previously verified acceptance',uiRun+source);
+ }
  assert.equal((await call('start')).status,409);assert.equal(nDispatch,0);blocking=false;
  const start=await call('start');assert.equal(start.status,200);assert.equal((await start.json()).dispatched,true);
  assert.equal((await call('start')).status,200);assert.equal(nDispatch,1);
@@ -307,4 +315,5 @@ test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves
  const accepted=await(await call('status')).json();assert.equal(accepted.report_auth,'oidc');assert.equal(accepted.artifact_ready,true);assert.ok(accepted.event_count>0);
  const result=await call('artifact');assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-Artifact-Sha256'),'a'.repeat(64));assert.equal((await result.arrayBuffer()).byteLength,6);
  assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(original).idea,'user saved task');assert.equal(nDispatch,1);
+ if(ai){assert.equal(sql.prepare('SELECT parent_job_id FROM jobs WHERE id=?').get(id).parent_job_id,priorId);assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(priorId).idea,'Previously verified acceptance');}
 });

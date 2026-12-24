@@ -80,11 +80,25 @@ def validate_rebuild(root, data, engine):
         raise ValueError("Invalid rebuild lineage")
     return {"source_run":data["source_run"],"source_artifact":data["source_artifact"],"mode":"rebuild","source_unchanged":True}
 
-def write_receipt(root, engine, target=None, rebuild=None):
+def write_receipt(root, engine, target=None, rebuild=None, ai_acceptance=None):
     if engine not in ("godot", "canvas", "three"):
         raise ValueError("Unknown engine")
     receipt = {"schema": 1, "engine": engine, "target": target, "sources": snapshot(root),
                "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None}
+    if ai_acceptance is not None:
+        from .acceptance_ai import JOB,PARENT,FILE
+        a=ai_acceptance
+        before,after=a["source_before"],a["source_after"]
+        final=receipt["sources"]
+        if (a["job_id"]!=JOB or a["source_run"]!=PARENT or a["requested_model"]!="openrouter/free"
+            or a["provider"]!="openrouter" or not 2<=a["generation_calls"]<=6
+            or set(before)!=set(after) or {k for k in before if before[k]!=after[k]}!={FILE}
+            or a["before_sha256"]!=before[FILE] or a["after_sha256"]!=after[FILE]
+            or set(after)!=set(final) or {k for k in after if after[k]!=final[k]}!={"export_presets.cfg"}):
+            raise ValueError("AI continuation provenance mismatch")
+        receipt["ai_acceptance"]={k:v for k,v in a.items() if k not in ("source_before","source_after")}
+        receipt["ai_acceptance"]["runtime_acceptance"]="passed"
+        receipt["ai_acceptance"]["objective_pass"]=True
     if rebuild is not None:
         receipt["rebuild"] = validate_rebuild(root,rebuild,engine)
     signing = root / "game-arm64-debug.apk.signing.json"
@@ -160,6 +174,7 @@ def main():
         if name == "receipt":
             arg.add_argument("--target", type=Path)
             arg.add_argument("--rebuild", type=Path)
+            arg.add_argument("--ai-acceptance", type=Path)
         if name == "restore":
             arg.add_argument("destination", type=Path)
     rebuild = sub.add_parser("rebuild-input")
@@ -171,7 +186,8 @@ def main():
         return
     if a.command == "receipt":
         data = write_receipt(a.root,a.engine,json.loads(a.target.read_text()) if a.target else None,
-                             json.loads(a.rebuild.read_text()) if a.rebuild else None)
+                             json.loads(a.rebuild.read_text()) if a.rebuild else None,
+                             json.loads(a.ai_acceptance.read_text()) if a.ai_acceptance else None)
     elif a.command == "check":
         data = verify_receipt(a.root,a.engine)
     elif a.command == "restore":

@@ -18,6 +18,11 @@ while IFS= read -r -d '' script; do
     timeout 180 "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/check.log"; then exit 1; fi
 done < <(find "$project/src" -type f -name '*.gd' -print0)
+if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
+    timeout 60 "$godot" --headless --path "$project" --script "$script_dir/crystal-run-acceptance.gd" 2>&1 | tee "$tmp/crystal.log"
+    grep -q '^PASS Crystal Run:' "$tmp/crystal.log"
+    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/crystal.log"; then exit 1; fi
+fi
 # Export debug APK using matching official templates and runner SDK.
 curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
 unzip -q "$tmp/templates.zip" -d "$tmp"

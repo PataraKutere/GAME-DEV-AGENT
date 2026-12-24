@@ -94,6 +94,9 @@ jobs:
           elif [ "$RESUME_MODE" = continue ]; then
             echo "Continue requires an earlier run"; exit 1
           fi
+          if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
+            [[ "$RESUME_RUN" = 51541173292 && "$RESUME_MODE" = continue && "$ENGINE" = godot && -z "$TARGET_REPO" && "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
+          fi
           if [ "$PUSH_BRANCH" = true ]; then
             test -n "$TARGET_REPO"
           fi
@@ -188,7 +191,7 @@ jobs:
             *) exit 1 ;;
           esac
       - name: Generate scoped patches
-        if: inputs.resume_run == '' || inputs.resume_mode == 'continue'
+        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -219,6 +222,13 @@ jobs:
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
+      - name: Bounded real free AI Crystal Run continuation
+        if: inputs.job_id == '51541173-2920-4000-8000-000000000006'
+        env:
+          RESUME_RUN: ${{ inputs.resume_run }}
+          RESUME_MODE: ${{ inputs.resume_mode }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: python3 -m agent.acceptance_ai out/game out/ai-acceptance.json
       - name: Record private rebuild input snapshot
         if: inputs.resume_run != '' && inputs.resume_mode == 'rebuild'
         env:
@@ -243,6 +253,7 @@ jobs:
             out/game-report.pending.json
             out/target.json
             out/rebuild.json
+            out/ai-acceptance.json
           retention-days: 3
   verify:
     needs: generate
@@ -266,7 +277,8 @@ jobs:
           ENGINE: ${{ inputs.engine || 'godot' }}
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_MODE: ${{ inputs.resume_mode }}
-          OPENROUTER_API_KEY: ${{ (inputs.resume_run == '' || inputs.resume_mode == 'continue') && secrets.OPENROUTER_API_KEY || '' }}
+          JOB_ID: ${{ inputs.job_id }}
+          OPENROUTER_API_KEY: ${{ inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
@@ -289,6 +301,11 @@ jobs:
             git -C out/game add .
             git -C out/game commit -m "Generated source checkpoint"
             attempts=(0 1 2 3)
+            if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
+              attempts=(0)
+              test -z "$OPENROUTER_API_KEY"
+              export GDA_CRYSTAL_ACCEPTANCE=1
+            fi
             if [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; then
               attempts=(0)
               test -z "$OPENROUTER_API_KEY"
@@ -302,7 +319,7 @@ jobs:
                 cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" out/game/
                 exit 0
               fi
-              if [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
+              if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ] || [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
                 echo "Build still fails; rebuild mode does not silently request new code."
                 exit 1
               fi
@@ -332,6 +349,7 @@ jobs:
           args=()
           if [ -f out/target.json ]; then args+=(--target out/target.json); fi
           if [ -f out/rebuild.json ]; then args+=(--rebuild out/rebuild.json); fi
+          if [ -f out/ai-acceptance.json ]; then args+=(--ai-acceptance out/ai-acceptance.json); fi
           python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
           python -m agent.provenance check out/game "$ENGINE"
       - uses: actions/upload-artifact@v4

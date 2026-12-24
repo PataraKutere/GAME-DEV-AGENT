@@ -67,3 +67,13 @@ test('one-shot e2e token cannot authorize any other Runner operation',async()=>{
  for(const other of [verifyRunnerOidc,verifyArtifactProbeOidc,verifyDiagnosticOidc])assert.equal(await other(signed,'123',jwks,now),false);
  assert.equal(await verifyE2eOidc(await sign({...e2e,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/runner-check.yml@refs/heads/main'}),'123',jwks,now),false);
 });
+
+test('real AI acceptance token is separate from the no-AI diagnostic or report scopes',async()=>{
+ const {verifyAiE2eOidc,verifyE2eOidc,aiE2eAudience}=await import('../cloud/github-auth.mjs');
+ const ai={...good,aud:aiE2eAudience,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/ai-e2e.yml@refs/heads/main',event_name:'push'};
+ const signed=await sign(ai);
+ assert.equal(await verifyAiE2eOidc(signed,'123',jwks,now),true);
+ assert.equal(await verifyE2eOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyRunnerOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyAiE2eOidc(await sign({...ai,ref:'refs/heads/dev'}),'123',jwks,now),false);
+});
