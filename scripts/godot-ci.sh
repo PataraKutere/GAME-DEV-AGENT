@@ -44,4 +44,26 @@ if grep -Eq '^lib/(armeabi-v7a|x86|x86_64)/' "$tmp/apk-files.txt"; then
     echo "Unexpected non-ARM64 native libraries" >&2
     exit 1
 fi
+# Validate Android package with SDK tools, not merely ZIP integrity.
+build_tools=""
+while IFS= read -r candidate; do
+    if [[ -x "$candidate/apksigner" && -x "$candidate/zipalign" && -x "$candidate/aapt" ]]; then
+        build_tools="$candidate"
+        break
+    fi
+done < <(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr)
+: "${build_tools:?Android SDK build-tools missing}"
+apk="$project/game-arm64-debug.apk"
+# Align before signing; re-sign with the runner debug key.
+"$build_tools/zipalign" -P 16 -f 4 "$apk" "$tmp/aligned.apk"
+"$build_tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
+"$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$tmp/signed.apk"
+"$build_tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
+"$build_tools/aapt" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
+grep -Eq "^package: name='[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+'" "$tmp/badging.txt"
+grep -q "^launchable-activity:" "$tmp/badging.txt"
+"$build_tools/aapt" dump xmltree "$tmp/signed.apk" AndroidManifest.xml > "$tmp/manifest.txt"
+grep -q 'E: manifest' "$tmp/manifest.txt"
+grep -q 'E: application' "$tmp/manifest.txt"
+mv "$tmp/signed.apk" "$apk"
 sha256sum "$project/game-arm64-debug.apk" > "$project/game-arm64-debug.apk.sha256"
