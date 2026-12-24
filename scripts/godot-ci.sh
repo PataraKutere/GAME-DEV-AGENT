@@ -27,6 +27,18 @@ done < <(find "$project/src" -type f -name '*.gd' -print0)
 # no claim that all requested gameplay or phone performance has been verified.
 timeout 60 "$godot" --headless --path "$project" --script "$script_dir/runtime-probe.gd" 2>&1 | tee "$tmp/runtime-probe.log"
 python3 -m agent.runtime_evidence "$tmp/runtime-probe.log" "$project/game-runtime-probe.json"
+# The trusted outer wrapper supplies the source-bound validated JSON.
+if [ -n "${GDA_GAMEPLAY_CONTRACT:-}" ]; then
+    if python3 -c 'import json,sys; sys.exit(not bool(json.load(open(sys.argv[1]))["cases"]))' "$GDA_GAMEPLAY_CONTRACT"; then
+        if ! timeout 45 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/gameplay-probe.gd" -- "$GDA_GAMEPLAY_CONTRACT" 2>&1 | tee "$tmp/gameplay.log"; then
+            printf "\nERROR: gameplay probe did not exit successfully\n" >> "$tmp/gameplay.log"
+            echo "Gameplay probe incomplete; no pass asserted."
+        fi
+        python3 -m agent.gameplay_contract result "$project" "$GDA_GAMEPLAY_CONTRACT" "$project/game-gameplay-evidence.json" --log "$tmp/gameplay.log"
+    else
+        python3 -m agent.gameplay_contract result "$project" "$GDA_GAMEPLAY_CONTRACT" "$project/game-gameplay-evidence.json"
+    fi
+fi
 if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     timeout 60 "$godot" --headless --path "$project" --script "$script_dir/crystal-run-acceptance.gd" 2>&1 | tee "$tmp/crystal.log"
     grep -q '^PASS Crystal Run:' "$tmp/crystal.log"

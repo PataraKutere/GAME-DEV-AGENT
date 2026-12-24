@@ -213,3 +213,21 @@ mechanics, touch compatibility or causal movement for arbitrary games.
 The trusted existing engine template is the positive fixture; the same
 fixture with keyboard translation removed is the negative control.
 Old launch-only receipts remain valid.
+
+## 0.3.9: bounded data-only gameplay acceptance
+After generation/review, at most one additional free planner call proposes
+up to three source-linked scalar transition checks (score, health, completion,
+win/loss). No generated test scripts, direct state modification, or arbitrary
+method calls are accepted. The trusted Godot runner reloads the main scene,
+sends real InputMap actions or waits for bounded frames, then observes actual
+before/after scalar values. Python independently computes passed, failed and
+unverified results. The proposal is hashed against source (excluding derived
+Android packaging identity) and stale proposals are discarded. Quota, missing
+node/action, changed scene and incomplete engine log are explicitly unverified.
+An otherwise valid APK is not rejected solely because an advisory proposed
+check is unsuitable. Its evidence is separately hash-bound in build provenance
+and does not certify full gameplay, physical installation or FPS.
+The existing template is tested with a disposable one-crystal/short-timer
+fixture: score and victory pass when movement works, fail when movement is
+disabled; timeout remains observable in both. No user game or demo generation
+is launched by this test.

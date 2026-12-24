@@ -30,6 +30,10 @@ curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godo
 chmod 644 "$tmp/downloads/"*.zip
 args=("$tmp/project")
 if [ "$#" -ge 2 ]; then cp "$2" "$tmp/identity.json"; chmod 644 "$tmp/identity.json"; args+=("$tmp/identity.json"); fi
+# Bind the test proposal to this exact pre-import candidate; missing/stale
+# proposals become unavailable, not an invented success.
+(cd "$repo" && python3 -m agent.gameplay_contract prepare "$original" "${3:-/dev/null}" "$tmp/gameplay-contract.json")
+chmod 644 "$tmp/gameplay-contract.json"
 sudo -n chown -h -R -P 65534:65534 "$tmp/project" "$tmp/home"
 # Validate the actual isolation configuration; if unavailable fail closed.
 # The environment is constructed rather than filtered, so unknown future
@@ -41,7 +45,7 @@ runner=(sudo -n unshare --net --pid --fork --kill-child --mount-proc --
     "PYTHONPATH=$tmp/tools" "LANG=C.UTF-8" "XDG_DATA_HOME=$tmp/home/.local/share"
     "XDG_CONFIG_HOME=$tmp/home/.config" "XDG_CACHE_HOME=$tmp/home/.cache"
     "GDA_ENGINE_ARCHIVE=$tmp/downloads/godot.zip" "GDA_TEMPLATES_ARCHIVE=$tmp/downloads/templates.zip"
-    "GDA_CRYSTAL_ACCEPTANCE=${GDA_CRYSTAL_ACCEPTANCE:-0}")
+    "GDA_CRYSTAL_ACCEPTANCE=${GDA_CRYSTAL_ACCEPTANCE:-0}" "GDA_GAMEPLAY_CONTRACT=$tmp/gameplay-contract.json")
 "${runner[@]}" bash -c 'set -eu; test "$(id -u)" = 65534; test "$(id -g)" = 65534; command -v ip >/dev/null; route="$(ip route show default)"; route6="$(ip -6 route show default)"; test -z "$route$route6"; test "$(ip -o link show | wc -l)" -eq 1; test -z "${OPENROUTER_API_KEY:-}${GITHUB_TOKEN:-}${RUNNER_TOKEN:-}"; grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status; echo "PASS restricted UID, no default network route, no provider credentials, no new privileges"'
 (
  cd "$tmp/tools"
@@ -51,7 +55,7 @@ runner=(sudo -n unshare --net --pid --fork --kill-child --mount-proc --
 sudo -n chown -h -R -P "$(id -u):$(id -g)" "$tmp/project" "$tmp/home"
 if find "$tmp/project" -type l -print -quit | grep -q .; then echo "Isolation rejected symbolic link in build output"; exit 1; fi
 (cd "$repo" && python3 -m agent.build_source_guard "$original" "$tmp/project")
-outputs=(game-arm64-debug.apk game-arm64-debug.apk.sha256 game-arm64-debug.apk.signing.json game-runtime-probe.json)
+outputs=(game-arm64-debug.apk game-arm64-debug.apk.sha256 game-arm64-debug.apk.signing.json game-runtime-probe.json game-gameplay-evidence.json)
 for name in "${outputs[@]}"; do
   test -f "$tmp/project/$name" && test ! -L "$tmp/project/$name" && test -s "$tmp/project/$name"
 done

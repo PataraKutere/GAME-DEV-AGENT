@@ -139,7 +139,7 @@ function showJobs(){
   heading.append(element('strong',job.engine==='godot'?'Android / Godot 4':String(job.engine)),status);a.append(heading,element('p',job.idea,'jobIdea'));
   a.append(element('small',job.created+(job.project_id?' · '+job.project_id:'')+(job.parent_job_id?' · Kaynak: '+job.parent_job_id+' ('+job.resume_mode+')':''),'jobMeta'));
   if(job.detail)a.append(element('small',job.detail,'scope'));
-  if(job.status==='verified')a.append(element('small','Derleme ve otomatik açılış denetimi başarılı. Bütün oyun özellikleri, fiziksel cihaz kurulumu ve FPS ayrıca doğrulanmalıdır.','scope'));
+  if(job.status==='verified')a.append(element('small','Derleme ve otomatik açılış denetimi başarılı. Varsa sınırlı oyun mekaniği sonuçları doğrulanmış kaynak arşivindedir; tüm özellikler, fiziksel cihaz ve FPS ayrıca doğrulanmalıdır.','scope'));
   appendAgentProgress(a,job);
   appendProgress(a,job);
   const main=element('div',undefined,'primaryTools'),extra=element('details',undefined,'jobTools'),group=element('div',undefined,'buttonRow');

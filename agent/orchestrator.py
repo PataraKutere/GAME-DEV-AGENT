@@ -293,6 +293,11 @@ def main():
         if progress:progress.emit("generation_done",count,count)
         print("Bounded review correction:",correction["state"],"; independent runtime remains required.")
         print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
+        if a.engine=="godot":
+            from .gameplay_contract import proposal
+            contract=proposal(provider,root,original_idea,root.parent/"gameplay-contract.json")
+            print("Gameplay test proposal:",contract["state"],"; no game outcome asserted.")
+
 
 
 if __name__=="__main__": main()

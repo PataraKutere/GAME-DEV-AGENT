@@ -4,6 +4,10 @@ on:
     paths:
       - 'agent/runtime_evidence.py'
       - 'scripts/runtime-probe.gd'
+      - 'scripts/gameplay-probe.gd'
+      - 'scripts/gameplay-fixture.py'
+      - 'agent/gameplay_contract.py'
+      - 'tests/test_gameplay_contract.py'
       - 'tests/test_runtime_evidence.py'
       - '.github/workflows/runtime-probe-smoke.yml'
   workflow_dispatch:
@@ -35,10 +39,35 @@ jobs:
           timeout 60 "$godot" --headless --path "$dir/project" --script "$PWD/scripts/runtime-probe.gd" 2>&1 | tee "$dir/negative.log"
           python3 -m agent.runtime_evidence "$dir/negative.log" "$dir/negative.json"
           python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["input_observation"]["new_moving"]==0 and d["input_observation"]["input_moving"]==0' "$dir/negative.json"
+      - name: Measure score, victory and timeout on disposable existing template
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gda-probe"
+          godot="$dir/Godot_v4.8-stable_linux.x86_64"
+          PYTHONPATH=. python3 scripts/gameplay-fixture.py "$dir/gameplay"
+          p="$dir/gameplay/project"
+          python3 -m agent.gameplay_contract prepare "$p" "$dir/gameplay/contract.json" "$dir/gameplay/validated.json"
+          "$godot" --headless --path "$p" --editor --import --quit
+          timeout 45 "$godot" --headless --fixed-fps 60 --path "$p" --script "$PWD/scripts/gameplay-probe.gd" -- "$dir/gameplay/validated.json" 2>&1 | tee "$dir/gameplay.log"
+          python3 -m agent.gameplay_contract result "$p" "$dir/gameplay/validated.json" "$dir/gameplay-positive.json" --log "$dir/gameplay.log"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [r["result"] for r in d["results"]]==["passed"]*3 and not d["full_gameplay_verified"]' "$dir/gameplay-positive.json"
+          sed -i 's/player.position += Vector3(axis.x, 0, axis.y) \* 5.0 \* delta/player.position += Vector3.ZERO/' "$p/src/main.gd"
+          python3 -m agent.gameplay_contract prepare "$p" "$dir/gameplay/validated.json" "$dir/gameplay/stale.json"
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["cases"]==[]' "$dir/gameplay/stale.json"
+          python3 - "$p" "$dir/gameplay/validated.json" "$dir/gameplay/negative.json" <<'PYTEST'
+          import json,sys
+          from agent.gameplay_contract import fingerprint
+          data=json.load(open(sys.argv[2]));data["candidate_sha256"]=fingerprint(sys.argv[1]);json.dump(data,open(sys.argv[3],"w"))
+          PYTEST
+          timeout 45 "$godot" --headless --fixed-fps 60 --path "$p" --script "$PWD/scripts/gameplay-probe.gd" -- "$dir/gameplay/negative.json" 2>&1 | tee "$dir/gameplay-negative.log"
+          python3 -m agent.gameplay_contract result "$p" "$dir/gameplay/negative.json" "$dir/gameplay-negative.json" --log "$dir/gameplay-negative.log"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [r["result"] for r in d["results"]]==["failed","failed","passed"]' "$dir/gameplay-negative.json"
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-probe-fixture
           path: |
             ${{ runner.temp }}/gda-probe/probe.json
             ${{ runner.temp }}/gda-probe/negative.json
+            ${{ runner.temp }}/gda-probe/gameplay-positive.json
+            ${{ runner.temp }}/gda-probe/gameplay-negative.json
           retention-days: 3

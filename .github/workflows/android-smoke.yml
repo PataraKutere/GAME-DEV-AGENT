@@ -27,7 +27,26 @@ jobs:
         run: |
           mkdir -p out
           cp -a templates/godot out/game
-          bash scripts/godot-isolated.sh out/game
+          python3 scripts/apk-identity.py prepare out/game/export_presets.cfg preserve 0 > out/apk-identity.json
+          python3 - <<'PYTEST'
+          import json
+          from pathlib import Path
+          from agent.gameplay_contract import fingerprint
+          c={"schema":1,"candidate_sha256":fingerprint(Path("out/game")),"state":"proposed","model_responses":[],"cases":[{"name":"Collect crystal","node":".","property":"score","steps":[{"action":"ui_right","frames":120}],"expect":"increase","value":None}]}
+          Path("out/gameplay-contract.json").write_text(json.dumps(c))
+          PYTEST
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json out/gameplay-contract.json
+          python3 - <<'PYTEST'
+          import json
+          from pathlib import Path
+          from agent.provenance import write_receipt,verify_receipt
+          root=Path("out/game")
+          d=json.loads((root/"game-gameplay-evidence.json").read_text())
+          assert [r["result"] for r in d["results"]]==["passed"]
+          write_receipt(root,"godot")
+          assert verify_receipt(root,"godot")["gameplay_observation_sha256"]
+          print("PASS source-bound gameplay observation in actual isolated Android build")
+          PYTEST
       - uses: actions/upload-artifact@v4
         with:
           name: android-smoke-arm64
@@ -35,5 +54,7 @@ jobs:
             out/game/game-arm64-debug.apk
             out/game/game-arm64-debug.apk.sha256
             out/game/game-arm64-debug.apk.signing.json
+            out/game/game-gameplay-evidence.json
+            out/game/build-provenance.json
           if-no-files-found: error
           retention-days: 3
