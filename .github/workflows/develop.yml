@@ -147,6 +147,25 @@ jobs:
           path: out
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Restore requested repair checkpoint
+        if: inputs.resume_run != ''
+        id: restore_checkpoint
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: repair-checkpoint
+          path: out/resume-checkpoint
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
+      - name: Apply requested repair checkpoint
+        if: inputs.resume_run != '' && steps.restore_checkpoint.outcome == 'success'
+        run: |
+          test -d out/resume-checkpoint/game/src
+          test -d out/game/src
+          rm -rf out/game/src
+          cp -a out/resume-checkpoint/game/src out/game/src
+          cp out/resume-checkpoint/game-report.json out/game-report.json
+          rm -rf out/resume-checkpoint
       - name: Generate scoped patches
         if: inputs.resume_run == '' && steps.dedup.outputs.duplicate != 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact')
         env:
@@ -239,8 +258,9 @@ jobs:
                 exit 0
               fi
               if [ "$attempt" = 3 ]; then exit 1; fi
-              if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
-                git -C out/game reset --hard HEAD
+              checkpoint=$(git -C out/game rev-parse HEAD)
+              if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path, including Joystick. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
+                git -C out/game reset --hard "$checkpoint"
                 git -C out/game clean -fd
                 echo "Repair attempt failed; restored committed source"
               fi
