@@ -42,6 +42,24 @@ def oidc_token(env, opener):
     return 'OIDC '+token
 
 
+def probe_report(origin,auth,opener):
+    """Authenticate the actual POST route using an invalid body: no job can be changed."""
+    request=urllib.request.Request(origin+'/api/report',data=b'{}',headers={'Authorization':auth,'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.1'})
+    try:
+        with opener.open(request,timeout=20):
+            print('Runner POST did not reject invalid report')
+            return False
+    except urllib.error.HTTPError as error:
+        if error.code==400 and error.headers and error.headers.get('X-GDA-Response')=='1':
+            print('Runner POST /api/report authenticated; invalid body rejected without updating a job')
+            return True
+        print('Runner POST HTTP '+str(error.code))
+        return False
+    except OSError:
+        print('Runner POST connectivity unavailable')
+        return False
+
+
 def send(env, data=None, check=False, opener=None):
     opener = opener or urllib.request.build_opener(NoRedirect)
     origins = configured_origins(env.get('PANEL_URL'))
@@ -65,7 +83,7 @@ def send(env, data=None, check=False, opener=None):
                     if check:
                         result=response.get('github','unknown')
                         print('Worker GitHub Actions read: '+(result if re.fullmatch(r'accepted|not_configured|unavailable|HTTP [0-9]{3}|unknown',str(result)) else 'unknown'))
-                        return result=='accepted'
+                        return result=='accepted' and probe_report(origin,auth,opener)
                     return True
                 print('Unexpected callback response; reconciliation remains available')
         except urllib.error.HTTPError as error:

@@ -17,9 +17,13 @@ class Transport:
         return Reply(b'{"runner":"accepted","github":"accepted"}')
 class RunnerReportTest(unittest.TestCase):
     def test_403_edge_uses_only_known_same_app_proxy(self):
-        t=Transport([(403,''),(200,'1')])
+        t=Transport([(403,''),(200,'1'),(400,'1')])
         self.assertTrue(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t))
-        self.assertEqual([x.full_url for x in t.requests],[r.WORKER+'/api/runner/check',r.PAGES+'/api/runner/check'])
+        self.assertEqual([x.full_url for x in t.requests],[r.WORKER+'/api/runner/check',r.PAGES+'/api/runner/check',r.PAGES+'/api/report'])
+    def test_real_report_route_is_checked_without_valid_job(self):
+        t=Transport([(200,'1'),(400,'1')]);self.assertTrue(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t));self.assertEqual(t.requests[-1].data,b'{}')
+    def test_post_403_is_not_success(self):
+        t=Transport([(200,'1'),(403,'')]);self.assertFalse(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t))
     def test_application_auth_failure_not_retried(self):
         t=Transport([(401,'1')])
         self.assertFalse(r.send({'RUNNER_TOKEN':'fake'},check=True,opener=t));self.assertEqual(len(t.requests),1)
