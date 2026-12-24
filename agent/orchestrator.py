@@ -78,7 +78,7 @@ def save_checkpoint(path,root,engine,idea,pending,results,split_budget):
         "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
         "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget})
 
-def develop(provider,root,idea,engine,report,continue_tasks=False):
+def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
     existing_missing=missing_dependencies(root) if engine=="godot" else set()
     checkpoint=report.with_suffix(".pending.json")
@@ -91,13 +91,16 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
     else:
         tasks=None
     plan_start=receipt_count(provider)
+    if progress:progress.emit("planning",0,0)
     try:
         if tasks is None: tasks=plan(provider,root,idea,engine)
     except QuotaDeferred as exc:
         report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":str(exc)}]))
+        if progress:progress.emit("paused",0,0)
         return False
     except (ValueError,RuntimeError) as exc:
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
+        if progress:progress.emit("failed",0,0)
         return False
     planner_receipts=receipts(provider,plan_start)
     results=saved.get("completed",[])
@@ -110,6 +113,10 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
     split_budget=saved.get("split_budget",5)
     if type(split_budget)!=int or not 0<=split_budget<=5:
         raise ValueError("Invalid checkpoint split budget")
+    def counts(current=0):
+        completed=sum(1 for item in results if item.get("status")=="static_pass")
+        return completed+len(pending)+current,completed
+    if progress:progress.emit("planned",*counts())
     while pending:
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
         task,depth=pending.pop(0)
@@ -118,6 +125,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         failures=[]
         code_start=receipt_count(provider)
         for attempt in range(3):
+            if progress:progress.emit("coding",*counts(1),task["title"],attempt+1)
             try:
                 context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
                 context["source_symbols_read_only"]=source_symbols(root,task.get("acceptance","")+" "+idea,task["files"])
@@ -137,12 +145,14 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
                 results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
+                if progress:progress.emit("task_pass",*counts(),task["title"],attempt+1)
                 break
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
                 results.append({"task":task,"status":"deferred","error":str(e),"model_responses":receipts(provider,code_start)})
                 write_json_atomic(report,results)
+                if progress:progress.emit("paused",*counts(1),task["title"],attempt+1)
                 return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
@@ -159,16 +169,19 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                 except QuotaDeferred as exc:
                     results.append({"task":task,"status":"deferred","error":str(exc)})
                     write_json_atomic(report,results)
+                    if progress:progress.emit("paused",*counts(1),task["title"])
                     return False
                 except (ValueError,RuntimeError,TypeError,KeyError) as exc:
                     error += "\\nSplit failed: "+str(exc)[:500]
                 else:
                     results.append({"task":task,"status":"split","children":children,"previous_failures":failures})
                     pending[0:0]=[(child,depth+1) for child in children]
+                    if progress:progress.emit("split",*counts(),task["title"])
                     save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
                     continue
             results.append({"task":task,"status":"failed","error":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
             write_json_atomic(report,results)
+            if progress:progress.emit("failed",*counts(1),task["title"])
             return False
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
         write_json_atomic(report,results)
@@ -177,6 +190,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         write_json_atomic(report,results)
         return False
     checkpoint.unlink(missing_ok=True)
+    if progress:progress.emit("generation_done",*counts())
     return True
 
 def main():
@@ -226,6 +240,8 @@ def main():
     else:
         mission(root,a.engine,__import__("os").environ.get("GDA_ORIGINAL_IDEA",original_idea) if a.build_log else original_idea,a.idea,"repair" if a.build_log else "generation")
     report.unlink(missing_ok=True)
+    from .progress import Progress
+    progress=Progress.from_env()
     provider=select_provider(a.provider,a.planner,a.coder)
     if a.provider=="openrouter" and isinstance(provider,Provider):
         from .providers import free_remaining
@@ -235,12 +251,16 @@ def main():
     for round_number in range(1,a.rounds+1):
         round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
         instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
-        if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks): raise SystemExit(1)
+        if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks,progress=progress): raise SystemExit(1)
     if a.review:
         from .reviewer import review_candidate,REPORT_NAME
         from .review_repair import apply_review_correction
+        count=sum(1 for item in json.loads(round_report.read_text()) if item.get("status")=="static_pass") if round_report.exists() else 0
+        if progress:progress.emit("review",count,count)
         review=review_candidate(provider,root,original_idea,a.engine,round_report)
+        if progress:progress.emit("review_correction",count,count)
         correction=apply_review_correction(provider,root,original_idea,a.engine,review,round_report.with_name(REPORT_NAME))
+        if progress:progress.emit("generation_done",count,count)
         print("Bounded review correction:",correction["state"],"; independent runtime remains required.")
         print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
 

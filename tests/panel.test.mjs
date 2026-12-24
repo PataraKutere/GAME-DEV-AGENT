@@ -29,7 +29,7 @@ test('console renders actual progress/version and sends only explicit repair and
  const ids=Object.fromEntries([...panel.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element(m[1])]));
  const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',failed='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',quota='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
  const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
- const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run}];
+ const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,agent_progress_json:JSON.stringify({phase:'coding',planned:4,completed:1,title:'Real code edit',attempt:2,updated_at:'2026-12-24T09:00:00Z'}),progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run}];
  const requests=[];let createCalls=0;
  const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs':{jobs},'/api/summary':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
  const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
@@ -40,6 +40,8 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.equal(ids.rememberedBox.hidden,false);assert.equal(ids.loginBox.hidden,true);
  const all=node=>[node,...node.children.flatMap(all)];
  const progress=all(ids.jobs).find(n=>n.tag==='progress');assert.equal(progress.value,2);assert.equal(progress.max,5);
+ assert.ok(all(ids.jobs).some(n=>n.textContent==='1 / 4 kod adımı statik kontrolden geçti (oynanış değil)'));
+ assert.ok(all(ids.jobs).some(n=>n.textContent==='Real code edit · Deneme 2'));
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
  assert.equal(ids.jobs.children.length,3);
  ids.jobFilter.value='failed';ids.jobFilter.onchange();assert.equal(ids.jobs.children.length,1);

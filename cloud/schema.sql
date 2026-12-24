@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS jobs (
  synced_at INTEGER,
  recovered_by TEXT,
  progress_json TEXT,
+ agent_progress_json TEXT,
+ agent_progress_seq INTEGER NOT NULL DEFAULT 0,
  diagnostics_url TEXT,
  parent_job_id TEXT,
  resume_mode TEXT,

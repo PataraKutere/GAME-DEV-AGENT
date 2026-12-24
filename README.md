@@ -180,3 +180,13 @@ This is defense in depth, not a claim of complete OS/container security.
 The fixed existing Android Agent 0.1.7 test APK also has a real API 36
 emulator launch/version-header test without entering credentials or creating
 a game. Physical installation and signer compatibility remain separate.
+
+## 0.3.7: real live AI task progress
+Generation emits a bounded sequence of authenticated, private progress
+observations (planning, scoped code attempts, completed commits, splits,
+review and generation result). It reports actual completed task counts,
+not a percentage or elapsed-time estimate. The Worker binds the first
+observation to the canonical GitHub run and rejects stale/terminal updates.
+The separate D1 field preserves the GitHub workflow-stage snapshot;
+callback unavailability cools down without aborting generation. No user
+game or diagnostic task is automatically started.

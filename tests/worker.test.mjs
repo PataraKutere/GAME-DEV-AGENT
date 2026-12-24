@@ -551,3 +551,25 @@ test('verified project checkpoint changing during proof blocks stale continuatio
  const r=await worker.fetch(req('/api/jobs','POST',{request_id:crypto.randomUUID(),idea:'Add one new feature',engine:'godot',project_id:'race'}),env);
  assert.equal(r.status,409);assert.equal(calls,0);assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,2);
 });
+test('runner live AI progress is authenticated, exact-run bound, sequence monotonic and terminal safe',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='19901',run=uiRun+rid;
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,'godot','dispatched')").run(id,'User task');
+ let proof=0,wrong=false;
+ t.mock.method(globalThis,'fetch',async(url)=>{assert.equal(url,ghRepo+'/actions/runs/'+rid);proof++;return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+(wrong?'wrong':id),status:'in_progress',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}})});
+ const b={id,run_id:rid,seq:1,phase:'coding',planned:4,completed:1,title:'Actual task',attempt:1};
+ const call=(data=b,auth='runner')=>worker.fetch(req('/api/runner/progress','POST',data,auth),env);
+ assert.equal((await call(b,'wrong')).status,401);assert.equal((await call({...b,completed:6})).status,400);
+ wrong=true;assert.equal((await call()).status,409);wrong=false;
+ const r=await call();assert.equal(r.status,200);assert.equal((await r.json()).updated,1);
+ let row=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(row.run_url,run);assert.equal(row.status,'running');assert.deepEqual(JSON.parse(row.agent_progress_json).planned,4);
+ const next=await call({...b,seq:2,phase:'task_pass',completed:2});assert.equal((await next.json()).updated,1);assert.equal(proof,2);
+ assert.equal((await(await call()).json()).updated,0);assert.equal((await call({...b,seq:3,run_id:'19902'})).status,409);
+ sql.prepare("UPDATE jobs SET status='verified' WHERE id=?").run(id);
+ assert.equal((await(await call({...b,seq:3})).json()).updated,0);
+ row=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(row.agent_progress_seq,2);assert.equal(row.status,'verified');
+});
+test('agent progress migration is additive and preserves prior user rows',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT); INSERT INTO jobs VALUES('old','Do not change')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0010-agent-progress.sql',import.meta.url),'utf8'));
+ assert.deepEqual({...sql.prepare('SELECT * FROM jobs').get()},{id:'old',idea:'Do not change',agent_progress_json:null,agent_progress_seq:0});
+});

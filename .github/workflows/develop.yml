@@ -278,6 +278,8 @@ jobs:
         env:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
+          GDA_PROGRESS_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}

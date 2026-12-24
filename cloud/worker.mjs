@@ -428,8 +428,31 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.7',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
+   if(path==='/api/runner/progress'&&method==='POST'){
+     if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
+     const raw=await request.text();if(raw.length>2200)return json({error:'İlerleme raporu çok uzun'},413);
+     let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz ilerleme raporu'},400);}
+     const phaseNames=new Set(['planning','planned','coding','task_pass','split','paused','failed','review','review_correction','generation_done']);
+     if(!b||Object.keys(b).length!==8||typeof b.id!=='string'||!uuid.test(b.id)||reservedDiagnostic(b.id)||typeof b.run_id!=='string'||!runId.test(b.run_id)||!Number.isInteger(b.seq)||b.seq<1||b.seq>80||!phaseNames.has(b.phase)||!Number.isInteger(b.planned)||!Number.isInteger(b.completed)||b.planned<0||b.planned>64||b.completed<0||b.completed>b.planned||typeof b.title!=='string'||b.title.length>100||!Number.isInteger(b.attempt)||b.attempt<0||b.attempt>3)return json({error:'Geçersiz ilerleme raporu'},400);
+     const row=await env.DB.prepare('SELECT id,status,run_url,diagnostic,agent_progress_seq FROM jobs WHERE id=?').bind(b.id).first();
+     if(!row||row.diagnostic)return json({error:'Görev bulunamadı'},404);
+     if(row.run_url&&decodeRun(row.run_url)!==b.run_id)return json({error:'Çalışma kimliği uyuşmuyor'},409);
+     if(!['queued','dispatching','dispatched','running'].includes(row.status)||row.agent_progress_seq>=b.seq)return json({updated:0});
+     // First event proves exact canonical GitHub run. Later events are bound
+     // to the same persisted job/run identity and monotonic sequence.
+     if(!row.agent_progress_seq){
+       const proof=await gh(env,'/actions/runs/'+b.run_id);
+       if(!proof.ok)return json({error:'Çalışma doğrulaması başarısız'},502);
+       const run=await proof.json();
+       if(String(run.id)!==b.run_id||run.display_title!=='GDA | '+b.id||run.event!=='workflow_dispatch'||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo||!['queued','in_progress'].includes(run.status))return json({error:'Çalışma kimliği doğrulanamadı'},409);
+     }
+     const progress={phase:b.phase,planned:b.planned,completed:b.completed,title:short(b.title,100),attempt:b.attempt,seq:b.seq,updated_at:new Date().toISOString()};
+     const result=await env.DB.prepare("UPDATE jobs SET agent_progress_json=?,agent_progress_seq=?,status='running',run_url=COALESCE(run_url,?) WHERE id=? AND diagnostic=0 AND (run_url IS NULL OR run_url=?) AND status IN ('queued','dispatching','dispatched','running') AND agent_progress_seq<? AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.run_url=? AND other.id<>?)").bind(JSON.stringify(progress),b.seq,runBase+b.run_id,b.id,runBase+b.run_id,b.seq,runBase+b.run_id,b.id).run();
+     if(result.meta.changes)await recordEvent(env,b.id,'running','AI: '+progress.phase+' · '+progress.completed+'/'+progress.planned+(progress.title?' · '+progress.title:''),progress);
+     return json({updated:result.meta.changes});
+   }
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);
    if(path==='/api/runner/ai-e2e-check'&&method==='POST')return await e2eCheck(request,env,aiDiagnostic);

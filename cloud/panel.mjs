@@ -119,6 +119,17 @@ function appendProgress(article,job){
  }
  article.append(box);
 }
+function appendAgentProgress(article,job){
+ let p;try{p=JSON.parse(job.agent_progress_json||'null')}catch{return}
+ if(!p||!Number.isInteger(p.planned)||!Number.isInteger(p.completed)||p.completed<0||p.planned<p.completed||p.planned>64)return;
+ const labels={planning:'Plan hazırlanıyor',planned:'Plan hazır',coding:'Kod yazılıyor',task_pass:'Statik kod kontrolü geçti',split:'Görev daha küçük parçalara bölündü',paused:'Ücretsiz bütçe bekleniyor',failed:'Kod üretimi durdu',review:'AI kod incelemesi',review_correction:'AI inceleme düzeltmesi',generation_done:'Kod üretim aşaması sonuçlandı'};
+ if(!Object.hasOwn(labels,p.phase))return;
+ const box=element('div',undefined,'progressBox');box.append(element('p','AI: '+labels[p.phase],'step current'));
+ if(p.planned>0)box.append(element('p',p.completed+' / '+p.planned+' kod adımı statik kontrolden geçti (oynanış değil)','scope'));
+ if(p.title)box.append(element('p',String(p.title).slice(0,100)+(p.attempt?' · Deneme '+p.attempt:''),'step'));
+ if(p.updated_at)box.append(element('small','AI son güncelleme: '+new Date(p.updated_at).toLocaleTimeString('tr-TR'),'scope'));
+ article.append(box);
+}
 function showJobs(){
  const box=$('jobs');const shown=latestJobs.filter(job=>!$('jobFilter').value||job.status===$('jobFilter').value);
  box.replaceChildren();
@@ -129,6 +140,7 @@ function showJobs(){
   a.append(element('small',job.created+(job.project_id?' · '+job.project_id:'')+(job.parent_job_id?' · Kaynak: '+job.parent_job_id+' ('+job.resume_mode+')':''),'jobMeta'));
   if(job.detail)a.append(element('small',job.detail,'scope'));
   if(job.status==='verified')a.append(element('small','Derleme ve otomatik açılış denetimi başarılı. Bütün oyun özellikleri, fiziksel cihaz kurulumu ve FPS ayrıca doğrulanmalıdır.','scope'));
+  appendAgentProgress(a,job);
   appendProgress(a,job);
   const main=element('div',undefined,'primaryTools'),extra=element('details',undefined,'jobTools'),group=element('div',undefined,'buttonRow');
   extra.open=openTools.has(job.id);extra.ontoggle=()=>{if(extra.open)openTools.add(job.id);else openTools.delete(job.id);};extra.append(element('summary','Ayrıntılar ve görev araçları'));
