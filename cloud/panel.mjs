@@ -137,7 +137,7 @@ function appendProgress(article,job){
   return;
  }
  const box=element('div',undefined,'progressBox');
- const failedOrWaiting=['failed','cancelled','cancel_requested','waiting_quota'].includes(job.status);
+ const failedOrWaiting=['failed','partial_blocked','cancelled','cancel_requested','waiting_quota'].includes(job.status);
  if(failedOrWaiting){
   box.append(element('p',job.status==='waiting_quota'&&job.recovered_by?'Bu eski çalışma tamamlanmadı; devam kaydına geçildi.':'Derleme doğrulanmadı; bu çalışma APK başarısı değildir.','step failed'));
   box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (başarısız ve atlananlar dahil)','scope'));
@@ -145,7 +145,7 @@ function appendProgress(article,job){
   const bar=document.createElement('progress');bar.max=progress.total;bar.value=progress.completed;bar.setAttribute('aria-label','GitHub sonuçlanan adım sayısı');
   box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (süre tahmini değil)'),bar);
  }
- const stageLabels={generate:'Plan ve kod',verify:'Test ve APK',gate:'Yeşil APK kapısı','green-gate':'Yeşil APK kapısı',report:'Sonuç',release:'Yayın',push:'Kaynak kaydı'};
+ const stageLabels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK kanıtı','green-gate':'APK kanıtı',report:'Sonuç',release:'Yayın',push:'Kaynak kaydı'};
  const stages=element('div',undefined,'links');
  const tech=element('details',undefined,'jobTools');tech.append(element('summary','Teknik aşamalar'));
  for(const stage of progress.steps||[]){

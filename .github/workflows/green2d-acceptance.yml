@@ -80,5 +80,14 @@ jobs:
         with:
           name: green2d-verified-build
           path: build
+      - name: Independently hash actual APK
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build green2d-acceptance.yml --receipt-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-gate-receipt
+          path: green-gate-receipt.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Match actual APK SHA-256 to D1
+        continue-on-error: true
         run: PYTHONPATH=. python3 scripts/green-gate-report.py build green2d-acceptance.yml

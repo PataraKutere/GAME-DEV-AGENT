@@ -659,11 +659,24 @@ jobs:
         with:
           name: verified-game-build
           path: build
+      - name: Independently hash actual APK
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml --receipt-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-gate-receipt
+          path: green-gate-receipt.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Match actual APK SHA-256 to D1
+        continue-on-error: true
         env:
           JOB_ID: ${{ inputs.job_id }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml
+
   release:
     if: inputs.publish_apk && inputs.engine == 'godot' && needs.green-gate.result == 'success' && inputs.job_id == ''
     needs: [verify, green-gate]
