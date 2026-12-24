@@ -30,7 +30,7 @@ import os
 import sys
 
 _STAGE_VALUES={"generate","verify","syntax","smoke","android_export","sign","scope","build","green_gate","gameplay","runner","unknown"}
-_CONCRETE=re.compile(r"script error|parse error|^error:|^curl:|^timeout:|\b(?:ValueError|RuntimeError|SecurityError|OSError|FileNotFoundError|PermissionError|AssertionError):|SCOPE_BLOCKED|apk.*(?:failed|mismatch)|(?:zipalign|apksigner).*error",re.I)
+_CONCRETE=re.compile(r"script error|parse error|^error:|^curl:|^timeout:|\b(?:ValueError|RuntimeError|SecurityError|OSError|FileNotFoundError|PermissionError|AssertionError|TimeoutError|QuotaDeferred|TransientProviderError|ConnectionError|HTTPError):|SCOPE_BLOCKED|apk.*(?:failed|mismatch)|(?:zipalign|apksigner).*error|\b(?:quota|rate.limit|timeout|timed out|deadline exceeded)\b",re.I)
 _MARKER=re.compile(r"^GDA_TRUSTED_STAGE=(syntax|smoke|android_export|sign|scope|build|generate)$")
 _LOCATION=re.compile(r"res://([A-Za-z0-9_.\-/]{1,180})(?::\d+)?")
 _KNOWN_HASH=re.compile(r"^[0-9a-f]{64}$")
@@ -59,11 +59,15 @@ def error_signature(path,default_stage="build"):
     except OSError:return None
     if not first:return None
     low=first.lower()
-    if "scope_blocked" in low or "locked game source changed" in low or "unexpected file in locked" in low or "scope" in low and default_stage=="scope":kind="scope";stage="scope"
+    # Transient infrastructure/provider failures must never be memoized for
+    # early stopping, even when the line also contains compiler/export words.
+    if re.search(r"\b(?:quota(?:deferred)?|rate[ _-]?limit(?:ed|ing)?|too many requests|insufficient credits|http\s*429)\b",low):kind="quota"
+    elif re.search(r"\b(?:timed[ _-]?out|time[ _-]?out(?:error)?|deadline exceeded|deadline has expired)\b",low):kind="timeout"
+    elif re.search(r"curl:|connection|network|httperror|http[ :]|transientprovidererror|dns|socket|temporary failure|service unavailable|gateway|transport error",low):kind="network"
+    elif "scope_blocked" in low or "locked game source changed" in low or "unexpected file in locked" in low or "scope" in low and default_stage=="scope":kind="scope";stage="scope"
     elif "parse error" in low or "indented block" in low:kind="gdscript_parse";stage="syntax"
     elif re.search(r"(?:resource|res://|dependency|preload|load).*(?:missing|not found|does not exist|could not|failed|cannot)",low) or "failed loading resource" in low:kind="missing_resource"
     elif re.search(r"apksigner|zipalign|certificate|signature|sha.?256|signing",low):kind="signature";stage="sign"
-    elif re.search(r"curl:|connection|network|http |timed out|timeout:",low):kind="network"
     elif stage=="android_export" or re.search(r"\bexport\b|android.*(?:apk|sdk)",low):kind="build_export";stage="android_export"
     elif re.search(r"runtime|script error|crash|assertionerror",low):kind="runtime"
     elif re.search(r"permission denied|no such file|not installed|toolchain|not found|command failed",low):kind="toolchain"
@@ -80,12 +84,30 @@ def error_signature(path,default_stage="build"):
     signature=hashlib.sha256(("demirgame-error-v1\0"+stage+"\0"+kind+"\0"+location+"\0"+canonical).encode()).hexdigest()
     return {"fingerprint":signature,"stopped_step":stage,"error_kind":kind}
 
-def known_errors(raw):
-    if not isinstance(raw,str) or len(raw)>4000:return set()
-    try:values=json.loads(raw or "[]")
-    except ValueError:return set()
-    if not isinstance(values,list) or len(values)>50 or any(not isinstance(x,str) or not _KNOWN_HASH.fullmatch(x) for x in values):return set()
-    return set(values)
+_EARLY_KINDS={"gdscript_parse","missing_resource","build_export","signature","scope","runtime","toolchain"}
+
+def template_version():
+    from .green2d import locked_files
+    manifest=json.dumps(locked_files(),sort_keys=True,separators=(",",":")).encode()
+    return hashlib.sha256(manifest).hexdigest()
+
+def known_context(raw,now=None):
+    """Recognize only the versioned, scoped dispatch object and unexpired hashes."""
+    import time
+    if now is None:now=int(time.time()*1000)
+    if not isinstance(raw,str) or len(raw)>12000:return None
+    try:obj=json.loads(raw)
+    except ValueError:return None
+    if not isinstance(obj,dict) or set(obj)!={"schema","template_version","scope","entries"} or obj["schema"]!=2:return None
+    if not isinstance(obj["template_version"],str) or obj["template_version"]!=template_version():return None
+    if not isinstance(obj["scope"],str) or not _KNOWN_HASH.fullmatch(obj["scope"]):return None
+    values=obj["entries"]
+    if not isinstance(values,list) or len(values)>50:return None
+    known=set()
+    for item in values:
+        if not isinstance(item,dict) or set(item)!={"fingerprint","expires_at"} or not isinstance(item["fingerprint"],str) or not _KNOWN_HASH.fullmatch(item["fingerprint"]) or type(item["expires_at"]) is not int:return None
+        if now<item["expires_at"]<=now+30*86400000:known.add(item["fingerprint"])
+    return {"template_version":obj["template_version"],"scope":obj["scope"],"known":known}
 
 def lookup_known_error(env,job,run,fingerprint):
     # A bounded dispatch snapshot works even when the runner callback is blocked.
@@ -113,14 +135,19 @@ def capture_first(path,receipt_path,default_stage,known,env=None):
     receipt_path=Path(receipt_path)
     if receipt_path.exists():
         saved=json.loads(receipt_path.read_text())
-        return bool(saved.get("repeat"))
+        # V1 receipts cannot short-circuit in a new runner. An immutable receipt
+        # is accepted for a rerun only while its exact dispatch scope is valid.
+        context=known_context(known)
+        return bool(context and saved.get("schema")==2 and saved.get("template_version")==context["template_version"] and saved.get("scope")==context["scope"] and saved.get("job_id")==env.get("JOB_ID") and saved.get("run_id")==env.get("GITHUB_RUN_ID") and str(saved.get("run_attempt"))==env.get("GITHUB_RUN_ATTEMPT") and saved.get("error_kind") in _EARLY_KINDS and saved.get("repeat"))
     result=error_signature(path,default_stage)
     if result is None:return False
     job=env.get("JOB_ID","");run=env.get("GITHUB_RUN_ID","");attempt=env.get("GITHUB_RUN_ATTEMPT","")
     if not _UUID.fullmatch(job) or not re.fullmatch(r"[1-9][0-9]{0,19}",run) or not re.fullmatch(r"[1-9][0-9]{0,3}",attempt):return False
-    # Unknown causes are remembered for audit but never used for early stopping.
-    repeat=result["error_kind"]!="unknown" and (result["fingerprint"] in known_errors(known) or lookup_known_error(env,job,run,result["fingerprint"]))
-    receipt={"schema":1,"job_id":job,"run_id":run,"run_attempt":int(attempt),**result,"repeat":repeat}
+    # A scoped context is mandatory. The older unscoped list is audit-only.
+    context=known_context(known)
+    repeat=bool(context and result["error_kind"] in _EARLY_KINDS and (result["fingerprint"] in context["known"] or lookup_known_error(env,job,run,result["fingerprint"])))
+    receipt={"schema":2 if context else 1,"job_id":job,"run_id":run,"run_attempt":int(attempt),**result,"repeat":repeat}
+    if context:receipt.update(template_version=context["template_version"],scope=context["scope"])
     receipt_path.parent.mkdir(parents=True,exist_ok=True)
     with receipt_path.open("x") as out:json.dump(receipt,out,sort_keys=True)
     print("First real error fingerprint recorded; stage="+result["stopped_step"]+" kind="+result["error_kind"]+" repeated="+str(repeat).lower())

@@ -1,5 +1,7 @@
+import {reconcileQualityMetrics,getQualityMetrics} from './quality-metrics.mjs';
+import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
 import {jobGateProof,decorateGateJobs} from './job-apk-integrity.mjs';
-import {knownErrorFingerprints,lookupErrorFingerprint,reconcileErrorMemory,storeErrorMemory,validateErrorReceipt} from './error-memory.mjs';
+import {prepareErrorContext,pruneExpiredErrorMemory,lookupErrorFingerprint,reconcileErrorMemory,storeErrorMemory,validateErrorReceipt} from './error-memory.mjs';
 import {listAcceptanceApks,downloadAcceptanceApk} from './acceptance-apks.mjs';
 import {autoPreference,markWaitingQuota,processAutoResume,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
@@ -36,13 +38,14 @@ const gh=async(env,path,options={})=>fetch(apiRoot+path,{...options,headers:ghHe
 const decodeRun=url=>typeof url==='string'&&url.startsWith(runBase)&&runId.test(url.slice(runBase.length))?url.slice(runBase.length):null;
 const validSource=(repository,branch)=>typeof repository==='string'&&/^PataraKutere\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(repository)&&repository!==repo&&typeof branch==='string'&&branchPattern.test(branch)&&!branch.includes('..')&&!branch.includes('//')&&!branch.endsWith('/')&&!branch.endsWith('.')&&!branch.endsWith('.lock');
 async function dispatch(env,id,inputs){
+ if(!await schemaReady(env))return json(SCHEMA_ERROR,503);
  try{
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
   const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source'].includes(key)));
   const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=COALESCE(dispatch_inputs_json,?),green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(JSON.stringify(snapshot),id).run();
   if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
-  const known=await knownErrorFingerprints(env,inputs.engine);
-  const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs,...(known.length?{known_error_fingerprints:JSON.stringify(known)}:{})}})});
+  const known=await prepareErrorContext(env,id);
+  const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs,...(known?.schema===2?{known_error_fingerprints:JSON.stringify(known)}:{})}})});
   if(r.ok){
    await env.DB.prepare("UPDATE jobs SET dispatch_phase='sent',status=CASE WHEN cancel_requested_at IS NULL AND status IN ('queued','dispatching') THEN 'dispatched' ELSE status END WHERE id=? AND dispatch_phase='sending'").bind(id).run();
    return json({id,dispatched:true},201);
@@ -147,7 +150,7 @@ async function runnerErrorFingerprint(request,env){
  if(!b||Object.keys(b).length!==3||typeof b.job_id!=='string'||!uuid.test(b.job_id)||typeof b.run_id!=='string'||!runId.test(b.run_id)||typeof b.fingerprint!=='string'||!(/^[a-f0-9]{64}$/).test(b.fingerprint))return json({error:'Geçersiz görev veya parmak izi'},400);
  if(oidc&&!await verifyRunnerOidc(raw.slice(5),b.run_id))return json({error:'OIDC geçersiz'},401);
  if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
- const row=await env.DB.prepare('SELECT id,engine,run_url,diagnostic FROM jobs WHERE id=?').bind(b.job_id).first();
+ const row=await env.DB.prepare('SELECT id,engine,run_url,diagnostic,error_template_version,error_scope FROM jobs WHERE id=?').bind(b.job_id).first();
  if(!row||row.diagnostic)return json({error:'Görev bulunamadı'},404);
  if(row.run_url&&decodeRun(row.run_url)!==b.run_id)return json({error:'Çalışma kimliği eşleşmedi'},409);
  const proof=await gh(env,'/actions/runs/'+b.run_id);if(!proof.ok)return json({error:'Çalışma doğrulanamadı'},502);
@@ -290,6 +293,7 @@ async function syncJob(env,id,candidateId=null){
   await reconcileErrorMemory(env,gh,run,records,updated).catch(()=>false);
  }
  updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(updated?.error_scope&&['verified','partial_blocked'].includes(updated.status)&&run.status==='completed'&&records.some(j=>j.name==='report'&&j.steps?.some(x=>x.name==='Upload quality metrics receipt'&&x.conclusion==='success'))){await reconcileQualityMetrics(env,gh,run,records,updated).catch(()=>false);}
  if(updated?.status==='waiting_quota')await markWaitingQuota(env,id,'unknown');
  if(updated?.status===state&&(row.status!==state||row.detail!==updated.detail||row.progress_json!==JSON.stringify(progress)))await recordEvent(env,id,state,updated.detail,progress);
  return json({job:(await decorateGateJobs(env,[updated]))[0],found:true});
@@ -303,6 +307,13 @@ async function syncPending(env){
  const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status='cancel_requested' OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL) OR (status='partial_blocked' AND green_gate_required=1 AND (detail LIKE 'Yeşil APK kapısı doğrulanmadı:%' OR (first_error_fingerprint IS NULL AND (progress_json LIKE '%Record first build error receipt%' OR progress_json LIKE '%Record first generation error receipt%' OR progress_json LIKE '%Record first gate error receipt%'))))) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=CASE WHEN status='cancel_requested' AND run_url IS NULL AND created<datetime('now','-2 hours') THEN ? ELSE ? END) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(Date.now()-3600000,cutoff).all();
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
+}
+// Final callbacks can arrive just before GitHub marks the report job completed.
+ // Reconcile at most one recent measured terminal job, never dispatch a new run.
+async function syncQualityPending(env){
+ if(!githubConfigured(env))return;
+ const row=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND engine='godot' AND green_gate_required=1 AND error_scope IS NOT NULL AND status IN ('verified','partial_blocked') AND cancel_requested_at IS NULL AND COALESCE(resume_mode,'')!='rebuild' AND run_url IS NOT NULL AND created>=datetime('now','-3 days') AND (synced_at IS NULL OR synced_at<?) AND NOT EXISTS(SELECT 1 FROM job_quality_metrics m WHERE m.job_id=jobs.id) ORDER BY COALESCE(synced_at,0),created LIMIT 1").bind(Date.now()-1800000).first();
+ if(row)await syncJob(env,row.id);
 }
 async function sourceFromJob(env,row,requireVerified=false,strictIdentity=false){
  const rid=decodeRun(row?.run_url);
@@ -635,12 +646,13 @@ async function authorized(request,secret){
  const b=await crypto.subtle.digest('SHA-256',enc.encode('Bearer '+secret));
  let n=0;const aa=new Uint8Array(a),bb=new Uint8Array(b);for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;
 }
-export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{await Promise.allSettled([syncPending(config),processResumeRequest(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
+export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.4',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.5',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
+   if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
      const raw=await request.text();if(raw.length>2200)return json({error:'İlerleme raporu çok uzun'},413);
@@ -756,6 +768,10 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/acceptance/latest'&&method==='GET')return latestAcceptance(env);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
+   if(path==='/api/quality-metrics'&&method==='GET'){
+     if(!await schemaReady(env))return json(SCHEMA_ERROR,503);
+     return json(await getQualityMetrics(env));
+   }
    if(path==='/api/summary'&&method==='GET'){
      const panelView=new URL(request.url).searchParams.get('view')==='panel';
      const r=await env.DB.prepare(panelView?"SELECT CASE WHEN status='waiting_quota' AND recovered_by IS NOT NULL THEN 'continued' ELSE status END AS status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY CASE WHEN status='waiting_quota' AND recovered_by IS NOT NULL THEN 'continued' ELSE status END":'SELECT status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY status').all();

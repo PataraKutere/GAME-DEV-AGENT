@@ -447,6 +447,9 @@ jobs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
       quota_reason: ${{ steps.quota.outputs.quota_reason }}
       gameplay_summary: ${{ steps.gameplay.outputs.gameplay }}
+      quality_builds: ${{ steps.verify_build.outputs.quality_builds }}
+      quality_repairs: ${{ steps.verify_build.outputs.quality_repairs }}
+      quality_early_stop: ${{ steps.verify_build.outputs.quality_early_stop }}
     permissions:
       contents: read
     steps:
@@ -501,6 +504,10 @@ jobs:
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
+            # Only this trusted shell tracks real verification/repair entries.
+            # EXIT runs on both success and failure, preserving the original status.
+            quality_builds=0; quality_repairs=0; quality_early_stop=0
+            trap 's=$?; printf "quality_builds=%s\nquality_repairs=%s\nquality_early_stop=%s\n" "$quality_builds" "$quality_repairs" "$quality_early_stop" >> "$GITHUB_OUTPUT"; exit "$s"' EXIT
             # Keep identity outside model-editable src; target repos retain their configured identity.
             identity_mode=preserve
             if [ ! -f out/target.json ]; then
@@ -556,6 +563,7 @@ jobs:
               candidate="out/build-$attempt"
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
+              quality_builds=$((quality_builds+1))
               if env -u OPENROUTER_API_KEY bash scripts/godot-isolated.sh "$candidate" out/apk-identity.json out/gameplay-contract.json 2>&1 | tee "diagnostics/godot-$attempt.log"; then
                 selected="$candidate"
                 # One optional scoped free repair; a valid baseline APK is never
@@ -564,6 +572,11 @@ jobs:
                   repair_base=$(git -C out/game rev-parse HEAD)
                   receipt=out/gameplay-repair.json
                   python3 -m agent.cancel_gate
+                  # Count a real optional repair cycle only when gameplay evidence has
+                  # a measured failure; mere inspection of a passing build costs no repair.
+                  if python3 -c 'from agent.gameplay_repair import prior_record;import sys;sys.exit(not prior_record(sys.argv[1])["baseline_counts"]["failed"])' "$candidate"; then
+                    quality_repairs=$((quality_repairs+1))
+                  fi
                   if python3 -m agent.gameplay_repair propose "$candidate" "$receipt" --root out/game --contract out/gameplay-retest.json; then
                     scope_check
                     repair_candidate="out/gameplay-repair-build"
@@ -594,6 +607,7 @@ jobs:
               first_status=0
               python3 -m agent.diagnostics "diagnostics/godot-$attempt.log" diagnostics/error-memory-receipt.json --stage build || first_status=$?
               if [ "$first_status" = 10 ]; then
+                quality_early_stop=1
                 git -C out/game reset --hard "$scope_base"
                 git -C out/game clean -fd
                 echo "PARTIAL_BLOCKED: repeating known first error; no repair attempt spent."
@@ -608,6 +622,7 @@ jobs:
                 exit 1
               fi
               checkpoint=$(git -C out/game rev-parse HEAD)
+              quality_repairs=$((quality_repairs+1))
               # First try a narrowly compiler-proven syntax conversion; no model request.
               if [ "$locked" = 0 ] && python -m agent.godot_repair out/game "diagnostics/godot-$attempt.log"; then
                 git -C out/game add src
@@ -875,7 +890,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Record quality metrics receipt
+        if: always() && inputs.engine == 'godot' && inputs.job_id != ''
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          ENGINE: ${{ inputs.engine }}
+          RESUME_MODE: ${{ inputs.resume_mode }}
+          GENERATE: ${{ needs.generate.result }}
+          VERIFY: ${{ needs.verify.result }}
+          GREEN_GATE: ${{ needs.green-gate.result }}
+          QUOTA_DEFERRED: ${{ needs.generate.outputs.quota_deferred == 'true' || needs.verify.outputs.quota_deferred == 'true' }}
+          QUALITY_BUILDS: ${{ needs.verify.outputs.quality_builds }}
+          QUALITY_REPAIRS: ${{ needs.verify.outputs.quality_repairs }}
+          QUALITY_EARLY_STOP: ${{ needs.verify.outputs.quality_early_stop }}
+        run: python3 scripts/quality-metrics-receipt.py
+      - name: Upload quality metrics receipt
+        if: always() && hashFiles('quality-metrics-receipt.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-metrics-receipt-${{ github.run_attempt }}
+          path: quality-metrics-receipt.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Report honest status
+        if: always()
         env:
           JOB_ID: ${{ inputs.job_id }}
           GENERATE: ${{ needs.generate.result }}

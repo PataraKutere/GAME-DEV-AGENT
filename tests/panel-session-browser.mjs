@@ -40,6 +40,15 @@ try{
  await page.reload();await page.locator('#rememberedBox').waitFor({state:'visible'});
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
  await page.getByRole('heading',{name:'DemirGame',exact:true}).waitFor();
+ await page.waitForFunction(()=>document.getElementById('qualitySample').textContent==='Henüz yeterli doğrulanmış görev ölçümü yok.');
+ if(await page.locator('#qualityMetrics strong').allTextContents().then(x=>x.join(',')!=='Yetersiz,Yetersiz,Yetersiz'))throw Error('Missing quality data showed a fabricated numeric value');
+ // In-memory-only proof fixture; no production data or game run.
+ sql.prepare('UPDATE jobs SET green_gate_required=1 WHERE id=?').run(verifiedId);
+ sql.prepare('INSERT INTO job_quality_metrics(job_id,run_id,run_attempt,completed_at,first_pass,early_stop,repairs) VALUES(?,?,?,?,1,0,0)').run(verifiedId,'12346',1,new Date(Date.now()-2000).toISOString());
+ await page.locator('#refresh').click();
+ await page.waitForFunction(()=>document.getElementById('qualitySample').textContent.startsWith('1 ölçülmüş gerçek görev'));
+ if(await page.locator('#qualityMetrics strong').allTextContents().then(x=>x.join(',')!=='100%,0,0'))throw Error('Verified quality sample did not render exact metrics');
+ console.log('PASS Chromium quality metrics missing sample, exact verified sample');
  await page.locator('#acceptanceCard').getByText('NEON ÇEKİRDEK',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Plan ve kod · Çalışıyor',{exact:true}).waitFor();
@@ -122,7 +131,7 @@ try{
  await page.evaluate(()=>document.documentElement.classList.remove('gda-native'));
  console.log('PASS real Chromium narrow/mobile/desktop layout and embedded chrome');
 
- await page.locator('#panelLogout').click();await page.locator('#loginBox').waitFor({state:'visible'});await page.reload();await page.locator('#loginBox').waitFor({state:'visible'});
+ await page.locator('#panelLogout').click();await page.locator('#loginBox').waitFor({state:'visible'});if(await page.locator('#qualityMetrics strong').count()||await page.locator('#qualitySample').textContent()!=='Giriş gerekli.')throw Error('Private quality metrics survived logout');await page.reload();await page.locator('#loginBox').waitFor({state:'visible'});
  if(sql.prepare('SELECT COUNT(*) n FROM panel_sessions').get().n!==0)throw Error('session not revoked');
  if(errors.length)throw Error(errors.join('\n'));
  console.log('PASS Chromium real cookie login, raw key cleared, reload auto-login, logout revoked session and stays logged out');

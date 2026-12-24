@@ -4,32 +4,96 @@ const hash=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const id=s=>typeof s==='string'&&/^[1-9][0-9]{0,19}$/.test(s);
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
 const allowedSteps=new Set(['generate','verify','syntax','smoke','android_export','export','sign','build','scope','green_gate','gameplay','runner','unknown']);
-const allowedKinds=new Set(['gdscript_parse','missing_resource','build_export','signature','network','scope','runtime','toolchain','unknown']);
+const allowedKinds=new Set(['gdscript_parse','missing_resource','build_export','signature','network','quota','timeout','scope','runtime','toolchain','unknown']);
+const eligibleKinds=new Set(['gdscript_parse','missing_resource','build_export','signature','scope','runtime','toolchain']);
+const scopeKey=s=>hash(s);
+const templateKey=s=>hash(s);
+export const ERROR_TEMPLATE_VERSION='26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1'; // SHA-256 of canonical locked_files() manifest
+const TTL_MS=30*24*60*60*1000;
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+const keys=['schema','job_id','run_id','run_attempt','fingerprint','stopped_step','repeat','error_kind'];
 export function validateErrorReceipt(b){
- return exact(b,['schema','job_id','run_id','run_attempt','fingerprint','stopped_step','repeat','error_kind'])&&b.schema===1&&uuid(b.job_id)&&id(b.run_id)&&Number.isSafeInteger(b.run_attempt)&&b.run_attempt>=1&&b.run_attempt<=10000&&hash(b.fingerprint)&&allowedSteps.has(b.stopped_step)&&typeof b.repeat==='boolean'&&allowedKinds.has(b.error_kind)?b:null;
+ return ((b?.schema===1&&exact(b,keys))||(b?.schema===2&&exact(b,[...keys,'template_version','scope'])&&templateKey(b.template_version)&&scopeKey(b.scope)))&&uuid(b.job_id)&&id(b.run_id)&&Number.isSafeInteger(b.run_attempt)&&b.run_attempt>=1&&b.run_attempt<=10000&&hash(b.fingerprint)&&allowedSteps.has(b.stopped_step)&&typeof b.repeat==='boolean'&&allowedKinds.has(b.error_kind)?b:null;
 }
 const canonical=(run,job)=>job.run_url===BASE+String(run?.id)&&run?.display_title==='GDA | '+job.id&&run?.repository?.full_name===REPO&&run?.path==='.github/workflows/develop.yml'&&run?.event==='workflow_dispatch';
 const trustedFailure=(run,jobs)=>run?.status==='completed'&&run?.conclusion==='failure'&&!jobs.some(j=>j.steps?.some(s=>s.name==='Record quota deferred'&&s.conclusion==='success'))&&jobs.some(j=>j.conclusion==='failure'&&j.steps?.some(s=>s.conclusion==='success'&&((j.name==='verify'&&s.name==='Record first build error receipt')||(j.name==='generate'&&s.name==='Record first generation error receipt')||(j.name==='green-gate'&&s.name==='Record first gate error receipt'))));
-export async function knownErrorFingerprints(env,engine){
- if(!['godot','canvas','three'].includes(engine))return [];
- const r=await env.DB.prepare('SELECT fingerprint FROM build_error_memory WHERE engine=? ORDER BY first_seen_at DESC, fingerprint LIMIT 50').bind(engine).all();
- return (r.results||[]).map(x=>x.fingerprint).filter(hash);
+const allowedEngines=new Set(['godot','canvas','three']);
+const kindSql="'gdscript_parse','missing_resource','build_export','signature','scope','runtime','toolchain'";
+const scoped=job=>allowedEngines.has(job?.engine)&&templateKey(job.error_template_version)&&scopeKey(job.error_scope)&&!job.diagnostic;
+const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),n=>n.toString(16).padStart(2,'0')).join('');
+async function currentScope(env,job){
+ // Continuations inherit a durable scope only from a same-engine, same-project parent.
+ if(job.parent_job_id){
+  const p=await env.DB.prepare('SELECT engine,project_id,error_scope,diagnostic FROM jobs WHERE id=?').bind(job.parent_job_id).first();
+  if(p&&!p.diagnostic&&p.engine===job.engine&&p.project_id===job.project_id&&scopeKey(p.error_scope))return p.error_scope;
+  // Missing historical scope: do not guess that distinct legacy game trees are related.
+  return digest(JSON.stringify(['gda-lineage-v2',job.id]));
+ }
+ let snapshot={};try{snapshot=JSON.parse(job.dispatch_inputs_json||'{}')||{};}catch{}
+ if(job.project_id){
+  const project=await env.DB.prepare('SELECT repository,branch FROM projects WHERE id=?').bind(job.project_id).first();
+  // A different repository or branch is a different failure domain.
+  if(project)return digest(JSON.stringify(['gda-project-v2',job.project_id,snapshot.project_repository||snapshot.repository||project.repository,snapshot.project_branch||snapshot.branch||project.branch,snapshot.repository?'repository':'locked']));
+ }
+ return digest(JSON.stringify(['gda-lineage-v2',job.id]));
+}
+// Scope is set by the Worker using durable job/project identity immediately before
+// dispatch, never taken from model output or a runner receipt.
+export async function prepareErrorContext(env,jobId){
+ const job=await env.DB.prepare('SELECT id,engine,project_id,parent_job_id,diagnostic,dispatch_inputs_json,error_template_version,error_scope FROM jobs WHERE id=?').bind(jobId).first();
+ if(!job||job.diagnostic||!allowedEngines.has(job.engine))return [];
+ if(job.error_template_version!=null||job.error_scope!=null){if(!scoped(job))return [];}
+ else {
+  const scope=await currentScope(env,job);
+  const claimed=await env.DB.prepare('UPDATE jobs SET error_template_version=?,error_scope=? WHERE id=? AND error_template_version IS NULL AND error_scope IS NULL AND cancel_requested_at IS NULL').bind(ERROR_TEMPLATE_VERSION,scope,jobId).run();
+  if(!claimed.meta.changes)return [];
+  job.error_template_version=ERROR_TEMPLATE_VERSION;job.error_scope=scope;
+ }
+ const entries=await knownErrorFingerprints(env,job);
+ return {schema:2,template_version:job.error_template_version,scope:job.error_scope,entries};
+}
+export async function knownErrorFingerprints(env,job){
+ if(!scoped(job))return [];
+ const r=await env.DB.prepare(`SELECT fingerprint,first_seen_at FROM build_error_memory_v2 WHERE engine=? AND template_version=? AND scope=? AND first_job_id!=? AND first_seen_at>datetime('now','-30 days') AND error_kind IN (${kindSql}) ORDER BY first_seen_at DESC, fingerprint LIMIT 50`).bind(job.engine,job.error_template_version,job.error_scope,job.id).all();
+ return (r.results||[]).map(x=>({fingerprint:x.fingerprint,expires_at:Date.parse(x.first_seen_at.replace(' ','T')+'Z')+TTL_MS})).filter(x=>hash(x.fingerprint)&&Number.isSafeInteger(x.expires_at)&&x.expires_at>Date.now());
+}
+
+// Bounded cleanup affects only the new memory cache; job history and V1
+// memory are never deleted. Lookup enforces TTL even if cleanup is delayed.
+export async function pruneExpiredErrorMemory(env){
+ const result=await env.DB.prepare("DELETE FROM build_error_memory_v2 WHERE first_seen_at<=datetime('now','-30 days') AND rowid IN (SELECT rowid FROM build_error_memory_v2 WHERE first_seen_at<=datetime('now','-30 days') ORDER BY first_seen_at LIMIT 100)").run();
+ return result.meta?.changes||0;
 }
 export async function lookupErrorFingerprint(env,job,run,fingerprint){
  if(!job||job.diagnostic||!hash(fingerprint)||!canonical(run,{...job,run_url:job.run_url||BASE+String(run?.id)}))return null;
- const prior=await env.DB.prepare('SELECT fingerprint FROM build_error_memory WHERE engine=? AND fingerprint=?').bind(job.engine,fingerprint).first();
+ if(!scoped(job))return {recognized:false,reason:'new_error'};
+ const prior=await env.DB.prepare(`SELECT fingerprint FROM build_error_memory_v2 WHERE engine=? AND template_version=? AND scope=? AND fingerprint=? AND first_job_id!=? AND first_seen_at>datetime('now','-30 days') AND error_kind IN (${kindSql})`).bind(job.engine,job.error_template_version,job.error_scope,fingerprint,job.id).first();
  return {recognized:!!prior,reason:prior?'same_error_seen':'new_error'};
 }
 export async function storeErrorMemory(env,job,run,jobs,value){
  const b=validateErrorReceipt(value);
  if(!b||!job||job.diagnostic||job.cancel_requested_at!=null||job.status!=='partial_blocked'||!canonical(run,job)||!trustedFailure(run,jobs)||b.job_id!==job.id||b.run_id!==String(run.id)||b.run_attempt!==Number(run.run_attempt))return false;
- // Both statements are conditioned on the same durable job/run/status. A replay
- // cannot replace the first receipt or mark itself as a repeated error.
- await env.DB.batch([
-  env.DB.prepare("INSERT OR IGNORE INTO build_error_memory(engine,fingerprint,first_job_id,first_run_id,first_run_attempt,stopped_step,error_kind) SELECT engine,?,?,?,?,?,? FROM jobs WHERE id=? AND diagnostic=0 AND status='partial_blocked' AND run_url=? AND cancel_requested_at IS NULL AND (first_error_fingerprint IS NULL OR first_error_fingerprint=?)").bind(b.fingerprint,b.job_id,b.run_id,b.run_attempt,b.stopped_step,b.error_kind,b.job_id,BASE+b.run_id,b.fingerprint),
-  env.DB.prepare("UPDATE jobs SET first_error_fingerprint=?,error_run_id=?,error_run_attempt=?,stopped_step=?,error_kind=?,repeated_error=(SELECT CASE WHEN first_job_id=? AND first_run_id=? AND first_run_attempt=? THEN 0 ELSE 1 END FROM build_error_memory WHERE engine=jobs.engine AND fingerprint=?),apk_sha256=NULL WHERE id=? AND diagnostic=0 AND status='partial_blocked' AND run_url=? AND cancel_requested_at IS NULL AND (first_error_fingerprint IS NULL OR first_error_fingerprint=?) AND (error_run_attempt IS NULL OR error_run_attempt<=?)").bind(b.fingerprint,b.run_id,b.run_attempt,b.stopped_step,b.error_kind,b.job_id,b.run_id,b.run_attempt,b.fingerprint,b.job_id,BASE+b.run_id,b.fingerprint,b.run_attempt)
- ]);
+ // Re-read the durable context, which can never be supplied by the artifact.
+ const current=await env.DB.prepare('SELECT id,engine,diagnostic,status,cancel_requested_at,run_url,error_template_version,error_scope,first_error_fingerprint,error_run_id,error_run_attempt,repeated_error FROM jobs WHERE id=?').bind(job.id).first();
+ if(!current||current.diagnostic||current.status!=='partial_blocked'||current.cancel_requested_at!=null||current.run_url!==job.run_url)return false;
+ if(current.first_error_fingerprint!=null){
+  return current.first_error_fingerprint===b.fingerprint&&current.error_run_id===b.run_id&&Number(current.error_run_attempt)===b.run_attempt?{recognized:current.repeated_error===1}:false;
+ }
+ if(b.schema===2&&(!scoped(current)||b.template_version!==current.error_template_version||b.scope!==current.error_scope))return false;
+ const useMemory=b.schema===2&&eligibleKinds.has(b.error_kind);
+ const statements=[];
+ if(useMemory){
+  // The collision domain is the exact four-part key. Refresh only an expired
+  // entry on a genuinely new job, never delete prior job-history records.
+  statements.push(env.DB.prepare(`INSERT INTO build_error_memory_v2(engine,template_version,scope,fingerprint,first_job_id,first_run_id,first_run_attempt,stopped_step,error_kind) SELECT engine,error_template_version,error_scope,?,?,?,?,?,? FROM jobs WHERE id=? AND diagnostic=0 AND status='partial_blocked' AND run_url=? AND cancel_requested_at IS NULL AND first_error_fingerprint IS NULL AND error_template_version=? AND error_scope=? ON CONFLICT(engine,template_version,scope,fingerprint) DO UPDATE SET first_job_id=excluded.first_job_id,first_run_id=excluded.first_run_id,first_run_attempt=excluded.first_run_attempt,stopped_step=excluded.stopped_step,error_kind=excluded.error_kind,first_seen_at=datetime('now') WHERE build_error_memory_v2.first_seen_at<=datetime('now','-30 days') AND build_error_memory_v2.first_job_id!=excluded.first_job_id`).bind(b.fingerprint,b.job_id,b.run_id,b.run_attempt,b.stopped_step,b.error_kind,b.job_id,BASE+b.run_id,b.template_version,b.scope));
+ }
+ // V1 and transient receipts remain audit-only. Expired matches never cause
+ // repeated=true; no raw diagnostic or old global key is consulted.
+ const repeated=useMemory?`COALESCE((SELECT CASE WHEN first_job_id!=jobs.id AND first_seen_at>datetime('now','-30 days') THEN 1 ELSE 0 END FROM build_error_memory_v2 WHERE engine=jobs.engine AND template_version=jobs.error_template_version AND scope=jobs.error_scope AND fingerprint=?),0)`:'0';
+ const bind=[b.fingerprint,b.run_id,b.run_attempt,b.stopped_step,b.error_kind,...(useMemory?[b.fingerprint]:[]),b.job_id,BASE+b.run_id];
+ if(b.schema===2)bind.push(b.template_version,b.scope);
+ statements.push(env.DB.prepare(`UPDATE jobs SET first_error_fingerprint=?,error_run_id=?,error_run_attempt=?,stopped_step=?,error_kind=?,repeated_error=${repeated},apk_sha256=NULL WHERE id=? AND diagnostic=0 AND status='partial_blocked' AND run_url=? AND cancel_requested_at IS NULL AND first_error_fingerprint IS NULL${b.schema===2?' AND error_template_version=? AND error_scope=?':''}`).bind(...bind));
+ await env.DB.batch(statements);
  const row=await env.DB.prepare('SELECT first_error_fingerprint,error_run_id,error_run_attempt,repeated_error FROM jobs WHERE id=?').bind(job.id).first();
  return row?.first_error_fingerprint===b.fingerprint&&row.error_run_id===b.run_id&&row.error_run_attempt===b.run_attempt?{recognized:row.repeated_error===1}:false;
 }

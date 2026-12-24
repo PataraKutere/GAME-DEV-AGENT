@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../cloud/worker.mjs';
 const rows=[];
-const DB={prepare(sql){return {args:[],bind(...x){this.args=x;return this;},async run(){if(sql.startsWith('INSERT'))rows.push({id:this.args[0],idea:this.args[1],engine:this.args[2],status:'queued'});return {meta:{changes:1}}},async all(){return {results:rows}}}}};
+const DB={prepare(sql){return {args:[],bind(...x){this.args=x;return this;},async run(){if(sql.startsWith('INSERT'))rows.push({id:this.args[0],idea:this.args[1],engine:this.args[2],status:'queued'});return {meta:{changes:1}}},async all(){return {results:rows}},async first(){return sql.includes('gda_schema_version')?{version:16}:null}}}};
 const env={DB,PANEL_TOKEN:'test'};
 const req=(path,method='GET',body,auth='test')=>new Request('https://unit.test'+path,{method,headers:{Authorization:'Bearer '+auth},...(body?{body:JSON.stringify(body)}:{})});
 test('health and UI',async()=>{assert.equal((await worker.fetch(req('/health'),env)).status,200);assert.match(await (await worker.fetch(req('/'),env)).text(),/DemirGame/);});
@@ -18,6 +18,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 const ghRepo='https://api.github.com/repos/PataraKutere/GAME-DEV-AGENT';
 const uiRun='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/';
+function withoutErrorContext(inputs){
+ const {known_error_fingerprints,...rest}=inputs;
+ const ctx=JSON.parse(known_error_fingerprints);
+ assert.equal(ctx.schema,2);assert.match(ctx.template_version,/^[a-f0-9]{64}$/);assert.match(ctx.scope,/^[a-f0-9]{64}$/);assert.ok(Array.isArray(ctx.entries));
+ return rest;
+}
 function realistic(){
  const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../cloud/schema.sql',import.meta.url),'utf8'));
  const DB={prepare(statement){let args=[];return {bind(...v){args=v;return this},async run(){return {meta:{changes:sql.prepare(statement).run(...args).changes}}},async all(){return {results:sql.prepare(statement).all(...args)}},async first(){return sql.prepare(statement).get(...args)??null}}},async batch(statements){sql.exec('BEGIN');try{const result=[];for(const statement of statements)result.push(await statement.run());sql.exec('COMMIT');return result;}catch(e){sql.exec('ROLLBACK');throw e;}}};
@@ -352,7 +358,7 @@ test('quota requires trusted successful deferred step; cron does not retry; expl
  archive='wrong';assert.equal((await resume()).status,409);assert.equal(dispatches.length,1);
  verifyDeferred=true;archive='generated-source';assert.equal((await resume()).status,409);assert.equal(dispatches.length,1);
  archive='quota-checkpoint';const result=await resume();assert.equal(result.status,201);assert.equal((await result.json()).id,next);
- assert.deepEqual(dispatches[1],{job_id:next,idea:initial.idea,engine:'godot',resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'});
+ assert.deepEqual(withoutErrorContext(dispatches[1]),{job_id:next,idea:initial.idea,engine:'godot',resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'});
  assert.equal((await resume()).status,200);assert.equal((await resume(crypto.randomUUID())).status,409);assert.equal(dispatches.length,2);
  const parent=sql.prepare('SELECT status,recovered_by FROM jobs WHERE id=?').get(id),child=sql.prepare('SELECT project_id,parent_job_id,resume_mode FROM jobs WHERE id=?').get(next);
  assert.deepEqual({...parent},{status:'waiting_quota',recovered_by:next});
@@ -405,7 +411,7 @@ test('verified APK repackage creates only one private no-AI rebuild and preserve
  const request=(request_id=next,token='test')=>worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id},token),env);
  assert.equal((await request(next,'wrong')).status,401);
  expired=true;assert.equal((await request()).status,409);assert.equal(dispatches,0);
- expired=false;const result=await request();assert.equal(result.status,201);assert.deepEqual(inputs,{job_id:next,idea:'Original game',engine:'godot',resume_run:'123',resume_mode:'rebuild',require_verified_source:'true',publish_apk:'false',push_branch:'false'});
+ expired=false;const result=await request();assert.equal(result.status,201);assert.deepEqual(withoutErrorContext(inputs),{job_id:next,idea:'Original game',engine:'godot',resume_run:'123',resume_mode:'rebuild',require_verified_source:'true',publish_apk:'false',push_branch:'false'});
  assert.equal((await request()).status,200);assert.equal((await request(crypto.randomUUID())).status,200);assert.equal(dispatches,1);
  const parent=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),child=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);
  assert.equal(parent.status,'verified');assert.equal(parent.recovered_by,next);assert.equal(child.resume_mode,'rebuild');assert.equal(child.status,'dispatched');
@@ -477,7 +483,7 @@ test('failed Godot repair uses real failure, exact prior artifacts and immutable
  sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json) VALUES(?,?,'godot','failed',?,?)").run(id,"Original display idea",uiRun+rid,JSON.stringify({engine:'godot',idea}));
  let wrongTitle=false,missing=false,generate='success',count=0;
  t.mock.method(globalThis,'fetch',async(url,o)=>{
-  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(b.inputs,{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'repair_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(withoutErrorContext(b.inputs),{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'repair_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
   if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:'GDA | '+(wrongTitle?'wrong':id),event:'workflow_dispatch',status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
   if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:generate},{name:'verify',conclusion:'failure',steps:[{name:'Verify syntax and build',conclusion:'failure'}]}]});
   if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:['generated-source','repair-checkpoint',...(missing?[]:['build-diagnostics'])].map((name,i)=>({id:i+1,name,expired:false,size_in_bytes:100,workflow_run:{id:Number(rid)}}))});
@@ -500,7 +506,7 @@ test('failed generation resumes retained mission privately once, rejects quota/b
  sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json) VALUES(?,?,'godot','failed',?,?)").run(id,"Original display idea",uiRun+rid,JSON.stringify({engine:'godot',idea}));
  let wrongTitle=false,missing=false,generate='failure',verify='skipped',quota=false,count=0;
  t.mock.method(globalThis,'fetch',async(url,o)=>{
-  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(b.inputs,{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(withoutErrorContext(b.inputs),{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
   if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:'GDA | '+(wrongTitle?'wrong':id),event:'workflow_dispatch',status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
   if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:generate,steps:[{name:'Generate scoped patches',conclusion:'failure'},...quota?[{name:'Record quota deferred',conclusion:'success'}]:[]]},{name:'verify',conclusion:verify}]});
   if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:(missing?[]:['generated-source']).map((name,i)=>({id:i+1,name,expired:false,size_in_bytes:100,workflow_run:{id:Number(rid)}}))});
@@ -885,4 +891,55 @@ test('isolated green acceptance APK appears separately and downloads only with D
  mismatch=true;assert.equal((await download()).status,409);mismatch=false;expired=true;assert.equal((await download()).status,409);expired=false;
  sql.prepare('UPDATE green_apk_gates SET apk_sha256=?').run('c'.repeat(64));assert.equal((await download()).status,409);sql.prepare('UPDATE green_apk_gates SET apk_sha256=?').run(apkHash);
  const result=await download();assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-APK-Sha256'),apkHash);assert.equal(result.headers.get('X-GDA-APK-Bytes'),'42');assert.equal(result.headers.get('X-GDA-Artifact-Sha256'),archiveHash);assert.equal((await result.arrayBuffer()).byteLength,6);assert.equal(downloads,1);
+});
+
+test('0016 additive migration retains all historical tables and records',()=>{
+ const sql=new DatabaseSync(':memory:');
+ const schema=readFileSync(new URL('../cloud/schema.sql',import.meta.url),'utf8');
+ const old=schema.slice(0,schema.indexOf('CREATE TABLE IF NOT EXISTS build_error_memory_v2')).replace(',\n error_template_version TEXT,\n error_scope TEXT','');
+ sql.exec(old);
+ sql.exec("INSERT INTO jobs(id,idea,engine,status) VALUES('old','existing task','godot','verified'); INSERT INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES('1',1,'old','hash',123,'9','{}'); INSERT INTO build_error_memory(engine,fingerprint,first_job_id,first_run_id,first_run_attempt,stopped_step,error_kind) VALUES('godot','original','old','1',1,'syntax','gdscript_parse')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0016-reliability.sql',import.meta.url),'utf8'));
+ assert.equal(sql.prepare('SELECT version FROM gda_schema_version').get().version,16);
+ assert.equal(sql.prepare('SELECT idea FROM jobs').get().idea,'existing task');
+ assert.equal(sql.prepare('SELECT apk_bytes FROM green_apk_gates').get().apk_bytes,123);
+ assert.equal(sql.prepare('SELECT fingerprint FROM build_error_memory').get().fingerprint,'original');
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM build_error_memory_v2').get().n,0);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_quality_metrics').get().n,0);
+});
+test('schema mismatch prevents manual writes, runner callbacks, syncing and cron dispatch',async(t)=>{
+ const {env,sql}=realistic();
+ const id=crypto.randomUUID();
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,auto_resume_budget,auto_resume_until,auto_resume_due_at,quota_deferred_at,quota_reason) VALUES(?,?,?,'waiting_quota',2,?,?,?,'local_cpu_budget')").run(id,'existing job','godot',Date.now()+600000,Date.now()-1000,Date.now()-1000);
+ sql.prepare('UPDATE gda_schema_version SET version=15').run();
+ const before=JSON.stringify(sql.prepare('SELECT * FROM jobs').all());
+ let fetches=0;t.mock.method(globalThis,'fetch',async()=>{fetches++;throw Error('schema guard failed');});
+ assert.equal((await (await worker.fetch(req('/health'),env)).json()).schema_ready,false);
+ for(const [path,body,auth] of [
+   ['/api/jobs',{idea:'New valid job',engine:'godot'},'test'],
+   ['/api/jobs/'+id+'/resume-quota',{request_id:crypto.randomUUID()},'test'],
+   ['/api/sync',{},'test'],
+   ['/api/report',{id,status:'running'},'runner']
+ ]) {
+  const r=await worker.fetch(req(path,'POST',body,auth),env);
+  assert.equal(r.status,503);assert.equal((await r.json()).code,'SCHEMA_MISMATCH');
+ }
+ let pending;await worker.scheduled({},env,{waitUntil(p){pending=p;}});await pending;
+ assert.equal(fetches,0);assert.equal(JSON.stringify(sql.prepare('SELECT * FROM jobs').all()),before);
+ // A matching marker alone is insufficient if a required table is missing.
+ sql.prepare('UPDATE gda_schema_version SET version=16').run();
+ sql.exec('DROP TABLE job_quality_metrics');
+ const r=await worker.fetch(req('/api/jobs','POST',{idea:'New valid job',engine:'godot'}),env);
+ assert.equal(r.status,503);assert.equal((await r.json()).code,'SCHEMA_MISMATCH');
+ assert.equal(fetches,0);assert.equal(JSON.stringify(sql.prepare('SELECT * FROM jobs').all()),before);
+});
+
+test('quality report is private, null without real receipts, and refuses incompatible schema',async()=>{
+ const {env,sql}=realistic();
+ assert.equal((await worker.fetch(req('/api/quality-metrics','GET',null,'wrong'),env)).status,401);
+ const result=await worker.fetch(req('/api/quality-metrics'),env);
+ assert.equal(result.status,200);assert.deepEqual(await result.json(),{first_pass_rate:null,early_stops:null,avg_repairs:null,sample_size:0,window_days:30});
+ sql.prepare('UPDATE gda_schema_version SET version=15').run();
+ const locked=await worker.fetch(req('/api/quality-metrics'),env);
+ assert.equal(locked.status,503);assert.equal((await locked.json()).code,'SCHEMA_MISMATCH');
 });

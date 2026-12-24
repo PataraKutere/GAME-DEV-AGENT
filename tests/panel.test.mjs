@@ -6,7 +6,7 @@ import {panel} from '../cloud/panel.mjs';
 const script=panel.split('<script type="module">')[1].split('</script>')[0];
 test('console preserves native controls and valid embedded JS',()=>{
  assert.doesNotThrow(()=>new vm.Script(script));
- for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','liveVersion']){
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion']){
   assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
  }
  assert.match(panel,/name="viewport"/);
@@ -31,12 +31,17 @@ test('console renders actual progress/version and sends only explicit repair and
  const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
  const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,agent_progress_json:JSON.stringify({phase:'coding',planned:4,completed:1,title:'Real code edit',attempt:2,updated_at:'2026-12-24T09:00:00Z'}),progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run},{id:verified,engine:'godot',status:'verified',idea:'Verified standalone game',created:'2026-12-24',run_url:'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/567'}];
  const requests=[];let createCalls=0;
- const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs?view=panel':{jobs:jobs.filter(j=>j.status!=='failed'),archive:jobs.filter(j=>j.status==='failed')},'/api/summary?view=panel':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
+ const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs?view=panel':{jobs:jobs.filter(j=>j.status!=='failed'),archive:jobs.filter(j=>j.status==='failed')},'/api/summary?view=panel':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false},'/api/quality-metrics':{sample_size:0,first_pass_rate:null,early_stops:null,avg_repairs:null},'/api/session/logout':{authenticated:false}};
  const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path.endsWith('/cancel')&&opts.method==='POST'){const job=jobs.find(j=>path.includes(j.id));job.status='cancel_requested';job.cancel_requested_at=1;return Response.json({status:'cancel_requested'},{status:202});}if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}if(path==='/api/jobs?view=panel'){const archived=j=>['failed','cancelled','cancel_requested'].includes(j.status);return Response.json({jobs:jobs.filter(j=>!archived(j)),archive:jobs.filter(archived)});}if(path==='/api/summary?view=panel')return Response.json({counts:jobs.map(j=>({status:j.status,count:1}))});return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
  new vm.Script(script).runInContext(ctx);
  // Let remembered-session lookup and initial refresh settle.
  await new Promise(resolve=>setTimeout(resolve,30));
  assert.equal(ids.liveVersion.textContent,'Canlı v0.2.7');
+ assert.equal(ids.qualitySample.textContent,'Henüz yeterli doğrulanmış görev ölçümü yok.');
+ assert.deepEqual(ids.qualityMetrics.children.map(x=>x.children[0].textContent),['Yetersiz','Yetersiz','Yetersiz']);
+ replies['/api/quality-metrics']={sample_size:3,first_pass_rate:33.33,early_stops:1,avg_repairs:0.67};
+ await ids.refresh.onclick();
+ assert.deepEqual(ids.qualityMetrics.children.map(x=>x.children[0].textContent),['33.33%','1','0.67']);
  assert.equal(ids.rememberedBox.hidden,false);assert.equal(ids.loginBox.hidden,true);
  const all=node=>[node,...node.children.flatMap(all)];
  const progress=all(ids.jobs).find(n=>n.tag==='progress');assert.equal(progress.value,2);assert.equal(progress.max,5);
@@ -73,5 +78,8 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.equal(creations.length,2);
  const first=JSON.parse(creations[0].opts.body),second=JSON.parse(creations[1].opts.body);
  assert.match(first.request_id,/^[a-f0-9-]{36}$/);assert.equal(first.request_id,second.request_id);
+ await ids.panelLogout.onclick();
+ assert.equal(ids.qualityMetrics.children.length,0);
+ assert.equal(ids.qualitySample.textContent,'Giriş gerekli.');
 
 });
