@@ -20,7 +20,7 @@ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,progress_json) VALUE
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.GDA_CHROMIUM_PATH?{executablePath:process.env.GDA_CHROMIUM_PATH}:{})});
 try{
  const base='http://localhost:'+server.address().port;
  const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -30,8 +30,11 @@ try{
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
  const version=page.locator('#liveVersion');await version.waitFor({state:'visible'});
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
- await page.getByText('Fixture: engine source verification',{exact:false}).first().waitFor();
- const failedGen=page.locator('#jobs article').filter({hasText:'Fixture: failed generation'});
+ await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='2 kayıt');
+ if(await page.locator('#jobs article').filter({hasText:'Fixture: engine source verification'}).count()||await page.locator('#archiveJobs').isVisible())throw Error('Failure leaked into main list or default archive is open');
+ await page.locator('#archiveLink').click();
+ await page.locator('#archiveJobs').getByText('Fixture: engine source verification').waitFor();
+ const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
  console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
  await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
@@ -64,7 +67,15 @@ try{
  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('iptal edildi'));
  if(sql.prepare('SELECT status FROM jobs WHERE id=?').get(queuedId).status!=='cancelled')throw Error('Fresh queued job cancellation did not persist');
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Cancellation created a job');
- console.log('PASS actual Chromium completed project selection, preserved draft, and local queued cancellation');
+ await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='3 kayıt');
+ if(await page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'}).count())throw Error('Cancelled task remained in working list');
+ await page.locator('#archiveFilter').selectOption('cancelled');
+ await page.locator('#archiveJobs').getByText('Fixture: queued cancellable task').waitFor();
+ if(await page.locator('#archiveJobs').getByText('Fixture: failed generation').count())throw Error('Archive filter not applied');
+ await page.locator('#archiveFilter').selectOption('');
+ await page.locator('#archiveDetails summary').first().click();
+ if(await page.locator('#archiveJobs').isVisible())throw Error('Archive did not close');
+ console.log('PASS real Chromium separates failures/cancellations, filters archive, preserves recovery and completed project controls');
 
  mkdirSync('out/panel-screens',{recursive:true});
  for(const width of [320,390,1280]){

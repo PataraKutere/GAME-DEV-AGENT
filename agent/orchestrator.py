@@ -1,4 +1,4 @@
-import argparse,json,subprocess,shutil,os,tempfile
+import argparse,json,subprocess,shutil,os,tempfile,re
 from pathlib import Path
 from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
@@ -6,6 +6,7 @@ from .context import collect, excerpt_context, enforce_visible_edits, source_sym
 from .patch import apply_blocks
 from .verifier import verify
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
+from .dependency_order import prerequisite_move, MAX_MOVES
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
@@ -98,12 +99,13 @@ def write_json_atomic(path, data):
     finally:
         temp.unlink(missing_ok=True)
 
-def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None):
+def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None,dependency_moves=None):
     # Preserve committed task receipts and depth as well as pending task list.
     state={"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
         "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
         "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget}
     if batch is not None:state["batch"]=batch
+    if dependency_moves:state["dependency_moves"]=dependency_moves
     write_json_atomic(path,state)
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
@@ -139,6 +141,9 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
     split_budget=saved.get("split_budget",5)
     if type(split_budget)!=int or not 0<=split_budget<=5:
         raise ValueError("Invalid checkpoint split budget")
+    dependency_moves=saved.get("dependency_moves",[])
+    if not isinstance(dependency_moves,list) or len(dependency_moves)>MAX_MOVES or any(not isinstance(k,str) or not re.fullmatch(r"[0-9a-f]{64}",k) for k in dependency_moves) or len(set(dependency_moves))!=len(dependency_moves):
+        raise ValueError("Invalid dependency move checkpoint")
     def counts(current=0):
         completed=sum(1 for item in results if item.get("status")=="static_pass")
         return completed+len(pending)+current,completed
@@ -151,7 +156,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         else:progress.emit(phase,*counts_)
     def checkpoint_now():
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget,
-                        batch if len(parts)>1 else None)
+                        batch if len(parts)>1 else None,dependency_moves)
     if not batch["needs_plan"]:emit("planned",counts())
     while pending or batch["needs_plan"] or batch["index"]+1<len(parts):
         if not pending:
@@ -178,6 +183,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         error=""
         failures=[]
         code_start=receipt_count(provider)
+        moved=False
         for attempt in range(3):
             emit("coding",counts(1),task["title"],attempt+1)
             try:
@@ -196,7 +202,22 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 enforce_visible_edits(edits,context)
                 apply_blocks(root,edits,task["files"])
                 ok,error=verify(root,engine,existing_missing=existing_missing)
-                if not ok: raise ValueError(error)
+                if not ok:
+                    if engine=="godot":
+                        move=prerequisite_move(task,pending,missing_dependencies(root)-existing_missing,dependency_moves)
+                        if move:
+                            # Roll back rejected candidate before changing the queue.
+                            indices,key=move
+                            git(root,"reset","--hard",base)
+                            git(root,"clean","-fd","--","src")
+                            prerequisites=[pending[i] for i in indices]
+                            pending[:]=prerequisites+[(task,depth)]+[entry for i,entry in enumerate(pending) if i not in indices]
+                            dependency_moves.append(key)
+                            checkpoint_now()
+                            emit("planned",counts(),"Önkoşul önce: "+prerequisites[0][0]["title"])
+                            moved=True
+                            break
+                    raise ValueError(error)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
@@ -240,6 +261,8 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             write_json_atomic(report,results)
             emit("failed",counts(1),task["title"])
             return False
+        if moved:
+            continue
         checkpoint_now()
         write_json_atomic(report,results)
     if engine=="godot" and existing_missing:

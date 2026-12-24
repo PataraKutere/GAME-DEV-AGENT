@@ -799,3 +799,18 @@ test('remote free quota resumes only with a fresh positive measured quota and ne
  sql.prepare("UPDATE jobs SET status='waiting_quota',cancel_requested_at=?,auto_resume_due_at=?,quota_deferred_at=?,quota_reason='local_cpu_budget' WHERE id=?").run(Date.now(),Date.now()-1,Date.now()-60000,child);
  await cron();assert.equal(dispatches,1);
 });
+test('panel separates terminal archive from working tasks with independent limits and protects both',async()=>{
+ const {env,sql}=realistic();
+ const put=sql.prepare('INSERT INTO jobs(id,idea,engine,status,created,diagnostic) VALUES(?,?,?,?,?,?)');
+ put.run('active','Old active','godot','running','2026-12-01 00:00:00',0);
+ put.run('verified','Old successful','godot','verified','2026-12-01 00:00:01',0);
+ put.run('cancel-pending','Unconfirmed cancellation','godot','cancel_requested','2026-12-01 00:00:02',0);
+ for(let i=0;i<55;i++)put.run('past-'+i,'Archived','godot',i%2?'failed':'cancelled','2026-12-24 00:00:'+String(i).padStart(2,'0'),0);
+ put.run('diagnostic','Private diagnostic','godot','failed','2026-12-25 00:00:00',1);
+ const r=await worker.fetch(req('/api/jobs?view=panel'),env);assert.equal(r.status,200);
+ const data=await r.json();assert.deepEqual(data.jobs.map(j=>j.id),['cancel-pending','verified','active']);assert.equal(data.archive.length,50);
+ assert.ok(data.archive.every(j=>['failed','cancelled'].includes(j.status)&&!j.diagnostic));
+ assert.equal(data.archive[0].id,'past-54');assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,59);
+ assert.equal((await worker.fetch(req('/api/jobs?view=panel','GET',null,'wrong'),env)).status,401);
+ const legacy=await(await worker.fetch(req('/api/jobs'),env)).json();assert.equal(legacy.jobs.length,50);assert.equal(legacy.archive,undefined);
+});

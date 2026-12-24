@@ -6,7 +6,7 @@ import {panel} from '../cloud/panel.mjs';
 const script=panel.split('<script type="module">')[1].split('</script>')[0];
 test('console preserves native controls and valid embedded JS',()=>{
  assert.doesNotThrow(()=>new vm.Script(script));
- for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','metrics','liveVersion']){
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','liveVersion']){
   assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
  }
  assert.match(panel,/name="viewport"/);
@@ -31,7 +31,7 @@ test('console renders actual progress/version and sends only explicit repair and
  const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
  const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,agent_progress_json:JSON.stringify({phase:'coding',planned:4,completed:1,title:'Real code edit',attempt:2,updated_at:'2026-12-24T09:00:00Z'}),progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run},{id:verified,engine:'godot',status:'verified',idea:'Verified standalone game',created:'2026-12-24',run_url:'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/567'}];
  const requests=[];let createCalls=0;
- const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs':{jobs},'/api/summary':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
+ const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs?view=panel':{jobs:jobs.filter(j=>j.status!=='failed'),archive:jobs.filter(j=>j.status==='failed')},'/api/summary':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
  const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path.endsWith('/cancel')&&opts.method==='POST'){const job=jobs.find(j=>path.includes(j.id));job.status='cancel_requested';job.cancel_requested_at=1;return Response.json({status:'cancel_requested'},{status:202});}if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
  new vm.Script(script).runInContext(ctx);
  // Let remembered-session lookup and initial refresh settle.
@@ -43,7 +43,7 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.ok(all(ids.jobs).some(n=>n.textContent==='1 / 4 kod adımı statik kontrolden geçti (oynanış değil)'));
  assert.ok(all(ids.jobs).some(n=>n.textContent==='Real code edit · Deneme 2'));
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
- assert.equal(ids.jobs.children.length,4);
+ assert.equal(ids.jobs.children.length,3);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Repair task'));assert.equal(ids.archiveCount.textContent,'1 kayıt');
  assert.equal(ids.completedCount.textContent,'1 doğrulanmış kaynak');
  ids.publish.checked=true;ids.autoResume.checked=true;ids.idea.value='Preserve unsent draft';
  const pick=all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et');assert.ok(pick);pick.onclick();
@@ -57,8 +57,8 @@ test('console renders actual progress/version and sends only explicit repair and
  const continuationBody=JSON.parse(continuation.opts.body);assert.equal(continuationBody.idea,'Refine the existing game HUD');assert.equal(continuationBody.publish_apk,true);assert.equal(continuationBody.auto_resume,true);assert.match(continuationBody.request_id,/^[a-f0-9-]{36}$/);
  assert.equal(requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST').length,0);
  assert.equal(ids.resumeBox.hidden,true);ids.publish.checked=false;
- ids.jobFilter.value='failed';ids.jobFilter.onchange();assert.equal(ids.jobs.children.length,1);
- const repair=all(ids.jobs).find(n=>n.textContent==='AI ile derleme hatasını onar');assert.ok(repair);
+ ids.archiveLink.onclick();assert.equal(ids.archiveDetails.open,true);ids.archiveFilter.value='failed';ids.archiveFilter.onchange();assert.equal(ids.archiveJobs.children.length,1);
+ const repair=all(ids.archiveJobs).find(n=>n.textContent==='AI ile derleme hatasını onar');assert.ok(repair);
  await repair.onclick();
  const repairCall=requests.find(r=>r.path.endsWith('/repair-failed'));assert.equal(repairCall.opts.method,'POST');assert.match(JSON.parse(repairCall.opts.body).request_id,/^[a-f0-9-]{36}$/);
  ids.jobFilter.value='waiting_quota';ids.jobFilter.onchange();

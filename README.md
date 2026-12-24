@@ -296,3 +296,18 @@ GitHub generation step, excludes quota/cancellation/build failures, downloads
 only the retained original source, verifies the failed task and pending mission
 plus exact Git tree before any model call, then continues remaining tasks.
 No new game or automatic restart of a failed user task is authorized.
+
+## 0.4.4: separate failed/cancelled jobs and resolve planned prerequisites
+The main task list displays non-archived jobs only. A separate collapsed
+archive retains failed and cancelled records, diagnostics and eligible explicit
+recovery controls. Confirmed cancellations move automatically on refresh;
+unconfirmed cancellation stays active. Panel reads have independent 50-record
+windows, so a large failure history cannot hide older active tasks. Legacy
+clients retain their existing response shape. No job is deleted.
+
+When Godot static verification detects a newly introduced missing mandatory
+resource, the controller can move the unique already-planned, narrowly scoped
+prerequisite before the dependent task (within the current batch only). The
+rejected candidate is rolled back before reordering. No new scope is granted,
+no task is dropped, and repeated or excessive moves are blocked by a persisted
+budget. Exact task order and the original mission survive a quota interruption.

@@ -556,7 +556,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.3',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.4',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -654,7 +654,16 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      return json({counts:r.results});
    }
    if(path==='/api/sync'&&method==='POST')return json(await syncPending(env));
-   if(path==='/api/jobs'&&method==='GET'){const r=await env.DB.prepare('SELECT * FROM jobs WHERE diagnostic=0 ORDER BY created DESC LIMIT 50').all();return json({jobs:r.results});}
+   if(path==='/api/jobs'&&method==='GET'){
+     if(new URL(request.url).searchParams.get('view')==='panel'){
+       const [current,archive]=await Promise.all([
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled') ORDER BY created DESC,rowid DESC LIMIT 50").all(),
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status IN ('failed','cancelled') ORDER BY created DESC,rowid DESC LIMIT 50").all()
+       ]);
+       return json({jobs:current.results,archive:archive.results});
+     }
+     const r=await env.DB.prepare('SELECT * FROM jobs WHERE diagnostic=0 ORDER BY created DESC LIMIT 50').all();return json({jobs:r.results});
+   }
    if(path==='/api/jobs'&&method==='POST'){
      const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
