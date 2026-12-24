@@ -33,7 +33,7 @@ class LocalCpuProvider:
         self.response_metadata=[]
         self.started=None
 
-    def ask(self, role, system, prompt):
+    def ask(self, role, system, prompt, schema=None):
         if role not in self.models:
             raise ValueError("Unknown local inference role")
         if self.calls >= CALL_LIMIT:
@@ -62,8 +62,9 @@ class LocalCpuProvider:
         # Stream tokens so the public chat-completion API needs no private
         # stopping-criteria parameter. Always close the iterator on expiry.
         deadline=min(self.started+TOTAL_SECONDS,start+150)
+        options={"response_format":{"type":"json_object","schema":schema}} if schema else {}
         stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
-            max_tokens=max_tokens,temperature=0.0,stream=True)
+            max_tokens=max_tokens,temperature=0.0,stream=True,**options)
         chunks=[]
         reason=None
         try:

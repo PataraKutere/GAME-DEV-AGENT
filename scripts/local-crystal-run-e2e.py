@@ -25,18 +25,24 @@ def main():
     if 'score_label.text = "Score: 0"' not in original or 'score_label.text = "Finished! Score: %d" % score' not in original:
         raise ValueError("Unexpected original Crystal Run source")
     model=LocalCpuProvider(os.environ["GDA_LOCAL_MODEL_PATH"])
-    tasks=plan(model,root,GOAL,"godot")
+    plan_schema={"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"acceptance":{"type":"string","maxLength":320},"files":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","enum":[FILE]}}},"required":["title","acceptance","files"],"additionalProperties":False}}},"required":["tasks"],"additionalProperties":False}
+    class ScopedPlanner:
+        def ask(self,role,system,prompt):
+            return model.ask(role,"Return a JSON object with a tasks array. Plan only changes to src/main.gd. Use short titles and short acceptance criteria.",prompt,schema=plan_schema)
+    tasks=plan(ScopedPlanner(),root,GOAL,"godot",scope=[FILE])
     if not tasks or any(task["files"]!=[FILE] for task in tasks):
         raise ValueError("Local planner exceeded exact requested file")
     error=""
     hud_blocks=[line for line in original.splitlines() if "score_label.text =" in line]
-    # The model proposes all edits itself, constrained to the specified source and exact replacements.
+    edit_schema={"type":"object","properties":{"edits":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"object","properties":{"path":{"type":"string","enum":[FILE]},"old":{"type":"string","enum":hud_blocks},"new":{"type":"string"}},"required":["path","old","new"],"additionalProperties":False}}},"required":["edits"],"additionalProperties":False}
+    # The model proposes new code itself; the JSON schema limits only its output structure and authorized existing lines.
     for attempt in range(3):
         try:
-            reply=model.ask("code","Return ONLY a top-level JSON array of {path,old,new}. Make three small exact replacements of the three provided HUD assignment lines: start, live, finish. For finish, a valid GDScript conditional expression can select the win or timeout string by score. Keep spaces and indentation exactly. Use src/main.gd only. No markdown. No commands.",
-                json.dumps({"goal":GOAL,"plan":tasks,"exact_original_hud_lines":hud_blocks,"context":"score is int, timer.time_left is seconds, _finish runs either on timeout or after all crystals are collected; Godot 4 uses Python-style inline conditional expressions.","previous_error":error},ensure_ascii=False))
+            reply=model.ask("code","Return ONLY a JSON object with edits array of {path,old,new}. Make three small exact replacements of the three provided HUD assignment lines: start, live, finish. For finish, a valid GDScript conditional expression can select the win or timeout string by score. Keep spaces and indentation exactly. Use src/main.gd only. No markdown. No commands.",
+                json.dumps({"goal":GOAL,"plan":tasks,"exact_original_hud_lines":hud_blocks,"context":"score is int, timer.time_left is seconds, _finish runs either on timeout or after all crystals are collected; Godot 4 uses Python-style inline conditional expressions.","previous_error":error},ensure_ascii=False),schema=edit_schema)
             edits=decode(reply)
-            if not isinstance(edits,list) or len(edits)>3:
+            if isinstance(edits,dict) and set(edits)=={"edits"}: edits=edits["edits"]
+            if not isinstance(edits,list) or len(edits)!=3 or {e.get("old") for e in edits if isinstance(e,dict)}!=set(hud_blocks):
                 raise ValueError("Expected no more than three exact HUD edits")
             apply_blocks(root,edits,[FILE])
             after=snapshot(root)
