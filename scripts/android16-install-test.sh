@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Tests an existing, exact verified APK in an ephemeral Android 16 emulator.
+# Never reports an unsupported ABI or package-parser-only check as a successful install.
+set -euo pipefail
+apk="$(realpath "$1")"
+logdir="$(realpath -m "$2")"
+mkdir -p "$logdir"
+: "${ANDROID_HOME:?Android SDK required}"
+sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+emu="$ANDROID_HOME/emulator/emulator"
+adb="$ANDROID_HOME/platform-tools/adb"
+test -x "$sdkmanager" && test -x "$avdmanager" && test -x "$emu" && test -x "$adb"
+test -e /dev/kvm
+sudo chmod 666 /dev/kvm
+"$emu" -accel-check
+image='system-images;android-36;google_apis;x86_64'
+timeout 300 "$sdkmanager" --install "$image" >"$logdir/sdkmanager.log" 2>&1
+printf 'no\n' | "$avdmanager" create avd -n gda_api36 -k "$image" --force
+"$emu" -avd gda_api36 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$logdir/emulator.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true' EXIT
+timeout 180 "$adb" wait-for-device
+booted=false
+for i in $(seq 1 90); do
+  if [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then booted=true; break; fi
+  sleep 2
+done
+test "$booted" = true
+sdk="$("$adb" shell getprop ro.build.version.sdk | tr -d '\r')"
+abis="$("$adb" shell getprop ro.product.cpu.abilist | tr -d '\r')"
+printf 'Android API: %s; reported ABIs: %s\n' "$sdk" "$abis" | tee "$logdir/device.txt"
+test "$sdk" = 36
+"$adb" logcat -c
+set +e
+"$adb" install -t "$apk" 2>&1 | tee "$logdir/install.txt"
+status=${PIPESTATUS[0]}
+set -e
+if [ "$status" -ne 0 ]; then
+  "$adb" logcat -d -s PackageManager PackageInstaller AndroidRuntime >"$logdir/install-logcat.txt" || true
+  if grep -q 'INSTALL_FAILED_NO_MATCHING_ABIS' "$logdir/install.txt"; then
+    echo "ARM64 APK not supported by this emulator; installation is NOT verified."
+  fi
+  exit 1
+fi
+grep -qx 'Success' "$logdir/install.txt" || { echo "No verified install success"; exit 1; }
+"$adb" shell pm path org.gamedevagent.game | tee "$logdir/package.txt" | grep -q '^package:'
+"$adb" shell am start -W -n org.gamedevagent.game/com.godot.game.GodotAppLauncher | tee "$logdir/launch.txt"
+sleep 8
+"$adb" shell pidof org.gamedevagent.game | tee "$logdir/process.txt" | grep -Eq '[0-9]+'
+"$adb" logcat -d -s AndroidRuntime >"$logdir/runtime-logcat.txt" || true
+if grep -q 'Process: org.gamedevagent.game,' "$logdir/runtime-logcat.txt"; then echo "Game runtime crash"; exit 1; fi
+"$adb" exec-out screencap -p > "$logdir/launch.png"
+echo "PASS exact existing ARM64 APK was installed and launched on Android API 36 emulator (not a physical phone)."

@@ -1,0 +1,36 @@
+name: Android 16 existing APK install test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/android16-install-test.yml'
+      - 'scripts/android16-install-test.sh'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore exact manifest-repaired APK
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 51545811617
+          name: recovered-native-apk
+          path: out/recovered
+          github-token: ${{ github.token }}
+      - name: Verify APK integrity against published receipt
+        run: cd out/recovered && sha256sum -c game-arm64-debug.apk.sha256
+      - name: Install and launch existing APK on Android API 36
+        run: bash scripts/android16-install-test.sh out/recovered/game-arm64-debug.apk out/install-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android16-install-evidence
+          path: out/install-evidence/
+          if-no-files-found: warn
+          retention-days: 7
