@@ -1,0 +1,92 @@
+name: One-shot existing LOST STATION end-to-end acceptance
+# Explicit one-time test requested for the existing failed job. This is not
+# an automatic demo generator; later pushes cannot invoke it.
+on:
+  push:
+    paths:
+      - '.github/workflows/one-shot-lost-station-acceptance.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  generate:
+    if: github.event.head_commit.message == 'Run one-shot existing LOST STATION acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Obtain exact existing failed-generation artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/PataraKutere/GAME-DEV-AGENT/actions/artifacts/17764736974/zip > prior.zip
+          echo '9db2d6d37d514950f2ae4eece88e03d335eaa5e9bf1dd6e6e826f85aa3d12a58  prior.zip' | sha256sum -c -
+          gh api 'repos/PataraKutere/GAME-DEV-AGENT/actions/runs/51576992779/jobs?per_page=50' > prior-jobs.json
+          PYTHONPATH=. python scripts/checkpoint-acceptance.py restore out --archive prior.zip --jobs prior-jobs.json
+      - name: Prepare free pinned 7B local CPU model
+        env:
+          GDA_LOCAL_MODEL_VARIANT: '7b'
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Continue actual pending code with production orchestrator
+        run: PYTHONPATH=. timeout 1320 python scripts/checkpoint-acceptance.py generate out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: existing-lost-station-candidate
+          path: |
+            out/game
+            out/game-report.json
+            out/game-report.pending.json
+            out/game-mission.json
+            out/recovery-identity.json
+            out/agent-review.json
+            out/gameplay-contract.json
+          if-no-files-found: warn
+          retention-days: 14
+  verify:
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: existing-lost-station-candidate
+          path: out
+      - name: Prepare trusted Android identity from recovered mission
+        run: |
+          set -eu
+          read -r mode identityRun < <(python -c 'import json; d=json.load(open("out/recovery-identity.json")); print(d["identity_mode"], d["identity_run"])')
+          [[ "$mode" = preserve || "$mode" = new || "$mode" = continue ]]
+          python scripts/apk-identity.py prepare out/game/export_presets.cfg "$mode" "$identityRun" > out/apk-identity.json
+      - name: Real isolated Godot import, runtime verification and signed Android APK export
+        run: |
+          set -o pipefail
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json out/gameplay-contract.json | tee out/runtime.log
+          python -m agent.provenance receipt out/game godot
+          python -m agent.provenance check out/game godot
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: existing-lost-station-verification
+          path: |
+            out/game/game-arm64-debug.apk
+            out/game/game-arm64-debug.apk.sha256
+            out/game/game-arm64-debug.apk.signing.json
+            out/game/game-runtime-probe.json
+            out/game/game-gameplay-evidence.json
+            out/game/build-provenance.json
+            out/runtime.log
+          if-no-files-found: warn
+          retention-days: 14
