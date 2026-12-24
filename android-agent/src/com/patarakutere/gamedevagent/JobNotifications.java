@@ -24,7 +24,7 @@ public class JobNotifications extends JobService {
    JSONArray jobs=AgentSession.jobs(token);
    if(active==p&&prefs.getBoolean("notify",false)){
     java.util.ArrayList<Integer> candidates=new java.util.ArrayList<>();
-    for(int i=0;i<jobs.length();i++){String status=jobs.getJSONObject(i).optString("status");JSONObject row=jobs.getJSONObject(i);if(NativePolicy.shouldSync(status,row.optString("engine"),row.optString("apk_url"),row.optString("artifact_url")))candidates.add(i);}
+    for(int i=0;i<jobs.length();i++){String status=jobs.getJSONObject(i).optString("status");JSONObject row=jobs.getJSONObject(i);if((!"verified".equals(status)||row.optInt("green_gate_required",0)==1)&&NativePolicy.shouldSync(status,row.optString("engine"),row.optString("apk_url"),row.optString("artifact_url")))candidates.add(i);}
     if(!candidates.isEmpty()){int index=candidates.get((int)((System.currentTimeMillis()/900000L)%candidates.size()));try{JSONObject result=AgentSession.sync(token,jobs.getJSONObject(index).optString("id"));JSONObject updated=result.optJSONObject("job");if(updated!=null&&updated.optString("id").equals(jobs.getJSONObject(index).optString("id")))jobs.put(index,updated);}catch(AgentSession.AuthException e){throw e;}catch(Exception ignored){}}
    }
    synchronized(AgentSession.class){

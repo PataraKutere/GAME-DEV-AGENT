@@ -129,7 +129,7 @@ jobs:
           keytool -genkeypair -keystore "$tmp/migration.jks" -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Isolated migration test"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/stable.apk" out/stable/stable-aligned.apk
           "$BT/apksigner" verify --verbose "$tmp/stable.apk"
-          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.0 DemirGame
+          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.1 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

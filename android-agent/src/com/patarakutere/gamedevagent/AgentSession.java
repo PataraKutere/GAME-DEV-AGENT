@@ -75,8 +75,11 @@ final class AgentSession {
   return true;
  }
  static synchronized void disableNotifications(Context c){preferences(c).edit().putBoolean("notify",false).remove("seen").commit();JobScheduler js=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);if(js!=null)js.cancel(JOB_ID);android.app.NotificationManager nm=c.getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel(8001);}
+ static boolean gateReady(JSONObject j){
+  return j!=null&&Boolean.TRUE.equals(j.opt("gate_verified"))&&NativePolicy.isGateReady(true,j.optString("engine"),j.optString("status"),j.optString("gate_apk_sha256"),j.optLong("gate_apk_bytes"),j.optLong("gate_run_attempt"),j.optString("run_url"),j.optString("artifact_url"));
+ }
  static JSONObject snapshot(JSONArray jobs)throws Exception{
-  JSONObject seen=new JSONObject();for(int i=0;i<jobs.length();i++){JSONObject row=jobs.getJSONObject(i);String id=row.optString("id");if(NativePolicy.isJobId(id))seen.put(id,NativePolicy.snapshot(row.optString("status"),row.optString("apk_url"),row.optString("artifact_url")));}return seen;
+  JSONObject seen=new JSONObject();for(int i=0;i<jobs.length();i++){JSONObject row=jobs.getJSONObject(i);String id=row.optString("id");if(NativePolicy.isJobId(id)){boolean allow=!"godot".equals(row.optString("engine"))||gateReady(row);seen.put(id,NativePolicy.snapshot(row.optString("status"),allow?row.optString("apk_url"):"",allow?row.optString("artifact_url"):""));}}return seen;
  }
  static final class AuthException extends Exception{}
  static String healthVersion()throws Exception{

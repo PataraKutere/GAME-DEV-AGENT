@@ -33,7 +33,14 @@ CREATE TABLE IF NOT EXISTS jobs (
  auto_resume_detail TEXT,
  quota_reason TEXT,
  quota_deferred_at INTEGER,
- green_gate_required INTEGER NOT NULL DEFAULT 0
+ green_gate_required INTEGER NOT NULL DEFAULT 0,
+ first_error_fingerprint TEXT,
+ error_run_id TEXT,
+ error_run_attempt INTEGER,
+ stopped_step TEXT,
+ error_kind TEXT,
+ apk_sha256 TEXT,
+ repeated_error INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -86,3 +93,15 @@ CREATE TABLE IF NOT EXISTS green_apk_gates (
  PRIMARY KEY(run_id,run_attempt)
 );
 CREATE INDEX IF NOT EXISTS green_gate_job ON green_apk_gates(job_id);
+
+CREATE TABLE IF NOT EXISTS build_error_memory (
+ engine TEXT NOT NULL,
+ fingerprint TEXT NOT NULL,
+ first_job_id TEXT NOT NULL,
+ first_run_id TEXT NOT NULL,
+ first_run_attempt INTEGER NOT NULL,
+ stopped_step TEXT NOT NULL,
+ error_kind TEXT NOT NULL,
+ first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
+ PRIMARY KEY(engine,fingerprint)
+);

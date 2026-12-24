@@ -103,26 +103,27 @@ final class ApkDelivery {
   long size=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();if(size<=0||size>PrivateArtifactZip.MAX_ZIP){c.disconnect();throw new IOException("Arşiv boyut sınırı");}
   return c;
  }
- static Result downloadPrivate(Context context,String job,String token,Consent consent)throws Exception{
-  if(!NativePolicy.isJobId(job))throw new SecurityException("Özel arşiv görevi geçersiz");
-  return downloadArchive(context,"/api/jobs/"+job+"/artifact-download",token,null,null,0,0,consent);
+ static Result downloadPrivate(Context context,String job,String apkHash,long apkBytes,long attempt,String token,Consent consent)throws Exception{
+  if(!NativePolicy.isJobId(job)||!NativePolicy.isFingerprint(apkHash)||apkBytes<=0||apkBytes>MAX_APK||attempt<1||attempt>10000)throw new SecurityException("Özel arşiv D1 doğrulaması eksik");
+  return downloadArchive(context,"/api/jobs/"+job+"/artifact-download",token,apkHash,null,apkBytes,0,attempt,consent);
  }
  static Result downloadAcceptance(Context context,String run,String artifact,String apkHash,long apkBytes,String archiveHash,long archiveBytes,String token,Consent consent)throws Exception{
   if(!NativePolicy.isAcceptanceArtifact(run,artifact)||!NativePolicy.isFingerprint(apkHash)||!NativePolicy.isFingerprint(archiveHash)||apkBytes<=0||apkBytes>MAX_APK||archiveBytes<=0||archiveBytes>PrivateArtifactZip.MAX_ZIP)throw new SecurityException("Kabul APK kimliği veya doğrulama bilgisi geçersiz");
-  return downloadArchive(context,"/api/acceptance-apks/"+run+"/artifact-download",token,apkHash,archiveHash,apkBytes,archiveBytes,consent);
+  return downloadArchive(context,"/api/acceptance-apks/"+run+"/artifact-download",token,apkHash,archiveHash,apkBytes,archiveBytes,0,consent);
  }
- private static Result downloadArchive(Context context,String path,String token,String apkHash,String archiveHash,long apkBytes,long archiveBytes,Consent consent)throws Exception{
+ private static Result downloadArchive(Context context,String path,String token,String apkHash,String archiveHash,long apkBytes,long archiveBytes,long runAttempt,Consent consent)throws Exception{
   ensure(consent);File dir=directory(context);String id=UUID.randomUUID().toString();File archive=new File(dir,id+".zip.part"),part=new File(dir,id+".part"),target=new File(dir,id+".apk");boolean success=false;
   try{
    HttpsURLConnection c=openArchive(path,token);
    try{
     long expected=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();
-    if(archiveHash!=null&&(!archiveHash.equalsIgnoreCase(c.getHeaderField("X-GDA-Artifact-Sha256"))||!apkHash.equalsIgnoreCase(c.getHeaderField("X-GDA-APK-Sha256"))||!Long.toString(apkBytes).equals(c.getHeaderField("X-GDA-APK-Bytes"))||archiveBytes!=expected))throw new SecurityException("Kabul APK doğrulama kaydı değişti");
+    String transportHash=c.getHeaderField("X-GDA-Artifact-Sha256");
+    if(!NativePolicy.isFingerprint(transportHash)||!apkHash.equalsIgnoreCase(c.getHeaderField("X-GDA-APK-Sha256"))||!Long.toString(apkBytes).equals(c.getHeaderField("X-GDA-APK-Bytes"))||(runAttempt>0&&!Long.toString(runAttempt).equals(c.getHeaderField("X-GDA-Run-Attempt")))||(archiveHash!=null&&(!archiveHash.equalsIgnoreCase(transportHash)||archiveBytes!=expected)))throw new SecurityException("APK D1 doğrulama kaydı veya arşiv bildirimi değişti");
     MessageDigest digest=MessageDigest.getInstance("SHA-256");
     try(InputStream in=c.getInputStream();FileOutputStream file=new FileOutputStream(archive);java.security.DigestOutputStream out=new java.security.DigestOutputStream(file,digest)){
      long received=PrivateArtifactZip.copyBounded(in,out,expected,consent::active);if(received!=expected)throw new IOException("Özel arşiv boyutu eksik veya farklı");
     }
-    if(archiveHash!=null&&!archiveHash.equalsIgnoreCase(hex(digest.digest())))throw new SecurityException("Kabul arşivi SHA256 eşleşmiyor");
+    if(!transportHash.equalsIgnoreCase(hex(digest.digest())))throw new SecurityException("Arşiv SHA256 eşleşmiyor");
    }finally{c.disconnect();}
    PrivateArtifactZip.Metadata meta=PrivateArtifactZip.extract(archive,part,consent::active);
    if(apkHash!=null&&(!apkHash.equalsIgnoreCase(meta.hash)||apkBytes!=part.length()))throw new SecurityException("APK D1 yeşil kapısı SHA256 veya boyut eşleşmiyor");

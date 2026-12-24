@@ -21,3 +21,24 @@ class FirstErrorTests(unittest.TestCase):
             p=Path(d)/"build.log"
             p.write_text("starting\nSCRIPT ERROR: Parse Error: bad indentation\nat: GDScript::reload (res://src/main.gd:9)\nERROR: later problem\n")
             self.assertEqual(first_build_error(p),"SCRIPT ERROR: Parse Error: bad indentation\nat: GDScript::reload (res://src/main.gd:9)")
+
+class PersistentErrorTests(unittest.TestCase):
+    def test_known_first_error_shortcircuits_and_does_not_replace_receipt(self):
+        import json
+        from agent.diagnostics import capture_first,error_signature
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"build.log";receipt=Path(d)/"error-memory-receipt.json"
+            p.write_text("GDA_TRUSTED_STAGE=syntax\nSCRIPT ERROR: Parse Error: Expected indented block after function declaration.\n at: GDScript::reload (res://src/main.gd:9)\nERROR: later issue with token=private-value\n")
+            first=error_signature(p)
+            p.write_text("GDA_TRUSTED_STAGE=syntax\nSCRIPT ERROR: Parse Error: Expected indented block after function declaration.\n at: GDScript::reload (res://src/main.gd:31)\nERROR: another later error\n")
+            self.assertEqual(first,error_signature(p))
+            env={"JOB_ID":"11111111-2222-4333-8444-555555555555","GITHUB_RUN_ID":"123456","GITHUB_RUN_ATTEMPT":"1"}
+            self.assertTrue(capture_first(p,receipt,"build",json.dumps([first["fingerprint"]]),env))
+            b=json.loads(receipt.read_text());self.assertTrue(b["repeat"]);self.assertEqual(b["error_kind"],"gdscript_parse");self.assertEqual(b["stopped_step"],"syntax")
+            self.assertNotIn("src/main.gd",receipt.read_text());self.assertNotIn("private-value",receipt.read_text())
+            p.write_text("ERROR: unrelated signature mismatch\n");self.assertTrue(capture_first(p,receipt,"build","[]",env));self.assertEqual(json.loads(receipt.read_text()),b)
+    def test_no_concrete_error_does_not_invent_fingerprint(self):
+        from agent.diagnostics import error_signature
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"build.log";p.write_text("ordinary output\n")
+            self.assertIsNone(error_signature(p))

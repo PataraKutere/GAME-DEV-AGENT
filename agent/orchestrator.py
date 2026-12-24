@@ -358,45 +358,64 @@ def main():
         else:shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
         git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","DemirGame")
         git(root,"add",".");git(root,"commit","-m","Initial engine template")
-    from .quota_checkpoint import mission, restore
-    report=root.parent/(root.name+"-report.json")
-    if a.continue_tasks:
-        a.idea=restore(root,a.engine,original_idea)
-    else:
-        mission(root,a.engine,__import__("os").environ.get("GDA_ORIGINAL_IDEA",original_idea) if a.build_log else original_idea,a.idea,"repair" if a.build_log else "generation")
-    report.unlink(missing_ok=True)
-    from .progress import Progress
-    progress=Progress.from_env()
-    provider=select_provider(a.provider,a.planner,a.coder)
-    if a.provider=="openrouter" and isinstance(provider,Provider):
-        from .providers import free_remaining
-        if free_remaining(provider.key)==0:
-            report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted","quota_reason":"remote_quota"}]))
-            raise SystemExit(1)
-    from .cancel_gate import guard
-    provider=guard(provider)
-    if green2d.is_locked(root):
-        if not green2d.configure(provider,root,a.idea,report,progress,repair=bool(a.build_log)):raise SystemExit(1)
-        return
-    for round_number in range(1,a.rounds+1):
-        round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
-        instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
-        if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks,progress=progress): raise SystemExit(1)
-    if a.review:
-        from .reviewer import review_candidate,REPORT_NAME
-        from .review_repair import apply_review_correction
-        count=sum(1 for item in json.loads(round_report.read_text()) if item.get("status")=="static_pass") if round_report.exists() else 0
-        if progress:progress.emit("review",count,count)
-        review=review_candidate(provider,root,original_idea,a.engine,round_report)
-        if progress:progress.emit("review_correction",count,count)
-        correction=apply_review_correction(provider,root,original_idea,a.engine,review,round_report.with_name(REPORT_NAME))
-        if progress:progress.emit("generation_done",count,count)
-        print("Bounded review correction:",correction["state"],"; independent runtime remains required.")
-        print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
-        if a.engine=="godot":
-            from .gameplay_contract import proposal
-            contract=proposal(provider,root,original_idea,root.parent/"gameplay-contract.json")
-            print("Gameplay test proposal:",contract["state"],"; no game outcome asserted.")
+    from .diff_scope_guard import capture as capture_scope,check as check_scope
+    scope_path=os.getenv("GDA_SCOPE_RECEIPT")
+    scope=None
+    if scope_path:
+        scope_path=Path(scope_path).resolve()
+        if scope_path.is_relative_to(root):raise ValueError("SCOPE_BLOCKED: receipt inside model source")
+        try:
+            scope=capture_scope(root,green2d.is_locked(root),bool(a.resume or a.repository or a.engine!="godot"))
+        except ValueError as e:raise ValueError("SCOPE_BLOCKED: "+str(e)) from None
+        scope_path.parent.mkdir(parents=True,exist_ok=True)
+        write_json_atomic(scope_path,scope)
+    try:
+        from .quota_checkpoint import mission, restore
+        report=root.parent/(root.name+"-report.json")
+        if a.continue_tasks:
+            a.idea=restore(root,a.engine,original_idea)
+        else:
+            mission(root,a.engine,__import__("os").environ.get("GDA_ORIGINAL_IDEA",original_idea) if a.build_log else original_idea,a.idea,"repair" if a.build_log else "generation")
+        report.unlink(missing_ok=True)
+        from .progress import Progress
+        progress=Progress.from_env()
+        provider=select_provider(a.provider,a.planner,a.coder)
+        if a.provider=="openrouter" and isinstance(provider,Provider):
+            from .providers import free_remaining
+            if free_remaining(provider.key)==0:
+                report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted","quota_reason":"remote_quota"}]))
+                raise SystemExit(1)
+        from .cancel_gate import guard
+        provider=guard(provider)
+        if green2d.is_locked(root):
+            if not green2d.configure(provider,root,a.idea,report,progress,repair=bool(a.build_log)):raise SystemExit(1)
+            return
+        for round_number in range(1,a.rounds+1):
+            round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
+            instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
+            if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks,progress=progress): raise SystemExit(1)
+        if a.review:
+            from .reviewer import review_candidate,REPORT_NAME
+            from .review_repair import apply_review_correction
+            count=sum(1 for item in json.loads(round_report.read_text()) if item.get("status")=="static_pass") if round_report.exists() else 0
+            if progress:progress.emit("review",count,count)
+            review=review_candidate(provider,root,original_idea,a.engine,round_report)
+            if progress:progress.emit("review_correction",count,count)
+            correction=apply_review_correction(provider,root,original_idea,a.engine,review,round_report.with_name(REPORT_NAME))
+            if progress:progress.emit("generation_done",count,count)
+            print("Bounded review correction:",correction["state"],"; independent runtime remains required.")
+            print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
+            if a.engine=="godot":
+                from .gameplay_contract import proposal
+                contract=proposal(provider,root,original_idea,root.parent/"gameplay-contract.json")
+                print("Gameplay test proposal:",contract["state"],"; no game outcome asserted.")
+
+    finally:
+        if scope is not None:
+            try:
+                check_scope(root,scope)
+            except ValueError as e:
+                raise ValueError("SCOPE_BLOCKED: "+str(e)) from None
 
 
 

@@ -4,6 +4,9 @@ final class NativePolicy {
  private static final String REPO="/PataraKutere/GAME-DEV-AGENT";
  static boolean isTerminal(String s){return "verified".equals(s)||"failed".equals(s)||"cancelled".equals(s);}
  static boolean isActive(String s){return "queued".equals(s)||"dispatching".equals(s)||"dispatched".equals(s)||"running".equals(s)||"static_pass".equals(s);}
+ static boolean isGateReady(boolean gate,String engine,String state,String hash,long bytes,long attempt,String run,String artifact){
+  return gate&&"godot".equals(engine)&&"verified".equals(state)&&isFingerprint(hash)&&bytes>0&&bytes<=512L*1024*1024&&attempt>0&&attempt<=10000&&isRun(run)&&isArtifact(artifact)&&artifact.startsWith(run+"/artifacts/");
+ }
  static boolean isQuotaPaused(String s){return "waiting_quota".equals(s);}
  static boolean isVerifiedDownload(String s,String apk,String artifact){return "verified".equals(s)&&(isDownload(apk)||isArtifact(artifact));}
  static boolean shouldSync(String s,String engine,String apk,String artifact){return isActive(s)||("verified".equals(s)&&"godot".equals(engine)&&!isDownload(apk)&&!isArtifact(artifact));}

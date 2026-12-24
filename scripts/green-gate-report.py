@@ -2,11 +2,40 @@
 import importlib.util
 import json
 import os
+import re
+import subprocess
+import zipfile
 from pathlib import Path
 import sys
 import urllib.request
 import urllib.error
 from agent.provenance import sha
+
+def verify_downloaded_apk(root,tools=None):
+    """Independent post-export signature, package, archive and size checks."""
+    apk=root/"game-arm64-debug.apk"
+    size=apk.stat().st_size
+    if not 0<size<=512*1024*1024:raise ValueError("APK size outside gate bounds")
+    if tools is None:
+        home=Path(os.environ.get("ANDROID_HOME",""))
+        candidates=sorted((home/"build-tools").glob("*"),reverse=True)
+        tools=next((p for p in candidates if (p/"apksigner").is_file() and (p/"zipalign").is_file()),None)
+        if tools is None:raise ValueError("Trusted SDK signing tools missing")
+    tools=Path(tools)
+    subprocess.run([str(tools/"zipalign"),"-c","-P","16","4",str(apk)],check=True,timeout=60,stdout=subprocess.DEVNULL)
+    result=subprocess.run([str(tools/"apksigner"),"verify","--verbose","--print-certs","--min-sdk-version","24",str(apk)],check=True,timeout=90,capture_output=True,text=True)
+    output=result.stdout
+    if not re.search(r"Verified using v2 scheme.*: true",output) or not re.search(r"Verified using v3 scheme.*: true",output):raise ValueError("APK v2/v3 signature not verified")
+    certs=re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})",output)
+    meta=json.loads((root/"game-arm64-debug.apk.signing.json").read_text())
+    if len(certs)!=1 or certs[0].lower()!=str(meta.get("certificate_sha256","")).lower():raise ValueError("APK signer certificate differs from build receipt")
+    if meta.get("apk_sha256")!=sha(apk):raise ValueError("APK signing receipt SHA-256 differs")
+    with zipfile.ZipFile(apk) as z:
+        names=z.namelist()
+        if len(names)!=len(set(names)) or "AndroidManifest.xml" not in names or not any(n.startswith("lib/arm64-v8a/") and n.endswith(".so") for n in names) or any(n.startswith(("lib/armeabi","lib/x86")) for n in names):raise ValueError("APK ARM64 archive identity mismatch")
+        if z.testzip() is not None:raise ValueError("APK archive CRC mismatch")
+    print("PASS separate signed APK verification, ARM64 and exact size")
+    return size
 
 def main():
     root=Path(sys.argv[1])
@@ -16,6 +45,7 @@ def main():
     actual=sha(apk)
     if p != {"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True} or actual!=(root/"game-arm64-debug.apk.sha256").read_text().split()[0]:
         raise ValueError("APK actual SHA-256 does not match trusted build proof")
+    verify_downloaded_apk(root)
     b={"run_id":os.environ["GITHUB_RUN_ID"],"run_attempt":int(os.environ["GITHUB_RUN_ATTEMPT"]),"job_id":os.environ.get("JOB_ID") or None,"workflow":workflow,"proof":p}
     if "--receipt-only" in sys.argv:
         Path("green-gate-receipt.json").write_text(json.dumps(b,sort_keys=True))

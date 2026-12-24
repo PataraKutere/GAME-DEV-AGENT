@@ -10,6 +10,9 @@ def apply_blocks(root, edits, scope):
     top=subprocess.run(["git","rev-parse","--show-toplevel"],cwd=root,capture_output=True,text=True)
     if top.returncode==0 and Path(top.stdout.strip()).resolve()!=root:
         raise ValueError("Game source must be isolated from its parent Git workspace")
+    from .green2d import is_locked, CONFIG
+    if is_locked(root) and any(not isinstance(edit,dict) or edit.get("path")!=CONFIG for edit in edits):
+        raise ValueError("SCOPE_BLOCKED: locked source permits only "+CONFIG)
     originals, updates = {}, {}
     for edit in edits:
         if not isinstance(edit, dict) or set(edit) != {"path","old","new"}: raise ValueError("Invalid edit schema")

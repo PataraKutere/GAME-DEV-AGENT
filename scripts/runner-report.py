@@ -165,15 +165,16 @@ def main():
     verified=env.get('GENERATE')=='success' and env.get('VERIFY')=='success' and (not required or env.get('GREEN_GATE')=='success')
     release=env.get('RELEASE')
     status='running' if running else 'verified' if verified else 'failed'
-    detail='AI planlama ve kod üretimi başladı' if running else ('Build and smoke checks passed; gameplay acceptance pending' if verified else 'Generation or verification unsuccessful')
+    stopped_step=('generate' if env.get('GENERATE')!='success' else 'verify' if env.get('VERIFY')!='success' else 'green_gate' if required and env.get('GREEN_GATE')!='success' else 'complete')
+    detail='Durum: running; Aşama: generate' if running else ('Durum: '+status+'; Aşama: '+stopped_step)
     if required and not running and not verified:
         status='partial_blocked'
-        detail='PARTIAL_BLOCKED: Yeşil APK kapısı geçilmedi; son kaynak korundu.'
+        detail='Durum: partial_blocked; Aşama: '+stopped_step+'; APK SHA-256: doğrulanmadı; Tekrarlanan hata: kayıt bekleniyor.'
     if verified and release not in ('success','skipped'):
         detail+='; release unsuccessful'
     if not running and not verified and env.get('QUOTA_DEFERRED')=='true':
         status='waiting_quota'
-        detail='Free AI quota or compute budget reached; exact source checkpoint preserved; no verified build.'
+        detail='Durum: waiting_quota; Aşama: '+stopped_step+'; APK SHA-256: doğrulanmadı; Tekrarlanan hata: kota.'
     data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
     if status=="waiting_quota" and env.get("RUNNER_OIDC_ENABLED")=="1":
         reason=env.get("QUOTA_REASON","unknown")

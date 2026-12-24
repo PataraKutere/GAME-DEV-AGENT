@@ -64,13 +64,13 @@ test('report callback 403 does not invalidate verified build, but a skipped veri
   throw Error('unexpected '+url);
  });
  const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);const r=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(r.status,200);return (await r.json()).job;};
- const first=await sync();assert.equal(first.status,'verified');assert.equal(first.artifact_url,uiRun+rid+'/artifacts/999');assert.equal(artifacts,1);
+ const first=await sync();assert.equal(first.status,'verified');assert.equal(first.artifact_url,null);assert.equal(first.gate_verified,false);assert.equal(sql.prepare('SELECT artifact_url FROM jobs WHERE id=?').get(id).artifact_url,uiRun+rid+'/artifacts/999');assert.equal(artifacts,1);
  jobs=[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'skipped'},{name:'report',conclusion:'failure'}];
  const second=await sync();assert.equal(second.status,'failed');assert.equal(second.artifact_url,null);assert.equal(artifacts,2);
  sql.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);runStatus='in_progress';
  const third=await sync();assert.equal(third.status,'static_pass');assert.equal(artifacts,2);
  runStatus='completed';jobs=[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'release',conclusion:'failure'},{name:'report',conclusion:'failure'}];
- const fourth=await sync();assert.equal(fourth.status,'verified');assert.match(fourth.detail,/yayın tamamlanmadı/);assert.equal(fourth.apk_url,null);assert.ok(fourth.artifact_url);
+ const fourth=await sync();assert.equal(fourth.status,'verified');assert.match(fourth.detail,/yayın tamamlanmadı/);assert.equal(fourth.apk_url,null);assert.equal(fourth.artifact_url,null);assert.ok(sql.prepare('SELECT artifact_url FROM jobs WHERE id=?').get(id).artifact_url);
 });
 test('0003 retains old progress and adds bounded timeline columns',()=>{
  const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT,engine TEXT,status TEXT,created TEXT,run_url TEXT,detail TEXT); INSERT INTO jobs(id,idea,engine,status) VALUES('saved','original','godot','verified')");
@@ -118,7 +118,7 @@ test('OIDC mode rejects unsigned tokens without a side effect',async()=>{
  assert.equal((await worker.fetch(bad,{...env,RUNNER_OIDC_ENABLED:'1'})).status,401);
  assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,0);
 });
-test('configured stable APK is preferred over debug release without inventing a URL',async(t)=>{
+test('historic configured release is retained but no download appears without Green APK gate',async(t)=>{
  const {env,sql}=realistic(),id='12345678-1234-1234-1234-123456789abc';
  sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)").run(id,'test','godot','running',uiRun+'123');
  const base='https://github.com/PataraKutere/GAME-DEV-AGENT/releases/download/game-123-1/';
@@ -130,7 +130,7 @@ test('configured stable APK is preferred over debug release without inventing a 
   throw Error('Unexpected URL');
  });
  const result=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);
- assert.equal((await result.json()).job.apk_url,base+'game-arm64-release.apk');
+ assert.equal((await result.json()).job.apk_url,null);assert.equal(sql.prepare('SELECT apk_url FROM jobs WHERE id=?').get(id).apk_url,base+'game-arm64-release.apk');
 });
 test('0004 preserves legacy jobs and adds nullable continuation lineage',()=>{
  const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT,engine TEXT,status TEXT,created TEXT,run_url TEXT,detail TEXT); INSERT INTO jobs(id,idea,engine,status) VALUES('old','keep source','godot','verified')");
@@ -225,14 +225,16 @@ test('archive body is bounded and rejects wrong content, second redirects, short
 });
 test('private job archive requires panel auth, exact verified run identity, unexpired matching artifact and no public release',async(t)=>{
  const {env,sql}=realistic(),id=crypto.randomUUID(),rid='912';
- sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'test source','godot','verified',uiRun+rid);
- let title='GDA | '+id,verification='success',expiry=false,metadataRun=rid,calls=[];
+ const attempt=2,sha='a'.repeat(64),apkSha='b'.repeat(64),zipDigest='sha256:'+'c'.repeat(64),proof={schema:1,apk_sha256:apkSha,apk_bytes:123,syntax:true,smoke:true,arm64_sign:true};
+ sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url,artifact_url,green_gate_required) VALUES(?,?,?,?,?,?,1)').run(id,'test source','godot','verified',uiRun+rid,uiRun+rid+'/artifacts/579');
+ sql.prepare('INSERT INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)').run(rid,attempt,id,apkSha,123,'579',JSON.stringify(proof));
+ let title='GDA | '+id,verification='success',expiry=false,metadataRun=rid,canonicalAttempt=attempt,digest=zipDigest,calls=[];
  t.mock.method(globalThis,'fetch',async(url,o)=>{
   calls.push({url,o});
-  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:title,path:'.github/workflows/develop.yml',event:'workflow_dispatch',status:'completed',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
-  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:verification},{name:'release',conclusion:'skipped'}]});
-  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length}]});
-  if(url.endsWith('/artifacts/579'))return Response.json({id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length,workflow_run:{id:Number(metadataRun)}});
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:title,path:'.github/workflows/develop.yml',event:'workflow_dispatch',status:'completed',run_attempt:canonicalAttempt,head_sha:sha,repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/attempts/'+attempt+'/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:verification,steps:[{name:'Verify syntax and build',conclusion:'success'}]},{name:'green-gate',conclusion:'success',steps:[{name:'Independently hash actual APK',conclusion:'success'}]},{name:'release',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length,digest:zipDigest}]});
+  if(url.endsWith('/artifacts/579'))return Response.json({id:579,name:'verified-game-build',expired:expiry,size_in_bytes:archiveBytes.length,workflow_run:{id:Number(metadataRun),head_sha:sha},digest});
   if(url.endsWith('/artifacts/579/zip'))return redirectTo();
   if(url===signedBlob)return new Response(archiveBytes,{headers:{'Content-Type':'application/zip','Content-Length':String(archiveBytes.length)}});
   throw Error('unexpected');
@@ -241,10 +243,12 @@ test('private job archive requires panel auth, exact verified run identity, unex
  assert.equal((await get('wrong')).status,401);assert.equal(calls.length,0);
  sql.prepare("UPDATE jobs SET status='running' WHERE id=?").run(id);assert.equal((await get()).status,409);assert.equal(calls.length,0);
  sql.prepare("UPDATE jobs SET status='verified' WHERE id=?").run(id);title='Oyun geliştir';assert.equal((await get()).status,409);title='GDA | '+id;
+ canonicalAttempt=3;assert.equal((await get()).status,409);canonicalAttempt=attempt;
  verification='skipped';assert.equal((await get()).status,409);verification='success';
  expiry=true;assert.equal((await get()).status,409);expiry=false;
  metadataRun='999';assert.equal((await get()).status,409);metadataRun=rid;
- const result=await get();assert.equal(result.status,200);assert.deepEqual(new Uint8Array(await result.arrayBuffer()),archiveBytes);
+ digest='sha256:'+'d'.repeat(64);assert.equal((await get()).status,409);digest=zipDigest;
+ const result=await get();assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-APK-Sha256'),apkSha);assert.equal(result.headers.get('X-GDA-APK-Bytes'),'123');assert.equal(result.headers.get('X-GDA-Run-Attempt'),'2');assert.deepEqual(new Uint8Array(await result.arrayBuffer()),archiveBytes);
  assert.ok(calls.every(x=>x.o.method!=='POST'));assert.equal(calls.at(-1).o.headers.Authorization,undefined);
 });
 test('0005 preserves normal historical jobs and marks only new diagnostic explicitly',()=>{
@@ -314,8 +318,8 @@ for(const ai of [false,true])test('one-shot OIDC diagnostic '+(ai?'AI continuati
  assert.equal((await worker.fetch(req('/api/report','POST',reportBody,'runner'),env)).status,401);
  const actualReport=await worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:report},body:JSON.stringify(reportBody)}),env);
  assert.deepEqual(await actualReport.json(),{updated:0});
- const accepted=await(await call('status')).json();assert.equal(accepted.report_auth,'oidc');assert.equal(accepted.artifact_ready,true);assert.ok(accepted.event_count>0);
- const result=await call('artifact');assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-Artifact-Sha256'),'a'.repeat(64));assert.equal((await result.arrayBuffer()).byteLength,6);
+ const accepted=await(await call('status')).json();assert.equal(accepted.report_auth,'oidc');assert.equal(accepted.artifact_ready,false);assert.ok(accepted.event_count>0);
+ const result=await call('artifact');assert.equal(result.status,409);
  assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(original).idea,'user saved task');assert.equal(nDispatch,1);
  if(ai){assert.equal(sql.prepare('SELECT parent_job_id FROM jobs WHERE id=?').get(id).parent_job_id,priorId);assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(priorId).idea,'Previously verified acceptance');}
 });

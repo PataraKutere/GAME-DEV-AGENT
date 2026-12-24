@@ -41,6 +41,11 @@ on:
         description: Publish verified APK to this repository
         type: boolean
         default: false
+      known_error_fingerprints:
+        description: Trusted bounded error fingerprints (no raw diagnostics)
+        required: false
+        type: string
+        default: '[]'
       engine:
         description: Oyun motoru
         type: choice
@@ -70,6 +75,7 @@ jobs:
       PROVIDER: ${{ vars.AI_PROVIDER || 'auto' }}
       PLANNER: ${{ vars.PLANNER_MODEL }}
       CODER: ${{ vars.CODER_MODEL }}
+      GDA_KNOWN_ERRORS: ${{ inputs.known_error_fingerprints }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -297,6 +303,7 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
           GDA_GREEN_TEMPLATE: "1"
+          GDA_SCOPE_RECEIPT: out/scope-baseline.json
           GDA_PROGRESS_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           GDA_CANCEL_ENFORCE: "1"
           GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
@@ -314,7 +321,9 @@ jobs:
           NVIDIA_CODER_MODEL: ${{ vars.NVIDIA_CODER_MODEL }}
           NVIDIA_FREE_ONLY: ${{ vars.NVIDIA_FREE_ONLY }}
         run: |
-          rm -f out/game-report.json
+          set -euo pipefail
+          mkdir -p diagnostics
+          rm -f out/game-report.json out/scope-baseline.json
           python -c 'import os; from agent.providers import select_provider; p=select_provider(os.environ["PROVIDER"],os.environ["PLANNER"],os.environ["CODER"]); print("AI configuration validated locally")'
           args=()
           if [ -d out/game/src ]; then
@@ -337,7 +346,7 @@ jobs:
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
           if [ "$RESUME_MODE" = repair_failed ]; then args+=(--build-log out/prior-build.log); fi
-          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game --review "${args[@]}"
+          python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game --review "${args[@]}" 2>&1 | tee diagnostics/generate.log
       - name: Bounded real free AI Crystal Run continuation
         id: diagnostic_ai
         if: inputs.job_id == '51541173-2920-4000-8000-000000000006'
@@ -346,18 +355,65 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
+          set -euo pipefail
+          mkdir -p diagnostics
           rm -f out/game-report.json
-          python3 -m agent.acceptance_ai out/game out/ai-acceptance.json
+          python3 -m agent.diff_scope_guard capture out/scope-baseline.json out/game --legacy-authorized
+          python3 -m agent.acceptance_ai out/game out/ai-acceptance.json 2>&1 | tee diagnostics/generate.log
       - name: Record private rebuild input snapshot
         if: inputs.resume_run != '' && inputs.resume_mode == 'rebuild'
         env:
           RESUME_RUN: ${{ inputs.resume_run }}
           RESTORE_VERIFIED: ${{ steps.restore_verified.outcome }}
         run: python3 -m agent.provenance rebuild-input out/game "$ENGINE" "$RESUME_RUN" "$RESTORE_VERIFIED" > out/rebuild.json
+      - name: Verify cumulative model patch scope
+        id: source_scope
+        if: always()
+        env:
+          RESUME_MODE: ${{ inputs.resume_mode }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          if [ ! -d out/game ]; then
+            echo "No source tree to publish."
+            exit 1
+          fi
+          if [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; then
+            python3 -m agent.diff_scope_guard capture out/scope-baseline.json out/game --legacy-authorized
+          fi
+          if ! python3 -m agent.diff_scope_guard check out/scope-baseline.json out/game 2>&1 | tee diagnostics/scope.log; then
+            echo "SCOPE_BLOCKED: source transaction exceeded approved paths or bounds" | tee -a diagnostics/scope.log
+            exit 1
+          fi
+          python3 -m agent.diff_scope_guard transport out/scope-baseline.json out/game
       - name: Record quota deferred
         id: quota
         if: failure() && (steps.generate_source.outcome == 'failure' || steps.diagnostic_ai.outcome == 'failure')
         run: python3 -m agent.quota_checkpoint out/game-report.json --output "$GITHUB_OUTPUT"
+      - name: Record first generation error receipt
+        if: failure() && inputs.engine == 'godot' && inputs.job_id != '' && steps.quota.outputs.deferred != 'true'
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          set -eu
+          if [ -s diagnostics/generate.log ]; then
+            python3 -m agent.diagnostics diagnostics/generate.log diagnostics/error-memory-receipt.json --stage generate || test "$?" = 10
+          fi
+          if [ ! -f diagnostics/error-memory-receipt.json ] && [ -s diagnostics/scope.log ]; then
+            python3 -m agent.diagnostics diagnostics/scope.log diagnostics/error-memory-receipt.json --stage scope || test "$?" = 10
+          fi
+          if [ ! -f diagnostics/error-memory-receipt.json ] && [ -f out/game-report.json ]; then
+            python3 -c 'import json;d=json.load(open("out/game-report.json"));print("\n".join("RuntimeError: "+str(x.get("error",""))[:500] for x in d if x.get("status")=="failed" and x.get("error")))' > diagnostics/generate-first.log
+            python3 -m agent.diagnostics diagnostics/generate-first.log diagnostics/error-memory-receipt.json --stage generate || test "$?" = 10
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.engine == 'godot' && inputs.job_id != '' && steps.quota.outputs.deferred != 'true'
+        with:
+          name: error-memory-receipt
+          path: diagnostics/error-memory-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Print bounded generation report
         if: failure()
         run: |
@@ -367,11 +423,12 @@ jobs:
         run: |
           python -m agent.provenance target out/game "$TARGET_REPO" "$TARGET_BRANCH" > out/target.json
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.source_scope.outcome == 'success'
         with:
           name: generated-source
           path: |
             out/game
+            out/scope-baseline.json
             out/game-report.json
             out/game-report.pending.json
             out/agent-review.json
@@ -425,6 +482,7 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           JOB_ID: ${{ inputs.job_id }}
           GDA_ORIGINAL_IDEA: ${{ inputs.idea }}
+          GDA_KNOWN_ERRORS: ${{ inputs.known_error_fingerprints }}
           GDA_CANCEL_ENFORCE: "1"
           GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
@@ -433,8 +491,13 @@ jobs:
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
         run: |
-          set -eu
+          set -euo pipefail
           python3 -m agent.cancel_gate
+          mkdir -p diagnostics
+          if ! python3 -m agent.diff_scope_guard check out/scope-baseline.json out/game 2>&1 | tee diagnostics/scope.log; then
+            echo "SCOPE_BLOCKED: generated source rejected before build" | tee -a diagnostics/scope.log
+            exit 1
+          fi
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
@@ -461,6 +524,16 @@ jobs:
             git -C out/game config user.name "DemirGame"
             git -C out/game add .
             git -C out/game commit -m "Generated source checkpoint"
+            scope_base=$(git -C out/game rev-parse HEAD)
+            python3 -m agent.diff_scope_guard capture out/build-scope.json out/game --legacy-authorized
+            scope_check(){
+              if ! python3 -m agent.diff_scope_guard check out/build-scope.json out/game "$@" 2>&1 | tee -a diagnostics/scope.log; then
+                echo "SCOPE_BLOCKED: cumulative repair scope exceeded" | tee -a diagnostics/scope.log
+                git -C out/game reset --hard "$scope_base"
+                git -C out/game clean -fd
+                exit 1
+              fi
+            }
             attempts=(0 1 2 3)
             locked=0
             if [ -f out/game/demirgame-profile.json ]; then
@@ -479,6 +552,7 @@ jobs:
             fi
             for attempt in "${attempts[@]}"; do
               python3 -m agent.cancel_gate
+              scope_check
               candidate="out/build-$attempt"
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
@@ -491,6 +565,7 @@ jobs:
                   receipt=out/gameplay-repair.json
                   python3 -m agent.cancel_gate
                   if python3 -m agent.gameplay_repair propose "$candidate" "$receipt" --root out/game --contract out/gameplay-retest.json; then
+                    scope_check
                     repair_candidate="out/gameplay-repair-build"
                     mkdir -p "$repair_candidate"
                     git -C out/game archive HEAD | tar -x -C "$repair_candidate"
@@ -511,8 +586,21 @@ jobs:
                   cp "$receipt" out/game/game-gameplay-repair.json
                 fi
                 python3 -m agent.cancel_gate
+                scope_check --allow-build-outputs
                 cp "$selected/game-arm64-debug.apk" "$selected/game-arm64-debug.apk.sha256" "$selected/game-arm64-debug.apk.signing.json" "$selected/game-runtime-probe.json" "$selected/game-gameplay-evidence.json" "$selected/green-apk-proof.json" out/game/
                 exit 0
+              fi
+              # Trusted outer runner, never inside model-controlled game tree.
+              first_status=0
+              python3 -m agent.diagnostics "diagnostics/godot-$attempt.log" diagnostics/error-memory-receipt.json --stage build || first_status=$?
+              if [ "$first_status" = 10 ]; then
+                git -C out/game reset --hard "$scope_base"
+                git -C out/game clean -fd
+                echo "PARTIAL_BLOCKED: repeating known first error; no repair attempt spent."
+                exit 1
+              elif [ "$first_status" != 0 ]; then
+                echo "First error classification failed; stop without spending on repair."
+                exit 1
               fi
               if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ] || [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
                 git -C out/game reset --hard "$(git -C out/game rev-list --max-parents=0 HEAD)"
@@ -524,12 +612,13 @@ jobs:
               if [ "$locked" = 0 ] && python -m agent.godot_repair out/game "diagnostics/godot-$attempt.log"; then
                 git -C out/game add src
                 git -C out/game commit -m "Compiler-proven GDScript syntax repair"
+                scope_check
                 echo "Compiler rule applied; next isolated build must still verify it."
                 continue
               fi
               git -C out/game reset --hard "$checkpoint"
               git -C out/game clean -fd
-              if ! python -m agent.orchestrator --engine godot --idea "Repair the actual Godot compiler/runtime diagnostics in this game. Inspect involved scripts, scene structure and existing resources; resolve mandatory missing dependencies using authorized src/ resources or explicit construction. Preserve the original mission and existing gameplay. Never invent resource paths or remove features merely to silence the compiler." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
+              if ! GDA_SCOPE_RECEIPT="out/repair-scope-$attempt.json" python -m agent.orchestrator --engine godot --idea "Repair the actual Godot compiler/runtime diagnostics in this game. Inspect involved scripts, scene structure and existing resources; resolve mandatory missing dependencies using authorized src/ resources or explicit construction. Preserve the original mission and existing gameplay. Never invent resource paths or remove features merely to silence the compiler." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
                 if [ "$locked" = 0 ] && python3 -m agent.quota_checkpoint out/game-report.json; then
                   echo "Preserving exact partial repair checkpoint on quota deferral"
                   exit 1
@@ -539,7 +628,8 @@ jobs:
                 echo "Repair attempt failed; restored committed source"
                 if [ "$locked" = 1 ]; then rm -f out/game-report.json; fi
               fi
-              cp out/game-report.json "diagnostics/repair-$attempt.json"
+              scope_check
+              if [ -f out/game-report.json ]; then cp out/game-report.json "diagnostics/repair-$attempt.json"; fi
             done
           else
             if [ "$ENGINE" = three ]; then (cd out/game && npm install --ignore-scripts --no-audit --no-fund && npm run build); dir=out/game/dist
@@ -571,6 +661,23 @@ jobs:
         id: quota
         if: failure() && steps.verify_build.outcome == 'failure'
         run: python3 -m agent.quota_checkpoint out/game-report.json --output "$GITHUB_OUTPUT"
+      - name: Record first build error receipt
+        if: failure() && inputs.engine == 'godot' && inputs.job_id != '' && steps.quota.outputs.deferred != 'true'
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          GDA_KNOWN_ERRORS: ${{ inputs.known_error_fingerprints }}
+        run: |
+          set -eu
+          if [ ! -f diagnostics/error-memory-receipt.json ] && [ -s diagnostics/scope.log ]; then
+            python3 -m agent.diagnostics diagnostics/scope.log diagnostics/error-memory-receipt.json --stage scope || test "$?" = 10
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.engine == 'godot' && inputs.job_id != '' && steps.quota.outputs.deferred != 'true'
+        with:
+          name: error-memory-receipt
+          path: diagnostics/error-memory-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure() && steps.quota.outputs.deferred == 'true'
         with:

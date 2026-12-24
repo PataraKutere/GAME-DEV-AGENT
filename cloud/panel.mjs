@@ -98,16 +98,20 @@ $('panelLogout').onclick=()=>action(async()=>{
  $('token').value='';loginState(false);clearPrivatePanel();$('message').textContent='Güvenli oturum kapatıldı.';
 });
 async function downloadPrivate(job){
+ if(job.gate_verified!==true||!(/^[a-f0-9]{64}$/).test(job.gate_apk_sha256||''))throw Error('Yeşil APK kapısı doğrulanmadı.');
  const epoch=sessionEpoch;const r=await fetch('/api/jobs/'+job.id+'/artifact-download',{headers:panelHeaders(false),credentials:'same-origin',redirect:'error'});
  if(!r.ok){let error='HTTP '+r.status;try{error=(await r.json()).error||error}catch{}throw Error(error);}
  if(r.headers.get('Content-Type')!=='application/zip'){await r.body.cancel().catch(()=>{});throw Error('Arşiv biçimi doğrulanamadı.');}
  const size=Number(r.headers.get('X-GDA-Artifact-Bytes'));
  if(!Number.isSafeInteger(size)||size<4||size>64*1024*1024){await r.body.cancel().catch(()=>{});throw Error('Büyük arşivi Android uygulamasından veya GitHub arşiv bağlantısından indir.');}
+ const archiveHash=r.headers.get('X-GDA-Artifact-Sha256');
+ if(!/^[a-f0-9]{64}$/.test(archiveHash||'')||r.headers.get('X-GDA-APK-Sha256')!==job.gate_apk_sha256||Number(r.headers.get('X-GDA-APK-Bytes'))!==job.gate_apk_bytes||Number(r.headers.get('X-GDA-Run-Attempt'))!==job.gate_run_attempt){await r.body.cancel().catch(()=>{});throw Error('APK doğrulama kaydı değişti.');}
  const reader=r.body.getReader(),chunks=[];let total=0;
  try{for(;;){const part=await reader.read();if(part.done)break;total+=part.value.byteLength;if(total>size)throw Error('Arşiv ölçüsü geçersiz.');chunks.push(part.value);}if(total!==size)throw Error('Arşiv eksik indi. Tekrar dene.');}
  catch(e){await reader.cancel().catch(()=>{});throw e;}
+ const blob=new Blob(chunks,{type:'application/zip'});const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),n=>n.toString(16).padStart(2,'0')).join('');if(digest!==archiveHash)throw Error('Arşiv SHA-256 özeti eşleşmiyor.');
  const match=(r.headers.get('Content-Disposition')||'').match(/filename="(gda-verified-[0-9]+\\.zip)"/);
- if(epoch!==sessionEpoch)throw Error('Oturum kapandı; indirme teslim edilmedi.');const url=URL.createObjectURL(new Blob(chunks,{type:'application/zip'}));const a=document.createElement('a');a.href=url;a.download=match?match[1]:'gda-verified.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);$('message').textContent='Doğrulanmış ZIP indirildi. İçindeki APK imzalama bilgisini kontrol et.';
+ if(epoch!==sessionEpoch)throw Error('Oturum kapandı; indirme teslim edilmedi.');const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=match?match[1]:'gda-verified.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);$('message').textContent='Doğrulanmış ZIP indirildi. İçindeki APK imzalama bilgisini kontrol et.';
 }
 const statusLabels={queued:'Sırada',dispatching:'Başlatılıyor',dispatched:'Başlatıldı',running:'Çalışıyor',static_pass:'Üretim tamamlandı, doğrulanıyor',verified:'Derleme doğrulandı',failed:'Başarısız',partial_blocked:'Kısmi / engellendi',cancelled:'İptal edildi',cancel_requested:'İptal bekleniyor',waiting_quota:'Ücretsiz bütçe bekliyor',success:'Başarılı',failure:'Başarısız',in_progress:'Çalışıyor',completed:'Tamamlandı',skipped:'Atlandı',timed_out:'Zaman aşımı',startup_failure:'Başlatma hatası',action_required:'İşlem gerekli',unknown:'Bilinmiyor'};
 const label=s=>statusLabels[s]||s||'Bilinmiyor';
@@ -229,9 +233,23 @@ function showJobs(){
  renderJobList($('jobs'),latestJobs.filter(job=>!isArchived(job)&&(!$('jobFilter').value||job.status===$('jobFilter').value)));
  renderJobList($('archiveJobs'),archivedJobs.filter(job=>isArchived(job)&&(!$('archiveFilter').value||archiveStatus(job)===$('archiveFilter').value)));
 }
+const errorKindLabels={gdscript_parse:'GDScript sözdizimi',missing_resource:'Eksik kaynak',build_export:'Derleme / dışa aktarma',signature:'APK imzası',network:'Ağ bağlantısı',scope:'Görev kapsamı',runtime:'Çalışma zamanı',toolchain:'Araç zinciri',unknown:'Belirlenemedi'};
+const reportFields=job=>[
+ ['Durum',String(job.status||'unknown')],
+ ['Durulan aşama',job.stopped_step||(job.status==='verified'&&job.gate_verified?'Yeşil APK kapısı tamamlandı':'Belirlenmedi')+(job.error_kind&&Object.hasOwn(errorKindLabels,job.error_kind)?' ('+errorKindLabels[job.error_kind]+')':'')],
+ ['APK SHA-256',/^[a-f0-9]{64}$/.test(job.apk_sha256||'')&&job.status==='verified'?job.apk_sha256:'Doğrulanmış APK hash kaydı yok'],
+ ['Tekrarlanan hata',job.repeated_error===1?'Evet':job.repeated_error===0?'Hayır':'Kayıt yok']
+];
+function appendStandardReport(article,job){
+ if(!['verified','failed','partial_blocked','cancelled','waiting_quota'].includes(job.status))return;
+ const box=element('div',undefined,'progressBox');
+ box.append(element('strong','Görev raporu'));
+ for(const [name,value] of reportFields(job))box.append(element('p',name+': '+value,'step'));
+ article.append(box);
+}
 async function copyJobError(job){
  let progress;try{progress=JSON.parse(job.progress_json||'null')}catch{}
- const content=[label(job.status),String(job.detail||''),...(progress?.failed||[]),job.run_url||''].filter(Boolean).join('\\n');
+ const content=[...reportFields(job).map(([k,v])=>k+': '+v),String(job.detail||''),...(progress?.failed||[]),job.run_url||''].filter(Boolean).join('\\n');
  try{if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(content);else throw Error('Clipboard unavailable');$('message').textContent='Hata panoya kopyalandı.';}
  catch{const fallback=document.createElement('textarea');fallback.value=content;document.body.append(fallback);fallback.select();try{if(!document.execCommand('copy'))throw Error('copy');$('message').textContent='Hata panoya kopyalandı.';fallback.remove();}catch{$('message').textContent='Hata metni seçildi; kopyalayabilirsin.';}}
 }
@@ -243,13 +261,14 @@ function renderJobList(box,shown){
   heading.append(element('strong',job.engine==='godot'?'Android / Godot 4':String(job.engine)),status);a.append(heading,element('p',String(job.idea||'').slice(0,160)+(String(job.idea||'').length>160?'…':''),'jobIdea'));
   a.append(element('small',job.created+(job.project_id?' · '+job.project_id:'')+(job.parent_job_id?' · Kaynak: '+job.parent_job_id+' ('+job.resume_mode+')':''),'jobMeta'));
 
-  if(job.status==='verified')a.append(element('small','Derleme ve otomatik açılış denetimi başarılı. Varsa sınırlı oyun mekaniği sonuçları doğrulanmış kaynak arşivindedir; tüm özellikler, fiziksel cihaz ve FPS ayrıca doğrulanmalıdır.','scope'));
+
   appendGameplay(a,job);
+  appendStandardReport(a,job);
   appendAgentProgress(a,job);
   appendProgress(a,job);
   const main=element('div',undefined,'primaryTools'),extra=element('details',undefined,'jobTools'),group=element('div',undefined,'buttonRow');
   extra.open=openTools.has(job.id);extra.ontoggle=()=>{if(extra.open)openTools.add(job.id);else openTools.delete(job.id);};extra.append(element('summary','Ayrıntılar ve görev araçları'));if(job.detail)extra.append(element('p',job.detail,'scope'));if(job.idea)extra.append(element('p',job.idea,'jobIdea'));
-  if(job.engine==='godot'&&job.status==='verified'&&job.run_url)main.append(button('Özel APK arşivini indir',()=>action(()=>downloadPrivate(job)),'button'));
+  if(job.engine==='godot'&&job.status==='verified'&&job.gate_verified===true&&job.run_url)main.append(button('Özel APK arşivini indir',()=>action(()=>downloadPrivate(job)),'button'));
   if(job.status==='verified'&&job.run_url)main.append(button('Bu kaynaktan geliştir',()=>setResume(job)));
   if(job.status==='waiting_quota'&&job.cancel_requested_at==null){
    a.append(element('p',job.recovered_by?'Bu kayıt artık aktif kota beklemiyor. Devam görevi: '+job.recovered_by:'Saklanan görevlerden devam edilebilir. Uzak kota düşükse ücretsiz CPU modeli denenir. Otomatik yeni görev oluşturulmaz.','scope'));
@@ -276,7 +295,7 @@ function renderJobList(box,shown){
   }
   if(['failed','cancelled','waiting_quota','partial_blocked'].includes(job.status))main.append(button('Hatayı kopyala',()=>copyJobError(job)));if(main.childElementCount)a.append(main);
   const links=element('div',undefined,'links');
-  for(const [url,text] of [[job.apk_url,job.apk_url?.endsWith('/game-arm64-release.apk')?'Doğrudan APK (yapılandırılmış imza)':'Doğrudan APK (test imzalı)'],[job.artifact_url,'GitHub ZIP / APK arşivi'],[job.diagnostics_url,'Hata günlükleri'],[job.run_url,'GitHub çalışması']])if(validGitHub(url)){const l=element('a',text);l.href=url;l.rel='noopener noreferrer';links.append(l);}
+  for(const [url,text] of [[job.apk_url,job.apk_url?.endsWith('/game-arm64-release.apk')?'Doğrudan APK (yapılandırılmış imza)':'Doğrudan APK (test imzalı)'],[job.engine==='godot'?null:job.artifact_url,'GitHub kaynak arşivi'],[job.diagnostics_url,'Hata günlükleri'],[job.run_url,'GitHub çalışması']])if(validGitHub(url)){const l=element('a',text);l.href=url;l.rel='noopener noreferrer';links.append(l);}
   if(links.childElementCount)a.append(links);
   group.append(button('GitHub ile eşitle',()=>action(async()=>{await api('/api/jobs/'+job.id+'/sync','POST');await refresh();})),button('Talimatı tekrar kullan',()=>{clearResume();$('idea').value=job.idea;$('engine').value=job.engine;$('idea').focus();}));
   if(!job.run_url)group.append(button('GitHub çalışma kimliğini doğrula',()=>{const run_id=window.prompt('GitHub Actions sayfasındaki sayısal çalışma kimliği');if(!run_id)return;action(async()=>{const result=await api('/api/jobs/'+job.id+'/link','POST',{run_id:run_id.trim()});$('message').textContent=result.found?'Gerçek çalışma doğrulandı.':result.throttled?'Eşitleme aralığı dolunca yeniden deneyin.':'Çalışma eşleşmedi.';await refresh();});}));
