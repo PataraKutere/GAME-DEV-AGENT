@@ -125,7 +125,7 @@ final class ApkDelivery {
     }
     if(!transportHash.equalsIgnoreCase(hex(digest.digest())))throw new SecurityException("Arşiv SHA256 eşleşmiyor");
    }finally{c.disconnect();}
-   PrivateArtifactZip.Metadata meta=PrivateArtifactZip.extract(archive,part,consent::active);
+   PrivateArtifactZip.Metadata meta=PrivateArtifactZip.extract(archive,part,consent::active,path.equals("/api/acceptance-apks/51676401929/artifact-download"));
    if(apkHash!=null&&(!apkHash.equalsIgnoreCase(meta.hash)||apkBytes!=part.length()))throw new SecurityException("APK D1 yeşil kapısı SHA256 veya boyut eşleşmiyor");
    if(!part.renameTo(target))throw new IOException("APK dosyası kaydedilemedi");
    Result result=verify(context,target,meta.certificate,meta.kind,meta.packageName,meta.versionCode,meta.versionName,consent);success=true;return result;

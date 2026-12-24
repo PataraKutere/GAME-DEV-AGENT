@@ -53,6 +53,16 @@ jobs:
           "$BT/aapt2" link -I "$JAR" --manifest out/manifest.xml -o out/unsigned.apk out/resources.zip
           (cd out/dex && zip ../unsigned.apk classes.dex)
           "$BT/zipalign" -P 16 -f 4 out/unsigned.apk out/aligned.apk
+      - name: Verify native extraction of exact Kayisdagi recovery archive
+        if: github.event.head_commit.message == 'Register verified Kayisdagi recovery in DemirGame APK library'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17805665188/zip" > out/recovery-archive.zip
+          echo "4cd675468c75e4fab272047f9b5a2a6deba16e3b40c497ce27092dec189da616  out/recovery-archive.zip" | sha256sum -c -
+          java -cp out/policy-tests com.patarakutere.gamedevagent.PrivateArtifactZipTest out/recovery-archive.zip
+          rm -f out/recovery-archive.zip
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push' || inputs.signing_mode == 'test'
         with:
@@ -121,7 +131,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: DemirGame-stable-unsigned-CANDIDATE-NOT-INSTALLABLE
-          run-id: 51648656042
+          run-id: 51669879936
           github-token: ${{ github.token }}
           path: out/previous-stable
       - name: Verify legacy and stable package identities, sign isolated migration fixture
@@ -137,7 +147,7 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           keytool -genkeypair -keystore "$tmp/migration.jks" -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Isolated migration test"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/stable.apk" out/stable/stable-aligned.apk
-          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='14' versionName='0.2.3'"
+          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='15' versionName='0.2.4'"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/previous.apk" out/previous-stable/stable-aligned.apk
           "$BT/apksigner" verify --verbose "$tmp/previous.apk"
           "$BT/apksigner" verify --verbose "$tmp/stable.apk"
@@ -151,7 +161,7 @@ jobs:
           "$BT/aapt2" link -I "$JAR" --manifest android-agent/tests/notification-probe-manifest.xml -o "$tmp/probe-unsigned.apk"
           (cd "$tmp/probe-dex" && zip "$tmp/probe-unsigned.apk" classes.dex)
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/probe.apk" "$tmp/probe-unsigned.apk"
-          GDA_NOTIFICATION_PROBE_APK="$tmp/probe.apk" GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.3 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.4 DemirGame
+          GDA_NOTIFICATION_PROBE_APK="$tmp/probe.apk" GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.4 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.5 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

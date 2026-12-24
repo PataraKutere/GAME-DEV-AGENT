@@ -251,10 +251,10 @@ function latestApkIdentity(acceptances){
 }
 function acceptanceResult(item,isLatest){
  const card=element('article',undefined,'completedResult'+(isLatest?' latestResult':'')),heading=element('div',undefined,'jobHeading');
- heading.append(element('h3',String(item.title||'Kabul APK').slice(0,100),'taskTitle'),element('span','Doğrulandı','badge verified'));card.append(heading,element('small','Kabul testi · '+readableBytes(item.apk_bytes)+' · '+readableDate(item.verified_at||item.created),'jobInfo'));
+ heading.append(element('h3',String(item.title||'Kabul APK').slice(0,100),'taskTitle'),element('span','Doğrulandı','badge verified'));card.append(heading,element('small',(item.origin==='manual_recovery'?'Ayrı kurtarma · ':'Kabul testi · ')+readableBytes(item.apk_bytes)+' · '+readableDate(item.verified_at||item.created),'jobInfo'));
  if(isLatest)card.append(element('p','Son doğrulanmış APK','latestMarker'));
  const tools=element('div',undefined,'primaryTools'),download=downloadControl('APK indir',()=>downloadAcceptance(item));download.setAttribute('aria-label','Doğrulanmış APK arşivini indir');tools.append(download,button('Hash Kopyala',()=>copyText(item.apk_sha256,'APK hash panoya kopyalandı.')));card.append(tools);
- const info=element('details',undefined,'jobTools'),link=element('a','GitHub çalışması');link.href=item.run_url;link.rel='noopener noreferrer';info.append(element('summary','Kabul testi ayrıntıları'),element('p','Bu kayıt izole üretim testidir; kullanıcı görevi değildir.','scope'),link);card.append(info);
+ const info=element('details',undefined,'jobTools'),link=element('a','GitHub çalışması');link.href=item.run_url;link.rel='noopener noreferrer';info.append(element('summary','Kabul testi ayrıntıları'),element('p',item.origin==='manual_recovery'?'Kullanıcı isteğiyle ayrı kurtarma; bağımsız APK doğrulandı, ajan görevi/D1 kapısı olarak kaydedilmedi.':'Bu kayıt izole üretim testidir; kullanıcı görevi değildir.','scope'),link);card.append(info);
  return card;
 }
 function showReadiness(readiness){

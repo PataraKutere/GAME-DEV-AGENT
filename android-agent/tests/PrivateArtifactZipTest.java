@@ -62,6 +62,15 @@ public class PrivateArtifactZipTest {
    f=members();f.put(SIGN,bytes(meta(sha(),true).replace("debug-test","debug-test\" , \"extra\":\"x")));reject(dir,f);
    f=members();f.put(SIGN,new byte[PrivateArtifactZip.MAX_METADATA+1]);reject(dir,f);
    f=members();f.put(NAME,new byte[0]);reject(dir,f);
+   Map<String,byte[]> recovery=new LinkedHashMap<>();
+   for(Map.Entry<String,byte[]> item:members().entrySet())recovery.put("game/"+item.getKey(),item.getValue());
+   writeZip(z,recovery);Path recovered=dir.resolve("recovered.apk");
+   check(PrivateArtifactZip.extract(z.toFile(),recovered.toFile(),()->true,true).hash.equals(sha()));
+   check(Arrays.equals(APK,Files.readAllBytes(recovered)));
+   reject(dir,recovery); // Ordinary job/acceptance extraction still refuses nested APKs.
+   recovery.put(NAME,APK);writeZip(z,recovery);boolean rejectedRecovery=false;
+   try{PrivateArtifactZip.extract(z.toFile(),dir.resolve("mixed.apk").toFile(),()->true,true);}catch(IOException|SecurityException e){rejectedRecovery=true;}
+   check(rejectedRecovery);check(!Files.exists(dir.resolve("mixed.apk")));
    // Duplicate central directory member, not just a case variant.
    f=members();f.put("game-arm64-debux.apk",APK);Path duplicate=dir.resolve("duplicate.zip");writeZip(duplicate,f);
    byte[] dup=Files.readAllBytes(duplicate),from=bytes("game-arm64-debux.apk"),to=bytes(NAME);
@@ -71,6 +80,13 @@ public class PrivateArtifactZipTest {
    ByteArrayOutputStream dest=new ByteArrayOutputStream();denied=false;try{PrivateArtifactZip.copyBounded(new ByteArrayInputStream(new byte[12]),dest,8,()->true);}catch(IOException e){denied=true;}check(denied);check(dest.size()<=8);
    denied=false;try{PrivateArtifactZip.extract(z.toFile(),dir.resolve("cancel.apk").toFile(),()->false);}catch(IOException e){denied=true;}check(denied);check(!Files.exists(dir.resolve("cancel.apk")));
    denied=false;try{PrivateArtifactZip.extract(z.toFile(),out.toFile(),()->true);}catch(IOException e){denied=true;}check(denied);check(Arrays.equals(APK,Files.readAllBytes(out)));
+   if(args.length==1){
+    File actual=new File(args[0]);Path actualOut=dir.resolve("real-recovery.apk");
+    PrivateArtifactZip.Metadata proof=PrivateArtifactZip.extract(actual,actualOut.toFile(),()->true,true);
+    check(proof.hash.equals("fe6360e7753261c78fdbd7821918d050b1c1451b0ec9e5e9106e4b5ddb2aa878"));
+    check(Files.size(actualOut)==27482263L);
+    check("org.gamedevagent.game.g51676401929".equals(proof.packageName));
+   }
    System.out.println("PrivateArtifactZip "+passes+" assertions passed.");
   }finally{try(java.util.stream.Stream<Path> paths=Files.walk(dir)){paths.sorted(Comparator.reverseOrder()).forEach(p->{try{Files.delete(p);}catch(IOException e){throw new RuntimeException(e);}});}}
  }

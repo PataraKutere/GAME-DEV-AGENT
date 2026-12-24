@@ -39,6 +39,8 @@ public class NativePolicyTest {
   check(hash.equals(NativePolicy.expectedHash(hash+"  "+name+"\n",name)));check(hash.equals(NativePolicy.expectedHash(hash.toUpperCase()+" *"+name,name)));check(NativePolicy.expectedHash(hash+" other.apk",name)==null);check(NativePolicy.expectedHash("short "+name,name)==null);
   check(NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.apk"));check(!NativePolicy.isCacheName("../evil.apk"));check(!NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.part"));
   String acceptedRun="51589728319",acceptedUrl=prefix+"/actions/runs/"+acceptedRun+"/artifacts/17768779260";
+  String recoveryRun="51676401929",recoveryUrl="https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+recoveryRun+"/artifacts/17805665188";
+  check(NativePolicy.isRecoveryRun(recoveryRun));check(NativePolicy.isAcceptanceArtifact(recoveryRun,recoveryUrl));check(!NativePolicy.isAcceptanceArtifact(recoveryRun,recoveryUrl.replace("17805665188","17803858959")));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,recoveryUrl));
   check(NativePolicy.isAcceptanceRun(acceptedRun));check(NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl));check(!NativePolicy.isAcceptanceArtifact("12",acceptedUrl));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl+"?x=1"));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("17768779260","99")));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("github.com","github.com.evil.test")));
   check(NativePolicy.apkTitle("Oyun "+hash,"").equals("Oyun …"));
   check(!NativePolicy.apkTitle("APK "+hash.toUpperCase(),"").contains(hash.toUpperCase()));check(NativePolicy.apkTitle("","00000000-0000-0000-0000-000000000000").equals("Görev 00000000"));

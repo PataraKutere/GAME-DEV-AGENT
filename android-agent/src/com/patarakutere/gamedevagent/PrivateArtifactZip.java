@@ -87,7 +87,9 @@ final class PrivateArtifactZip {
   if(name!=null&&(name.isEmpty()||name.length()>128))throw new SecurityException("Sürüm adı geçersiz");
  }
  private static String stringField(Map<String,String> fields,String name){String value=fields.get(name);if(value==null||!value.startsWith("\"")||!value.endsWith("\""))throw new SecurityException("İmza alanı eksik veya geçersiz");return value.substring(1,value.length()-1);}
- static Metadata extract(File archive,File output,Consent consent)throws Exception{
+ static Metadata extract(File archive,File output,Consent consent)throws Exception{return extract(archive,output,consent,false);}
+ static Metadata extract(File archive,File output,Consent consent,boolean recovery)throws Exception{
+  String prefix=recovery?"game/":"";
   ensure(consent);if(archive.length()<=0||archive.length()>MAX_ZIP)throw new IOException("Arşiv boyut sınırı");
   if(output.exists())throw new IOException("APK geçici dosyası zaten var");
   boolean success=false,created=false;
@@ -101,9 +103,9 @@ final class PrivateArtifactZip {
     if(size<0||size>MAX_APK||compressed<0||compressed>MAX_ZIP||declared>MAX_DECLARED-size)throw new IOException("Arşiv açılım boyutu sınırı");
     declared+=size;
     if(candidateName(name)){
-     if(e.isDirectory()||!(name.equals(APK)||name.equals(HASH)||name.equals(SIGNING))||size==0)throw new IOException("Beklenmeyen APK arşiv üyesi");
-     if(!name.equals(APK)&&size>MAX_METADATA)throw new IOException("APK doğrulama bilgisi boyut sınırı");
-     wanted.put(name,e);
+     if(e.isDirectory()||!(name.equals(prefix+APK)||name.equals(prefix+HASH)||name.equals(prefix+SIGNING))||size==0)throw new IOException("Beklenmeyen APK arşiv üyesi");
+     if(!name.equals(prefix+APK)&&size>MAX_METADATA)throw new IOException("APK doğrulama bilgisi boyut sınırı");
+     wanted.put(name.substring(prefix.length()),e);
     }
    }
    if(wanted.size()!=3)throw new IOException("Arşiv APK veya doğrulama dosyası eksik");

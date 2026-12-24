@@ -40,8 +40,9 @@ final class NativePolicy {
   if(bytes<1000000)return String.format(java.util.Locale.forLanguageTag("tr-TR"),"%.1f KB",bytes/1000.0);
   return String.format(java.util.Locale.forLanguageTag("tr-TR"),"%.1f MB",bytes/1000000.0);
  }
- static boolean isAcceptanceRun(String run){return "51589728319".equals(run);}
- static boolean isAcceptanceArtifact(String run,String url){return isAcceptanceRun(run)&&("https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+run+"/artifacts/17768779260").equals(url);}
+ static boolean isRecoveryRun(String run){return "51676401929".equals(run);}
+ static boolean isAcceptanceRun(String run){return "51589728319".equals(run)||isRecoveryRun(run);}
+ static boolean isAcceptanceArtifact(String run,String url){return isAcceptanceRun(run)&&("https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+run+"/artifacts/"+(isRecoveryRun(run)?"17805665188":"17768779260")).equals(url);}
  // Strict same-origin navigation command; no JS bridge, no arbitrary URL.
  static String nativeApkTarget(String value){
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"game-dev-agent.28berat28.workers.dev".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;
