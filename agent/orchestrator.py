@@ -2,16 +2,23 @@ import argparse,json,subprocess,shutil
 from pathlib import Path
 from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
-from .context import collect
+from .context import collect, excerpt_context, enforce_visible_edits
 from .patch import apply_blocks
 from .verifier import verify
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
 
+def task_context(root,task,idea,limit=10000):
+    try:
+        return collect(root,task["files"],limit)
+    except ValueError as exc:
+        if "Context limit" not in str(exc): raise
+        return excerpt_context(root,task["files"],idea+" "+task.get("title","")+" "+task.get("acceptance",""),limit)
+
 def split_task(provider,root,task,engine):
     children=decode(provider.ask("plan","Divide the supplied task into exactly two sequential, smaller implementation tasks. Return JSON array of objects with title, acceptance, files. Each child must require a small independent edit, preserve existing behavior, and use only parent file paths. Together cover the parent acceptance criteria.",
-        json.dumps({"task":task,"engine":engine,"context":collect(root,task["files"])},ensure_ascii=False)))
+        json.dumps({"task":task,"engine":engine,"context":task_context(root,task,task.get("acceptance",""))},ensure_ascii=False)))
     if not isinstance(children,list) or len(children)!=2:
         raise ValueError("Expected two subtasks")
     for child in children:
@@ -55,11 +62,12 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         failures=[]
         for attempt in range(3):
             try:
-                context=collect(root,task["files"])
-                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. Prefer at most two small edits per response. Avoid rewriting entire existing files. No commands. Preserve API contract. End code in newline.",
+                context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
+                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. If excerpts are supplied, use only exact old blocks visible inside a single excerpt; never guess unseen source. Prefer at most two small edits per response. Avoid rewriting entire existing files. No commands. Preserve API contract. End code in newline.",
                     json.dumps({"idea":idea,"task":task,"context":context,"previous_error":error},ensure_ascii=False))
                 edits=decode(reply)
                 if isinstance(edits,dict) and set(edits)=={"edits"}: edits=edits["edits"]
+                enforce_visible_edits(edits,context)
                 apply_blocks(root,edits,task["files"])
                 ok,error=verify(root,engine)
                 if not ok: raise ValueError(error)
