@@ -9,6 +9,9 @@ const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../cloud/s
 const DB={prepare(statement){let args=[];return {bind(...v){args=v;return this},async run(){return {meta:{changes:sql.prepare(statement).run(...args).changes}}},async all(){return {results:sql.prepare(statement).all(...args)}},async first(){return sql.prepare(statement).get(...args)??null}}},async batch(statements){sql.exec('BEGIN');try{const out=[];for(const s of statements)out.push(await s.run());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}}};
 const jobId='6ea9d604-230c-4a2d-9ec0-7184165be313';
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,detail,run_url,progress_json) VALUES(?,?,'godot','failed',?,?,?)").run(jobId,'Fixture: engine source verification','Compiler stopped; no APK','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12345',JSON.stringify({total:5,completed:3,steps:[{name:'generate',status:'success',steps:[]},{name:'verify',status:'failure',steps:[{name:'Verify syntax and build',status:'failure'}]}]}));
+const verifiedId='7ea9d604-230c-4a2d-9ec0-7184165be313', queuedId='8ea9d604-230c-4a2d-9ec0-7184165be313';
+sql.prepare("INSERT INTO jobs(id,idea,engine,status,detail,run_url) VALUES(?,?,'godot','verified',?,?)").run(verifiedId,'Fixture: completed game source','Build verified','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12346');
+sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase) VALUES(?,?,'godot','queued','ready')").run(queuedId,'Fixture: queued cancellable task');
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -23,6 +26,22 @@ try{
  const version=page.locator('#liveVersion');await version.waitFor({state:'visible'});
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
  await page.getByText('Fixture: engine source verification',{exact:false}).first().waitFor();
+ await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
+ await page.locator('#idea').fill('Keep draft, improve menu and controls');
+ await page.locator('#publish').check();
+ const beforeJobs=sql.prepare('SELECT COUNT(*) n FROM jobs').get().n;
+ await page.locator('#completedRows').getByRole('button',{name:'Geliştirmeye devam et'}).click();
+ if(!await page.locator('#resumeBox').isVisible()||!await page.locator('#engine').isDisabled()||!await page.locator('#project').isDisabled()||await page.locator('#idea').inputValue()!=='Keep draft, improve menu and controls'||!await page.locator('#publish').isChecked())throw Error('Exact source selection or draft preservation failed');
+ if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Selecting a completed project created a job');
+ await page.locator('#cancelResume').click();
+ if(await page.locator('#resumeBox').isVisible()||await page.locator('#engine').isDisabled())throw Error('Source selection could not be cleared');
+ const queued=page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'});
+ await queued.getByRole('button',{name:'Görevi iptal et'}).click();
+ await page.waitForFunction(()=>document.getElementById('message').textContent.includes('iptal edildi'));
+ if(sql.prepare('SELECT status FROM jobs WHERE id=?').get(queuedId).status!=='cancelled')throw Error('Fresh queued job cancellation did not persist');
+ if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Cancellation created a job');
+ console.log('PASS actual Chromium completed project selection, preserved draft, and local queued cancellation');
+
  mkdirSync('out/panel-screens',{recursive:true});
  for(const width of [320,390,1280]){
   await page.setViewportSize({width,height:900});
