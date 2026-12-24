@@ -1,0 +1,83 @@
+name: DemirGame one-shot green APK
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/green2d-acceptance.yml']
+permissions:
+  contents: read
+jobs:
+  generate:
+    if: github.event.head_commit.message == 'Run one-shot DemirGame green 2D APK acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare free local model
+        env:
+          GDA_LOCAL_MODEL_VARIANT: '1.5b'
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Configure locked game with real AI
+        env:
+          GDA_GREEN_TEMPLATE: '1'
+        run: |
+          python -m agent.orchestrator --engine godot --idea "Title NEON CORE, collect 5 energy cores, 3 health, 45 seconds, normal difficulty, cyan accent." --provider auto --planner "" --coder "" --output out/game
+          python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"))'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green2d-source
+          path: |
+            out/game
+            out/game-report.json
+          retention-days: 14
+  verify:
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: green2d-source
+          path: out
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Green APK actual isolated build
+        run: |
+          set -eu
+          python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"))'
+          python scripts/apk-identity.py prepare out/game/export_presets.cfg new "$GITHUB_RUN_ID" > out/apk-identity.json
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json
+          python -m agent.provenance receipt out/game godot
+          python -m agent.provenance check out/game godot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green2d-verified-build
+          path: out/game
+          if-no-files-found: error
+          retention-days: 30
+  gate:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: green2d-verified-build
+          path: build
+      - name: Match actual APK SHA-256 to D1
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build green2d-acceptance.yml

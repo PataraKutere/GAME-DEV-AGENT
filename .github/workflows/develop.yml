@@ -198,7 +198,7 @@ jobs:
         if: inputs.resume_run != ''
         run: |
           test -d out/game/src
-          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/game-gameplay-evidence.json out/game/game-gameplay-repair.json out/game/agent-review.json
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/game-gameplay-evidence.json out/game/game-gameplay-repair.json out/game/agent-review.json out/game/green-apk-proof.json
       - name: Restore requested repair checkpoint
         if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks' && inputs.resume_mode != 'resume_failed'
         id: restore_checkpoint
@@ -288,7 +288,7 @@ jobs:
         if: steps.local_decision.outputs.prepare == 'true'
         continue-on-error: true
         env:
-          GDA_LOCAL_MODEL_VARIANT: ${{ vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
+          GDA_LOCAL_MODEL_VARIANT: ${{ (inputs.engine == 'godot' && inputs.resume_run == '' && inputs.repository == '') && '1.5b' || vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
         run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
@@ -296,6 +296,7 @@ jobs:
         env:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
+          GDA_GREEN_TEMPLATE: "1"
           GDA_PROGRESS_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           GDA_CANCEL_ENFORCE: "1"
           GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
@@ -414,7 +415,7 @@ jobs:
         if: steps.repair_local_decision.outputs.prepare == 'true'
         continue-on-error: true
         env:
-          GDA_LOCAL_MODEL_VARIANT: ${{ vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
+          GDA_LOCAL_MODEL_VARIANT: '1.5b'
         run: bash scripts/local-cpu-prepare.sh
       - name: Verify syntax and build
         id: verify_build
@@ -461,6 +462,11 @@ jobs:
             git -C out/game add .
             git -C out/game commit -m "Generated source checkpoint"
             attempts=(0 1 2 3)
+            locked=0
+            if [ -f out/game/demirgame-profile.json ]; then
+              locked=1
+              python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"))'
+            fi
             if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
               attempts=(0)
               test -z "$OPENROUTER_API_KEY"
@@ -480,7 +486,7 @@ jobs:
                 selected="$candidate"
                 # One optional scoped free repair; a valid baseline APK is never
                 # lost to an uncertain patch, quota exhaustion or weaker test.
-                if [ "$JOB_ID" != 51541173-2920-4000-8000-000000000006 ] && [ "$RESUME_MODE" != rebuild ]; then
+                if [ "$locked" = 0 ] && [ "$JOB_ID" != 51541173-2920-4000-8000-000000000006 ] && [ "$RESUME_MODE" != rebuild ]; then
                   repair_base=$(git -C out/game rev-parse HEAD)
                   receipt=out/gameplay-repair.json
                   python3 -m agent.cancel_gate
@@ -505,16 +511,17 @@ jobs:
                   cp "$receipt" out/game/game-gameplay-repair.json
                 fi
                 python3 -m agent.cancel_gate
-                cp "$selected/game-arm64-debug.apk" "$selected/game-arm64-debug.apk.sha256" "$selected/game-arm64-debug.apk.signing.json" "$selected/game-runtime-probe.json" "$selected/game-gameplay-evidence.json" out/game/
+                cp "$selected/game-arm64-debug.apk" "$selected/game-arm64-debug.apk.sha256" "$selected/game-arm64-debug.apk.signing.json" "$selected/game-runtime-probe.json" "$selected/game-gameplay-evidence.json" "$selected/green-apk-proof.json" out/game/
                 exit 0
               fi
               if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ] || [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
-                echo "Build still fails; rebuild mode does not silently request new code."
+                git -C out/game reset --hard "$(git -C out/game rev-list --max-parents=0 HEAD)"
+                echo "PARTIAL_BLOCKED: initial checkpoint restored; no verified APK."
                 exit 1
               fi
               checkpoint=$(git -C out/game rev-parse HEAD)
               # First try a narrowly compiler-proven syntax conversion; no model request.
-              if python -m agent.godot_repair out/game "diagnostics/godot-$attempt.log"; then
+              if [ "$locked" = 0 ] && python -m agent.godot_repair out/game "diagnostics/godot-$attempt.log"; then
                 git -C out/game add src
                 git -C out/game commit -m "Compiler-proven GDScript syntax repair"
                 echo "Compiler rule applied; next isolated build must still verify it."
@@ -523,13 +530,14 @@ jobs:
               git -C out/game reset --hard "$checkpoint"
               git -C out/game clean -fd
               if ! python -m agent.orchestrator --engine godot --idea "Repair the actual Godot compiler/runtime diagnostics in this game. Inspect involved scripts, scene structure and existing resources; resolve mandatory missing dependencies using authorized src/ resources or explicit construction. Preserve the original mission and existing gameplay. Never invent resource paths or remove features merely to silence the compiler." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
-                if python3 -m agent.quota_checkpoint out/game-report.json; then
+                if [ "$locked" = 0 ] && python3 -m agent.quota_checkpoint out/game-report.json; then
                   echo "Preserving exact partial repair checkpoint on quota deferral"
                   exit 1
                 fi
                 git -C out/game reset --hard "$checkpoint"
                 git -C out/game clean -fd
                 echo "Repair attempt failed; restored committed source"
+                if [ "$locked" = 1 ]; then rm -f out/game-report.json; fi
               fi
               cp out/game-report.json "diagnostics/repair-$attempt.json"
             done
@@ -636,9 +644,29 @@ jobs:
           python -c 'import subprocess; paths=subprocess.check_output(["git","diff","--cached","--name-only","-z"]).split(bytes([0])); assert all(p.startswith(b"src/") for p in paths if p)'
           git -c core.hooksPath=/dev/null -c user.name="DemirGame" -c user.email="agent@localhost" commit -m "Verified agent development"
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-  release:
-    if: inputs.publish_apk && inputs.engine == 'godot'
+  green-gate:
+    if: inputs.engine == 'godot' && inputs.job_id != '' && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.job_id != '51523132-2930-4000-8000-000000000005'
     needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-game-build
+          path: build
+      - name: Match actual APK SHA-256 to D1
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml
+  release:
+    if: inputs.publish_apk && inputs.engine == 'godot' && needs.green-gate.result == 'success' && inputs.job_id == ''
+    needs: [verify, green-gate]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -698,7 +726,7 @@ jobs:
           gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" "$apk.signing.json" build/build-provenance.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SIGNING_KIND Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; physical Android installation and gameplay acceptance pending. Updates require matching signer certificate and package ID."
   report:
     if: always() && inputs.job_id != ''
-    needs: [generate, verify, release]
+    needs: [generate, verify, green-gate, release]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -712,6 +740,8 @@ jobs:
           JOB_ID: ${{ inputs.job_id }}
           GENERATE: ${{ needs.generate.result }}
           VERIFY: ${{ needs.verify.result }}
+          GREEN_GATE: ${{ needs.green-gate.result }}
+          GATE_REQUIRED: ${{ inputs.engine == 'godot' && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.job_id != '51523132-2930-4000-8000-000000000005' }}
           QUOTA_DEFERRED: ${{ needs.generate.outputs.quota_deferred == 'true' || needs.verify.outputs.quota_deferred == 'true' }}
           QUOTA_REASON: ${{ needs.generate.outputs.quota_reason || needs.verify.outputs.quota_reason || 'unknown' }}
           RELEASE: ${{ needs.release.result }}

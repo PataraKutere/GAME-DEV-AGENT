@@ -55,7 +55,7 @@ runner=(sudo -n unshare --net --pid --fork --kill-child --mount-proc --
 sudo -n chown -h -R -P "$(id -u):$(id -g)" "$tmp/project" "$tmp/home"
 if find "$tmp/project" -type l -print -quit | grep -q .; then echo "Isolation rejected symbolic link in build output"; exit 1; fi
 (cd "$repo" && python3 -m agent.build_source_guard "$original" "$tmp/project")
-outputs=(game-arm64-debug.apk game-arm64-debug.apk.sha256 game-arm64-debug.apk.signing.json game-runtime-probe.json game-gameplay-evidence.json)
+outputs=(game-arm64-debug.apk game-arm64-debug.apk.sha256 game-arm64-debug.apk.signing.json game-runtime-probe.json game-gameplay-evidence.json green-apk-proof.json)
 for name in "${outputs[@]}"; do
   test -f "$tmp/project/$name" && test ! -L "$tmp/project/$name" && test -s "$tmp/project/$name"
 done

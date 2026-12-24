@@ -30,7 +30,7 @@ test('authenticated project memory supplies source without public release by def
  let input;t.mock.method(globalThis,'fetch',async(url,o)=>{assert.equal(url,ghRepo+'/actions/workflows/develop.yml/dispatches');input=JSON.parse(o.body).inputs;return new Response(null,{status:204})});
  const result=await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Improve a real existing game',project_id:'iron'}),env);assert.equal(result.status,201);assert.equal(input.publish_apk,'false');assert.equal(input.repository,'PataraKutere/IRON-KINGDOM');assert.match(input.idea,/Preserve offline/);assert.equal(sql.prepare('SELECT project_id FROM jobs').get().project_id,'iron');assert.equal((await worker.fetch(req('/api/projects','GET',null,'wrong'),env)).status,401);
 });
-test('failed 403 dispatch is retained without inventing success; run reconciliation yields verified artifact',async(t)=>{
+test('failed 403 dispatch is retained without inventing success; reconciliation blocks missing green receipt',async(t)=>{
  const {env,sql}=realistic();
  let mode='dispatch',id;let calls=0;
  t.mock.method(globalThis,'fetch',async(url,o)=>{
@@ -42,7 +42,7 @@ test('failed 403 dispatch is retained without inventing success; run reconciliat
   throw Error('unexpected '+url);
  });
  const r=await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Build a game for me'}),env);assert.equal(r.status,502);id=(await r.json()).id;assert.match(sql.prepare('SELECT detail FROM jobs').get().detail,/403/);
- mode='sync';const s=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(s.status,200);const job=(await s.json()).job;assert.equal(job.status,'verified');assert.equal(job.artifact_url,uiRun+'123/artifacts/456');assert.equal(job.apk_url,null);const previous=calls;assert.equal((await (await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).json()).throttled,true);assert.equal(calls,previous);
+ mode='sync';const s=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(s.status,200);const job=(await s.json()).job;assert.equal(job.status,'partial_blocked');assert.equal(job.artifact_url,null);assert.equal(job.apk_url,null);const previous=calls;assert.equal((await (await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).json()).throttled,true);assert.equal(calls,previous);
 });
 test('runner callback cannot roll back completed job, or overwrite another run',async()=>{
  const {env,sql}=realistic();const id=crypto.randomUUID();sql.prepare('INSERT INTO jobs(id,idea,engine) VALUES(?,?,?)').run(id,'test project task','godot');
@@ -339,7 +339,7 @@ test('quota requires trusted successful deferred step; cron does not retry; expl
  const initial=JSON.parse(sql.prepare('SELECT dispatch_inputs_json FROM jobs WHERE id=?').get(id).dispatch_inputs_json);assert.equal(initial.idea,'Improve test game project\n\nKayıtlı proje notları:\nold exact memory');
  sql.prepare('UPDATE jobs SET run_url=? WHERE id=?').run(uiRun+rid,id);
  const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return (await(await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).json()).job;};
- assert.equal((await sync()).status,'failed'); // quota word alone, and unsuccessful marker, are not evidence
+ assert.equal((await sync()).status,'partial_blocked'); // quota word alone, and unsuccessful marker, are not evidence
  marker='success';assert.equal((await sync()).status,'waiting_quota');
  sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);assert.equal((await(await worker.fetch(req('/api/sync','POST'),env)).json()).checked,0);assert.equal(dispatches.length,1);
  assert.equal((await worker.fetch(req('/api/jobs/'+id+'/recover','POST'),env)).status,409);

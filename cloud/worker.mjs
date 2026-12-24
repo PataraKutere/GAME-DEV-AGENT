@@ -5,6 +5,7 @@ import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} fro
 import {handleArtifactProbe} from './artifact-probe.mjs';
 import {handleOidcDiagnostic} from './runner-diagnostics.mjs';
 import {panel} from './panel.mjs';
+import {handleGreenGate,readGreenGate} from './green-gate.mjs';
 import {ARTIFACT_CAP,streamVerifiedArtifact} from './artifact-delivery.mjs';
 import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc,verifyRunnerAttemptOidc,verifyE2eOidc,verifyAiE2eOidc} from './github-auth.mjs';
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-GDA-Response':'1'}});
@@ -25,8 +26,8 @@ const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const runId=/^\d{1,20}$/;
 const projectId=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const branchPattern=/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,120}$/;
-const terminal=new Set(['verified','failed','cancelled','waiting_quota']);
-const stages={queued:0,dispatching:0,dispatched:1,running:2,static_pass:3,verified:4,failed:4,cancelled:4,waiting_quota:4};
+const terminal=new Set(['verified','failed','cancelled','waiting_quota','partial_blocked']);
+const stages={queued:0,dispatching:0,dispatched:1,running:2,static_pass:3,verified:4,failed:4,cancelled:4,waiting_quota:4,partial_blocked:4};
 const ghHeaders=token=>({Authorization:'Bearer '+token,'User-Agent':'GameDevAgent','Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'});
 const gh=async(env,path,options={})=>fetch(apiRoot+path,{...options,headers:ghHeaders(await githubToken(env)),redirect:'manual',signal:AbortSignal.timeout(15000)});
 const decodeRun=url=>typeof url==='string'&&url.startsWith(runBase)&&runId.test(url.slice(runBase.length))?url.slice(runBase.length):null;
@@ -35,7 +36,7 @@ async function dispatch(env,id,inputs){
  try{
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
   const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source'].includes(key)));
-  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=COALESCE(dispatch_inputs_json,?),dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(JSON.stringify(snapshot),id).run();
+  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=COALESCE(dispatch_inputs_json,?),green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(JSON.stringify(snapshot),id).run();
   if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
   const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs}})});
   if(r.ok){
@@ -80,6 +81,24 @@ async function latestAcceptance(env){
   }
   return json({title:'LOST STATION',status,run_url:runBase+id,artifact_url:artifact,progress_json:JSON.stringify(stageSnapshot(records)),checked_at:new Date().toISOString(),scope:'isolated_acceptance'});
  }catch{return json({error:'Üretim testi bağlantısı geçici olarak okunamadı'},502);}
+}
+async function latestGreenAcceptance(env){
+ if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
+ try{
+  const reply=await gh(env,'/actions/workflows/green2d-acceptance.yml/runs?event=push&per_page=1');
+  if(!reply.ok)return json({error:'Yeşil APK testi okunamadı'},502);
+  const run=(await reply.json()).workflow_runs?.[0];
+  if(!run)return json({title:'NEON ÇEKİRDEK',status:'queued',scope:'isolated_acceptance',checked_at:new Date().toISOString()});
+  const id=String(run.id);
+  if(!runId.test(id)||run.repository?.full_name!==repo||run.path!=='.github/workflows/green2d-acceptance.yml'||run.event!=='push')return json({error:'Test kimliği uyuşmuyor'},409);
+  const jr=await gh(env,'/actions/runs/'+id+'/jobs?per_page=50');
+  if(!jr.ok)return json({error:'Test adımları okunamadı'},502);
+  const records=(await jr.json()).jobs||[];
+  const receipt=await readGreenGate(env,id,Number(run.run_attempt),null);
+  const verified=run.status==='completed'&&run.conclusion==='success'&&receipt&&records.some(j=>j.name==='gate'&&j.conclusion==='success');
+  const status=verified?'verified':run.status==='completed'?'partial_blocked':run.status==='queued'?'queued':'running';
+  return json({title:'NEON ÇEKİRDEK',status,run_url:runBase+id,artifact_url:verified?runBase+id+'/artifacts/'+receipt.artifact_id:null,apk_sha256:verified?receipt.apk_sha256:null,progress_json:JSON.stringify(stageSnapshot(records)),scope:'isolated_acceptance',checked_at:new Date().toISOString()});
+ }catch{return json({error:'Yeşil APK testi okunamadı'},502);}
 }
 async function recordEvent(env,id,status,detail,progress){
  const body=JSON.stringify({status,detail,progress});
@@ -221,7 +240,7 @@ async function syncJob(env,id,candidateId=null){
    else if([generate,verify].some(j=>j?.conclusion==='failure'&&Array.isArray(j.steps)&&j.steps.some(step=>step.name==='Record quota deferred'&&step.conclusion==='success'))||(row.quota_report_run===rid&&(generate?.conclusion==='failure'||verify?.conclusion==='failure'))){
     state='waiting_quota';
     detail=('Ücretsiz AI kotası bekleniyor; otomatik yeniden başlatılmadı · '+detail).slice(0,1000);
-   }else state='failed';
+   }else state=row.green_gate_required?'partial_blocked':'failed';
   }else if(state==='running'&&generate?.conclusion==='success')state='static_pass';
   if(run.status==='completed'){
     const ar=await gh(env,'/actions/runs/'+rid+'/artifacts?per_page=100');
@@ -236,8 +255,14 @@ async function syncJob(env,id,candidateId=null){
    }
   }
  }
+ if(row.engine==='godot'&&row.green_gate_required&&state==='verified'){
+  const gate=await readGreenGate(env,rid,Number(run.run_attempt),row.id);
+  if(!gate||!artifact||!artifact.endsWith('/artifacts/'+gate.artifact_id)){state='partial_blocked';apk=null;artifact=null;detail='Yeşil APK kapısı doğrulanmadı: D1 SHA-256 veya arşiv eşleşmesi yok.';}
+  // A re-signed public release has different bytes; only the matched private artifact is offered.
+  apk=null;
+ }
  if(cancelling&&state==='waiting_quota'){state='cancelled';detail='GitHub çalışma kota nedeniyle durdu; kullanıcı devam isteğini iptal etti.';}
- await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1)').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0).run();
+ await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1)').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0).run();
  const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(updated?.status==='waiting_quota')await markWaitingQuota(env,id,'unknown');
  if(updated?.status===state&&(row.status!==state||row.detail!==updated.detail||row.progress_json!==JSON.stringify(progress)))await recordEvent(env,id,state,updated.detail,progress);
@@ -358,6 +383,7 @@ async function rebuildVerifiedJob(env,row,b){
 async function resumeQuotaJob(env,row,b,automatic=false){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
  if(!row||row.diagnostic||row.status!=='waiting_quota'||row.cancel_requested_at!=null)return json({error:'Yalnız ücretsiz kota bekleyen görev devam ettirilebilir'},409);
+ if(automatic&&/lost\s+station/i.test(row.idea||''))return json({error:'LOST STATION donduruldu'},409);
  if(automatic&&(row.auto_resume_budget<1||row.auto_resume_until<=Date.now()))return json({error:'Otomatik devam süresi veya hakkı doldu'},409);
  const id=b.request_id;
  if(row.recovered_by){
@@ -484,7 +510,7 @@ async function processResumeRequest(env){
  if(!claimed.meta.changes)return;
  try{
   const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(entry.job_id).first();
-  const result=await resumeQuotaJob(env,row,{request_id:entry.request_id});
+  const result=/lost\s+station/i.test(row?.idea||'')?json({error:'LOST STATION donduruldu'},409):await resumeQuotaJob(env,row,{request_id:entry.request_id});
   const body=await result.json();
   const sent=result.ok&&body.dispatched===true;
   await env.DB.prepare("UPDATE job_resume_requests SET state=?,detail=? WHERE job_id=? AND state='claimed'").bind(sent?'sent':'blocked',sent?'Doğrulanmış kaynak devamı GitHub’a gönderildi':short(body.error||'Başlatma doğrulanamadı',300),entry.job_id).run();
@@ -497,6 +523,8 @@ async function jobArtifactDownload(env,id){
  const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(!row)return json({error:'Görev bulunamadı'},404);
  if(row.engine!=='godot'||row.status!=='verified')return json({error:'Yalnızca doğrulanmış Android görev arşivi indirilebilir'},409);
+ if(row.green_gate_required){const rid=decodeRun(row.run_url),gate=await env.DB.prepare('SELECT artifact_id FROM green_apk_gates WHERE run_id=? AND job_id=? ORDER BY run_attempt DESC LIMIT 1').bind(rid,row.id).first();if(!gate||!row.artifact_url?.endsWith('/artifacts/'+gate.artifact_id))return json({error:'Yeşil APK kapısı doğrulanmadı'},409);}
+
  const rid=decodeRun(row.run_url);
  if(!rid)return json({error:'Göreve bağlı GitHub çalışması bulunamadı'},409);
  if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
@@ -580,7 +608,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.0',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -605,6 +633,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(result.meta.changes)await recordEvent(env,b.id,'running','AI: '+progress.phase+' · '+progress.completed+'/'+progress.planned+(progress.title?' · '+progress.title:''),progress);
      return json({updated:result.meta.changes});
    }
+   if(path==='/api/runner/green-gate'&&method==='POST')return handleGreenGate(request,env,gh,json);
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);
    if(path==='/api/runner/ai-e2e-check'&&method==='POST')return await e2eCheck(request,env,aiDiagnostic);
@@ -623,9 +652,14 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(!oidc&&!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
      const raw=await request.text();if(raw.length>8000)return json({error:'Rapor çok uzun'},413);
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
-     if(!b||typeof b.id!=='string'||!['running','failed','static_pass','verified','waiting_quota'].includes(b.status)||typeof b.detail!=='string'||b.detail.length>1000||typeof b.run_url!=='string'||!/^https:\/\/github\.com\/PataraKutere\/GAME-DEV-AGENT\/actions\/runs\/\d+$/.test(b.run_url))return json({error:'Geçersiz rapor'},400);
+     if(!b||typeof b.id!=='string'||!['running','failed','static_pass','verified','waiting_quota','partial_blocked'].includes(b.status)||typeof b.detail!=='string'||b.detail.length>1000||typeof b.run_url!=='string'||!/^https:\/\/github\.com\/PataraKutere\/GAME-DEV-AGENT\/actions\/runs\/\d+$/.test(b.run_url))return json({error:'Geçersiz rapor'},400);
      if(!uuid.test(b.id))return json({error:'Geçersiz görev kimliği'},400);
      if(reservedDiagnostic(b.id)&&!oidc)return json({error:'Denetim yalnız OIDC raporunu kabul eder'},401);
+     if(b.status==='verified'){
+      const guarded=await env.DB.prepare('SELECT green_gate_required FROM jobs WHERE id=?').bind(b.id).first();
+      if(guarded?.green_gate_required){const gate=await readGreenGate(env,decodeRun(b.run_url),Number(b.gameplay?.run_attempt||1),b.id);
+       if(!oidc||!gate)return json({error:'Yeşil APK kapısı henüz doğrulanmadı'},409);}
+     }
      const gameplay=b.gameplay===undefined?null:validateGameplaySummary(b.gameplay);
      if(b.gameplay!==undefined&&(!gameplay||!oidc||b.status!=='verified'||reservedDiagnostic(b.id)))return json({error:'Oyun denetimi yalnız geçerli OIDC doğrulama raporuyla alınır'},400);
 
@@ -671,6 +705,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/session/logout'&&method==='POST')return endPanelSession(request,env);
    const bearer=request.headers.get('Authorization');
    if(bearer ? !await authorized(request,env.PANEL_TOKEN) : !await hasPanelSession(request,env))return json({error:'Giriş gerekli veya erişim anahtarı geçersiz'},401);
+   if(path==='/api/green/latest'&&method==='GET')return latestGreenAcceptance(env);
    if(path==='/api/acceptance/latest'&&method==='GET')return latestAcceptance(env);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
@@ -683,8 +718,8 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/jobs'&&method==='GET'){
      if(new URL(request.url).searchParams.get('view')==='panel'){
        const [current,archive]=await Promise.all([
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled','cancel_requested') AND NOT (status='waiting_quota' AND recovered_by IS NOT NULL) ORDER BY created DESC,rowid DESC LIMIT 50").all(),
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND (status IN ('failed','cancelled','cancel_requested') OR (status='waiting_quota' AND recovered_by IS NOT NULL)) ORDER BY created DESC,rowid DESC LIMIT 50").all()
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled','cancel_requested','partial_blocked') AND NOT (status='waiting_quota' AND recovered_by IS NOT NULL) ORDER BY created DESC,rowid DESC LIMIT 50").all(),
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND (status IN ('failed','cancelled','cancel_requested','partial_blocked') OR (status='waiting_quota' AND recovered_by IS NOT NULL)) ORDER BY created DESC,rowid DESC LIMIT 50").all()
        ]);
        return json({jobs:current.results,archive:archive.results});
      }

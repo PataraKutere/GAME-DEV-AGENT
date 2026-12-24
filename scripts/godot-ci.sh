@@ -16,12 +16,12 @@ fi
 unzip -q "$tmp/godot.zip" -d "$tmp"
 godot="$tmp/Godot_v${version}_linux.x86_64"
 timeout 180 "$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
-if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/import.log"; then exit 1; fi
+if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/import.log"; then exit 1; fi
 timeout 180 "$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
-if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/run.log"; then exit 1; fi
+if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/run.log"; then exit 1; fi
 while IFS= read -r -d '' script; do
-    timeout 180 "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
-    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/check.log"; then exit 1; fi
+    timeout 180 "$godot" --headless --path "$project" --script "$script" --check-only --quit 2>&1 | tee "$tmp/check.log"
+    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/check.log"; then exit 1; fi
 done < <(find "$project/src" -type f -name '*.gd' -print0)
 # Independent tool-owned launch observation. No model-provided assertions and
 # no claim that all requested gameplay or phone performance has been verified.
@@ -43,6 +43,11 @@ if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     timeout 60 "$godot" --headless --path "$project" --script "$script_dir/crystal-run-acceptance.gd" 2>&1 | tee "$tmp/crystal.log"
     grep -q '^PASS Crystal Run:' "$tmp/crystal.log"
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/crystal.log"; then exit 1; fi
+fi
+if [[ -f "$project/demirgame-profile.json" ]]; then
+    timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/green2d-smoke.gd" 2>&1 | tee "$tmp/green2d.log"
+    grep -q '^PASS GREEN2D mechanics and no crash$' "$tmp/green2d.log"
+    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/green2d.log"; then exit 1; fi
 fi
 # Export debug APK using matching official templates and runner SDK.
 if [ -n "${GDA_TEMPLATES_ARCHIVE:-}" ]; then
@@ -192,3 +197,14 @@ with open(sys.argv[2], "w", encoding="utf-8") as out:
     json.dump({"signing": "debug-test", "identity": json.load(open(sys.argv[4], encoding="utf-8")), "pre_resign_apk_sha256": sys.argv[5], "certificate_sha256": cert, "apk_sha256": open(sys.argv[3], encoding="utf-8").read().split()[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
     out.write("\n")
 PYSIGN
+
+# Trusted proof is written only after real syntax, smoke, ARM64 export,
+# zipalign, signer verification and actual local SHA checks have passed.
+python3 - "$apk" "$project/green-apk-proof.json" <<'PYGREEN'
+import hashlib,json,sys
+from pathlib import Path
+apk=Path(sys.argv[1]);actual=hashlib.sha256(apk.read_bytes()).hexdigest()
+assert actual==Path(str(apk)+".sha256").read_text().split()[0]
+Path(sys.argv[2]).write_text(json.dumps({"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True},sort_keys=True))
+print("PASS green APK local SHA-256 and build checks; D1 confirmation pending")
+PYGREEN

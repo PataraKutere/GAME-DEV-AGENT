@@ -25,11 +25,11 @@ const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const realFetch=globalThis.fetch;
 globalThis.fetch=async(url,options)=>{
  const u=String(url);
- if(u.endsWith('/actions/runs/51582383510'))return Response.json({id:51582383510,event:'push',head_sha:'2e5ed73e88b162364d114160d4bf93ad44d370d6',path:'.github/workflows/one-shot-lost-station-acceptance.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'in_progress'});
+ if(u.includes('/actions/workflows/green2d-acceptance.yml/runs?'))return Response.json({workflow_runs:[{id:51582383510,event:'push',run_attempt:1,path:'.github/workflows/green2d-acceptance.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'in_progress'}]});
  if(u.endsWith('/actions/runs/51582383510/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',status:'in_progress',steps:[{name:'Continue actual pending code with production orchestrator',status:'in_progress'}]}]});
  return realFetch(url,options);
 };
-const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),req.url==='/api/acceptance/latest'?{...env,GITHUB_TOKEN:'fixture-gh'}:env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
+const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),req.url==='/api/green/latest'?{...env,GITHUB_TOKEN:'fixture-gh'}:env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.GDA_CHROMIUM_PATH?{executablePath:process.env.GDA_CHROMIUM_PATH}:{})});
 try{
@@ -40,8 +40,10 @@ try{
  await page.reload();await page.locator('#rememberedBox').waitFor({state:'visible'});
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
  await page.getByRole('heading',{name:'DemirGame',exact:true}).waitFor();
- await page.locator('#acceptanceCard').getByText('LOST STATION',{exact:true}).waitFor();
+ await page.locator('#acceptanceCard').getByText('NEON ÇEKİRDEK',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
+ await page.locator('#acceptanceBody').getByText('Plan ve kod · Çalışıyor',{exact:true}).waitFor();
+ await page.locator('#acceptanceBody').getByText('Teknik aşamalar',{exact:true}).click();
  await page.locator('#acceptanceBody').getByText('Continue actual pending code with production orchestrator',{exact:false}).waitFor();
  if(await page.locator('#acceptanceBody').getByText('Doğrulanmış APK arşivi',{exact:true}).count())throw Error('Unfinished test exposed as APK');
  if(await page.locator('#jobs article').filter({hasText:'LOST STATION'}).count())throw Error('Test forged a user job');

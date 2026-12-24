@@ -161,10 +161,14 @@ def main():
     if not re.fullmatch(r'[a-fA-F0-9-]{36}',env.get('JOB_ID','')):
         return 1
     running='--running' in sys.argv
-    verified=env.get('GENERATE')=='success' and env.get('VERIFY')=='success'
+    required=env.get('GATE_REQUIRED')=='true'
+    verified=env.get('GENERATE')=='success' and env.get('VERIFY')=='success' and (not required or env.get('GREEN_GATE')=='success')
     release=env.get('RELEASE')
     status='running' if running else 'verified' if verified else 'failed'
     detail='AI planlama ve kod üretimi başladı' if running else ('Build and smoke checks passed; gameplay acceptance pending' if verified else 'Generation or verification unsuccessful')
+    if required and not running and not verified:
+        status='partial_blocked'
+        detail='PARTIAL_BLOCKED: Yeşil APK kapısı geçilmedi; son kaynak korundu.'
     if verified and release not in ('success','skipped'):
         detail+='; release unsuccessful'
     if not running and not verified and env.get('QUOTA_DEFERRED')=='true':

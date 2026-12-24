@@ -10,7 +10,7 @@ from .context import allowed, resolve
 
 RECEIPT = "build-provenance.json"
 BUILD_FILES = {RECEIPT, "game-arm64-debug.apk", "game-arm64-debug.apk.sha256",
-               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json", "game-gameplay-evidence.json", "game-gameplay-repair.json", "agent-review.json"}
+               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json", "game-gameplay-evidence.json", "game-gameplay-repair.json", "agent-review.json", "green-apk-proof.json"}
 IGNORED_DIRS = {".git", ".godot", "node_modules", "dist", "__pycache__"}
 MAX_FILES = 5000
 MAX_BYTES = 256 * 1024 * 1024
