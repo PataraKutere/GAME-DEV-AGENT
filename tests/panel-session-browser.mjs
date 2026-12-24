@@ -22,7 +22,14 @@ sql.prepare("INSERT INTO jobs(id,idea,engine,status,cancel_requested_at) VALUES(
 const supersededId='bea9d604-230c-4a2d-9ec0-7184165be313';
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,recovered_by,progress_json) VALUES(?,?,'godot','waiting_quota',?,?)").run(supersededId,'Fixture: old quota parent',failedGenerationId,JSON.stringify({total:38,completed:38,steps:[{name:'generate',status:'failure',steps:[]},{name:'verify',status:'skipped',steps:[]}]}));
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
-const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
+const realFetch=globalThis.fetch;
+globalThis.fetch=async(url,options)=>{
+ const u=String(url);
+ if(u.endsWith('/actions/runs/51582383510'))return Response.json({id:51582383510,event:'push',head_sha:'2e5ed73e88b162364d114160d4bf93ad44d370d6',path:'.github/workflows/one-shot-lost-station-acceptance.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'in_progress'});
+ if(u.endsWith('/actions/runs/51582383510/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',status:'in_progress',steps:[{name:'Continue actual pending code with production orchestrator',status:'in_progress'}]}]});
+ return realFetch(url,options);
+};
+const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),req.url==='/api/acceptance/latest'?{...env,GITHUB_TOKEN:'fixture-gh'}:env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.GDA_CHROMIUM_PATH?{executablePath:process.env.GDA_CHROMIUM_PATH}:{})});
 try{
@@ -32,6 +39,12 @@ try{
  await page.locator('#rememberedBox').waitFor({state:'visible'});if(await page.locator('#token').inputValue()!=='')throw Error('raw token retained');
  await page.reload();await page.locator('#rememberedBox').waitFor({state:'visible'});
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
+ await page.locator('#acceptanceCard').getByText('LOST STATION',{exact:true}).waitFor();
+ await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
+ await page.locator('#acceptanceBody').getByText('Continue actual pending code with production orchestrator',{exact:false}).waitFor();
+ if(await page.locator('#acceptanceBody').getByText('Doğrulanmış APK arşivi',{exact:true}).count())throw Error('Unfinished test exposed as APK');
+ if(await page.locator('#jobs article').filter({hasText:'LOST STATION'}).count())throw Error('Test forged a user job');
+ console.log('PASS real Chromium shows isolated existing game test and actual current stage without APK claim');
  const version=page.locator('#liveVersion');await version.waitFor({state:'visible'});
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
  await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='4 kayıt');

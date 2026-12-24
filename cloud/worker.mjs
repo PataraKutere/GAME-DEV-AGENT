@@ -57,6 +57,30 @@ function stageSnapshot(records){
  const failed=steps.flatMap(j=>(j.steps.length?j.steps:[j]).filter(step=>['failure','timed_out','startup_failure','action_required'].includes(step.status)).map(step=>j.name+' / '+step.name));
  return {steps,total:all.length,completed,failed:failed.slice(0,10)};
 }
+// Read only the exact one-shot acceptance already requested for this existing project.
+const acceptanceRun={id:'51582383510',sha:'2e5ed73e88b162364d114160d4bf93ad44d370d6',path:'.github/workflows/one-shot-lost-station-acceptance.yml'};
+async function latestAcceptance(env){
+ if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
+ try{
+  const id=acceptanceRun.id,r=await gh(env,'/actions/runs/'+id);
+  if(!r.ok)return json({error:'Üretim testi durumu okunamadı'},502);
+  const run=await r.json();
+  if(String(run.id)!==id||run.head_sha!==acceptanceRun.sha||run.path!==acceptanceRun.path||run.event!=='push'||run.repository?.full_name!==repo)return json({error:'Üretim testi kimliği doğrulanamadı'},409);
+  const jr=await gh(env,'/actions/runs/'+id+'/jobs?per_page=50');
+  if(!jr.ok)return json({error:'Üretim testi aşamaları okunamadı'},502);
+  const records=(await jr.json()).jobs;
+  if(!Array.isArray(records))return json({error:'Geçersiz üretim aşamaları'},502);
+  const gen=records.filter(j=>j.name==='generate'),ver=records.filter(j=>j.name==='verify');
+  let status=run.status==='completed'?'failed':run.status==='queued'?'queued':'running',artifact=null;
+  if(run.status==='completed'&&run.conclusion==='cancelled')status='cancelled';
+  if(run.status!=='completed'&&gen.length===1&&gen[0].conclusion==='success')status='static_pass';
+  if(run.status==='completed'&&run.conclusion==='success'&&gen.length===1&&gen[0].conclusion==='success'&&ver.length===1&&ver[0].conclusion==='success'&&ver[0].steps?.some(x=>x.name==='Real isolated Godot import, runtime verification and signed Android APK export'&&x.conclusion==='success')){
+   const ar=await gh(env,'/actions/runs/'+id+'/artifacts?per_page=100');
+   if(ar.ok){const matches=((await ar.json()).artifacts||[]).filter(x=>x.name==='existing-lost-station-verification'&&!x.expired&&x.size_in_bytes>0&&runId.test(String(x.id)));if(matches.length===1){status='verified';artifact=runBase+id+'/artifacts/'+matches[0].id;}}
+  }
+  return json({title:'LOST STATION',status,run_url:runBase+id,artifact_url:artifact,progress_json:JSON.stringify(stageSnapshot(records)),checked_at:new Date().toISOString(),scope:'isolated_acceptance'});
+ }catch{return json({error:'Üretim testi bağlantısı geçici olarak okunamadı'},502);}
+}
 async function recordEvent(env,id,status,detail,progress){
  const body=JSON.stringify({status,detail,progress});
  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),x=>x.toString(16).padStart(2,'0')).join('');
@@ -556,7 +580,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.8',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.9',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -647,6 +671,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/session/logout'&&method==='POST')return endPanelSession(request,env);
    const bearer=request.headers.get('Authorization');
    if(bearer ? !await authorized(request,env.PANEL_TOKEN) : !await hasPanelSession(request,env))return json({error:'Giriş gerekli veya erişim anahtarı geçersiz'},401);
+   if(path==='/api/acceptance/latest'&&method==='GET')return latestAcceptance(env);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
    if(path==='/api/summary'&&method==='GET'){

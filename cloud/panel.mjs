@@ -24,7 +24,7 @@ article{border:1px solid var(--line);background:#10161e;border-radius:9px;paddin
 <details><summary>Kaynak ve yayın seçenekleri</summary><div id="projectSourceBox" hidden><label class="checklabel"><input id="repositoryBase" type="checkbox"> Son doğrulanmış kaynak yerine GitHub dalını esas al</label><p class="description" id="projectSourceHint">Varsayılan: son doğrulanmış proje kaynağından devam.</p></div><label class="checklabel"><input id="publish" type="checkbox"> Herkese açık GitHub Release oluştur (yalnız doğrulanmış Android APK)</label><p class="description">Kapalı olduğunda doğrulanmış özel arşiv teslimi değişmez.</p></details>
 <label class="checklabel"><input id="autoResume" type="checkbox" checked> Ücretsiz bütçe dolarsa kaldığı kaynaktan otomatik devam et</label><p class="description">En fazla 2 otomatik devam, 24 saat içinde. Ücretli model ve yeni oyun kullanılmaz; devam derlemesi özel arşiv olarak teslim edilir. Dilediğinde görevden kapatabilirsin.</p><button id="submit" class="wide">Görevi başlat</button><p id="message" role="status" aria-live="polite"></p></section>
 <section class="card"><details id="projectDetails"><summary>Proje hafızası</summary><p class="description">Var olan projeyi ve korunacak kararları kaydet. Yeni görevde proje seçildiğinde bağlam kullanılır.</p><label for="projectId">Proje kimliği</label><input id="projectId" placeholder="iron-kingdom"><label for="repository">GitHub deposu</label><input id="repository" placeholder="PataraKutere/IRON-KINGDOM"><label for="branch">Dal</label><input id="branch" value="main"><label for="memory">Korunacak kararlar ve notlar</label><textarea id="memory"></textarea><div class="buttonRow"><button id="saveProject">Projeyi kaydet</button><button id="projectHistory" class="secondary">Görev geçmişi</button></div><div id="projectHistoryRows"></div></details></section>
-</div><div class="column"><section class="card" id="taskList" aria-labelledby="jobsTitle"><div class="sectionHead"><h2 id="jobsTitle">Görevler</h2><button class="secondary compact" id="refresh">Yenile</button></div><p id="summary" aria-live="polite">Giriş yaptıktan sonra gerçek görev durumlarını gör.</p><div id="metrics" class="metrics" aria-label="Görev özeti"></div>
+</div><div class="column"><section class="card" id="taskList" aria-labelledby="jobsTitle"><div class="sectionHead"><h2 id="jobsTitle">Görevler</h2><button class="secondary compact" id="refresh">Yenile</button></div><section id="acceptanceCard" hidden class="separator"><div class="sectionHead"><h3>Son gerçek üretim testi</h3><button class="secondary compact" id="acceptanceRefresh" type="button">Durumu yenile</button></div><div id="acceptanceBody"></div></section><p id="summary" aria-live="polite">Giriş yaptıktan sonra gerçek görev durumlarını gör.</p><div id="metrics" class="metrics" aria-label="Görev özeti"></div>
 <details class="separator"><summary>Ücretsiz çalışma bütçesi</summary><div id="providerHint" class="readiness" aria-live="polite">Ücretsiz bağlantı durumu bekleniyor.</div><button id="checkQuota" type="button" class="secondary wide">Ücretsiz kotayı kontrol et</button></details>
 <div class="toolbar"><div><label for="jobFilter">Görev durumu</label><select id="jobFilter"><option value="">Aktif ve tamamlananlar</option><option value="waiting_quota">Ücretsiz bütçe bekleyenler</option><option value="queued">Sırada</option><option value="dispatching">Başlatılıyor</option><option value="dispatched">Başlatıldı</option><option value="running">Çalışıyor</option><option value="static_pass">Doğrulanıyor</option><option value="verified">Derleme doğrulandı</option></select></div></div><small id="lastSync" aria-live="off"></small><div id="jobs"><p class="empty">Erişim anahtarını gir ve görevleri yenile.</p></div></section><section class="card" id="jobArchive" aria-labelledby="archiveTitle"><details id="archiveDetails"><summary><span id="archiveTitle">Görev arşivi</span> <span id="archiveCount" class="tag">Giriş gerekli</span></summary><p class="description">Başarısız, iptal edilmiş ve başka bir devam göreviyle değiştirilmiş kayıtlar burada saklanır. Hata kayıtları ve uygun kaynak kurtarma seçenekleri korunur.</p><div class="toolbar"><div><label for="archiveFilter">Arşiv durumu</label><select id="archiveFilter"><option value="">Tümü</option><option value="failed">Başarısız</option><option value="continued">Devam edilmiş eski kayıtlar</option><option value="cancel_requested">İptal bekleniyor</option><option value="cancelled">İptal edildi</option></select></div></div><div id="archiveJobs"><p class="empty">Giriş gerekli.</p></div></details></section></div></div>
 <footer>Otomatik demo üretimi yok · Ücretli modele geçiş yok · <a href="https://github.com/PataraKutere/GAME-DEV-AGENT/actions" rel="noopener noreferrer">GitHub Actions</a></footer></main>
@@ -34,7 +34,7 @@ let resume=null;
 const quotaRequests=new Map();
 const rebuildRequests=new Map(),repairRequests=new Map(),failedCodeRequests=new Map();
 const openTools=new Set(),eventCache=new Map();
-let latestJobs=[],archivedJobs=[],newRequest=null,completedExpanded=false;
+let latestJobs=[],archivedJobs=[],newRequest=null,completedExpanded=false,acceptanceChecked=0,acceptancePending=false;
 const PENDING_CREATE='gda.pending-create.v1';
 async function createRequestKey(body){
  const signature=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(body)))),x=>x.toString(16).padStart(2,'0')).join('');
@@ -52,6 +52,7 @@ const embeddedWebView=navigator.userAgent.toLowerCase().includes('; wv)');
 function loginState(value){if(remembered!==value)sessionEpoch++;remembered=value;$('loginBox').hidden=value;$('rememberedBox').hidden=!value;}
 function panelHeaders(json=true){const token=$('token').value;return {...(token?{Authorization:'Bearer '+token}:{}),...(json?{'Content-Type':'application/json'}:{})};}
 function clearPrivatePanel(){
+ $('acceptanceCard').hidden=true;$('acceptanceBody').replaceChildren();acceptanceChecked=0;acceptancePending=false;
  $('jobs').replaceChildren();$('archiveJobs').replaceChildren();$('archiveDetails').open=false;$('archiveCount').textContent='Giriş gerekli';$('archiveFilter').value='';$('jobFilter').value='';archivedJobs=[];$('completedRows').replaceChildren();$('completedCount').textContent='Giriş gerekli';$('completedMore').hidden=true;completedExpanded=false;$('projectHistoryRows').replaceChildren();$('project').replaceChildren(new Option('Yeni oyun',''));
  $('summary').textContent='Giriş gerekli.';$('metrics').replaceChildren();$('lastSync').textContent='';latestJobs=[];openTools.clear();eventCache.clear();$('providerHint').textContent='Giriş gerekli.';
  for(const id of ['projectId','repository','memory','idea'])$(id).value='';$('publish').checked=false;$('autoResume').checked=true;
@@ -277,12 +278,33 @@ function renderJobList(box,shown){
  }
  if(!shown.length)box.append(element('p','Bu durumda görev yok.','empty'));
 }
+function renderAcceptance(data){
+ const body=$('acceptanceBody');body.replaceChildren();
+ if(data?.scope!=='isolated_acceptance')return;
+ const card=element('article',undefined,data.status==='running'||data.status==='static_pass'?'active':'');
+ const heading=element('div',undefined,'jobHeading');heading.append(element('strong',data.title),element('span',label(data.status),'badge '+data.status));card.append(heading);
+ card.append(element('p','Önceki başarısız görevin kaynağından bağımsız gerçek test. Yeni kullanıcı görevi açılmadı.','scope'));
+ card.append(element('p',data.status==='verified'?'İzole Android derlemesi doğrulandı; fiziksel telefon ve tüm oyun özellikleri ayrıca test edilmeli.':'Henüz doğrulanmış APK yok.','scope'));
+ appendProgress(card,data);
+ if(validGitHub(data.run_url)){const l=element('a','GitHub canlı çalışma');l.href=data.run_url;l.rel='noopener noreferrer';card.append(l);}
+ if(data.status==='verified'&&validGitHub(data.artifact_url)){const l=element('a','Doğrulanmış APK arşivi');l.href=data.artifact_url;l.rel='noopener noreferrer';const links=element('div',undefined,'links');links.append(l);card.append(links);}
+ card.append(element('small','Son kontrol: '+new Date(data.checked_at).toLocaleTimeString('tr-TR'),'scope'));
+ body.append(card);$('acceptanceCard').hidden=false;
+}
+async function refreshAcceptance(force=false){
+ if(acceptancePending||(!force&&Date.now()-acceptanceChecked<60000))return;
+ const epoch=sessionEpoch;acceptancePending=true;acceptanceChecked=Date.now();
+ try{const data=await api('/api/acceptance/latest');if(epoch===sessionEpoch)renderAcceptance(data);}
+ catch(e){if(epoch===sessionEpoch&&(!$('acceptanceCard').hidden||remembered||$('token').value)){$('acceptanceCard').hidden=false;const b=$('acceptanceBody');b.replaceChildren(element('p','Son üretim testi durumu şu anda okunamadı. Yenile ile yeniden dene.','scope'));}}
+ finally{if(epoch===sessionEpoch)acceptancePending=false;}
+}
+$('acceptanceRefresh').onclick=()=>refreshAcceptance(true);
 async function refresh(){
  const epoch=sessionEpoch;const [j,summary,projectData,readiness]=await Promise.all([api('/api/jobs?view=panel'),api('/api/summary?view=panel'),api('/api/projects'),api('/api/provider-readiness').catch(()=>({available:false}))]);if(epoch!==sessionEpoch)return;
  showReadiness(readiness);showMetrics(summary);
  const selected=$('project').value;$('project').replaceChildren(new Option('Yeni oyun',''));for(const p of projectData.projects)$('project').append(new Option(p.id+' · '+p.repository,p.id));$('project').value=selected;
  $('project').onchange=()=>{$('sourceMode').textContent=$('project').value?'Kayıtlı proje':'Yeni oyun / kayıtlı proje';const p=projectData.projects.find(x=>x.id===$('project').value);$('repositoryBase').checked=false;$('projectSourceBox').hidden=!p;if(p&&p.last_verified_engine)$('engine').value=p.last_verified_engine;if(p){$('projectId').value=p.id;$('repository').value=p.repository;$('branch').value=p.branch;$('memory').value=p.memory;}};
- latestJobs=j.jobs.filter(job=>!isArchived(job));archivedJobs=(Array.isArray(j.archive)?j.archive:j.jobs).filter(isArchived);renderCompleted();showJobs();$('lastSync').textContent='Son güncelleme: '+new Date().toLocaleTimeString('tr-TR');
+ latestJobs=j.jobs.filter(job=>!isArchived(job));archivedJobs=(Array.isArray(j.archive)?j.archive:j.jobs).filter(isArchived);renderCompleted();showJobs();$('lastSync').textContent='Son güncelleme: '+new Date().toLocaleTimeString('tr-TR');void refreshAcceptance();
 }
 async function action(fn){$('submit').disabled=true;$('refresh').disabled=true;try{await fn();}catch(e){$('message').textContent=e.message;try{await refresh()}catch{}}finally{$('submit').disabled=false;$('refresh').disabled=false;}}
 let refreshing=false;

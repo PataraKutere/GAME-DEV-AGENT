@@ -841,3 +841,20 @@ test('superseded quota history is archived and excluded from active quota summar
  assert.equal(legacy.counts.find(x=>x.status==='waiting_quota').count,2);
  assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get('old').status,'waiting_quota');
 });
+test('exact separate acceptance appears read-only, cannot assert APK before actual successful export',async(t)=>{
+ const {env,sql}=realistic();let mode='running',calls=0;
+ const path='.github/workflows/one-shot-lost-station-acceptance.yml',sha='2e5ed73e88b162364d114160d4bf93ad44d370d6';
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  calls++;assert.ok(!o.method||o.method==='GET');
+  if(url.endsWith('/runs/51582383510'))return Response.json({id:51582383510,head_sha:mode==='forged'?'f'.repeat(40):sha,path,event:'push',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:mode==='running'?'in_progress':'completed',conclusion:mode==='running'?null:'success'});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:mode==='running'?[{name:'generate',status:'in_progress',steps:[]}]:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success',steps:[{name:'Real isolated Godot import, runtime verification and signed Android APK export',conclusion:'success'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:mode==='verified'?[{name:'existing-lost-station-verification',id:1234,expired:false,size_in_bytes:500}]:[]});
+  throw Error('unexpected '+url);
+ });
+ assert.equal((await worker.fetch(req('/api/acceptance/latest','GET',null,'wrong'),env)).status,401);assert.equal(calls,0);
+ let r=await(await worker.fetch(req('/api/acceptance/latest'),env)).json();assert.equal(r.status,'running');assert.equal(r.artifact_url,null);
+ mode='no-artifact';r=await(await worker.fetch(req('/api/acceptance/latest'),env)).json();assert.equal(r.status,'failed');assert.equal(r.artifact_url,null);
+ mode='verified';r=await(await worker.fetch(req('/api/acceptance/latest'),env)).json();assert.equal(r.status,'verified');assert.match(r.artifact_url,/51582383510\/artifacts\/1234$/);
+ mode='forged';assert.equal((await worker.fetch(req('/api/acceptance/latest'),env)).status,409);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,0);
+});
