@@ -15,6 +15,9 @@ var remaining: float = 60.0
 var touch_direction: Vector2 = Vector2.ZERO
 var touch_held: Dictionary = {}
 var cores: Array[MeshInstance3D] = []
+var floor_mesh: MeshInstance3D
+var wall_meshes: Array[MeshInstance3D] = []
+const HIT_FLASH_SECONDS: float = 0.16
 var hazard_cooldown: float = 0.0
 const CORE_POSITIONS: Array[Vector3] = [Vector3(2, 0.65, 0), Vector3(4, 0.65, -2), Vector3(-3, 0.65, -3), Vector3(-4, 0.65, 1), Vector3(0, 0.65, -5), Vector3(5, 0.65, 3), Vector3(-5, 0.65, 4), Vector3(2, 0.65, 5)]
 
@@ -27,12 +30,13 @@ func _ready() -> void:
 	avatar.mesh = capsule
 	avatar.material_override = material(Color("6de3d4"))
 	player.add_child(avatar)
-	make_box(Vector3(0, -0.25, 0), Vector3(14, 0.5, 14), Color("203345"), true)
+	floor_mesh = make_box(Vector3(0, -0.25, 0), Vector3(14, 0.5, 14), Color("203345"), true)
 	for x in [-6.8, 6.8]:
-		make_box(Vector3(x, 0.9, 0), Vector3(0.3, 1.8, 14), Color("385c76"), true)
+		wall_meshes.append(make_box(Vector3(x, 0.9, 0), Vector3(0.3, 1.8, 14), Color("385c76"), true))
 	for z in [-6.8, 6.8]:
-		make_box(Vector3(0, 0.9, z), Vector3(14, 1.8, 0.3), Color("385c76"), true)
-	make_box(Vector3(0, 0.75, -3.1), Vector3(2.2, 1.5, 0.65), Color("486a86"), true)
+		wall_meshes.append(make_box(Vector3(0, 0.9, z), Vector3(14, 1.8, 0.3), Color("385c76"), true))
+	wall_meshes.append(make_box(Vector3(0, 0.75, -3.1), Vector3(2.2, 1.5, 0.65), Color("486a86"), true))
+	apply_arena_theme()
 	make_box(Vector3(3, 0.03, 3), Vector3(2.0, 0.06, 1.1), Color("b45362"), false)
 	for i in range(int(config.goal)):
 		var mesh := MeshInstance3D.new()
@@ -70,7 +74,7 @@ func accent() -> Color:
 		"amber": return Color("ffbc67")
 		_: return Color("68ede0")
 
-func make_box(at: Vector3, size: Vector3, color: Color, solid: bool) -> void:
+func make_box(at: Vector3, size: Vector3, color: Color, solid: bool) -> MeshInstance3D:
 	var mesh := MeshInstance3D.new()
 	var box := BoxMesh.new()
 	box.size = size
@@ -89,6 +93,7 @@ func make_box(at: Vector3, size: Vector3, color: Color, solid: bool) -> void:
 	else:
 		mesh.position = at
 		add_child(mesh)
+	return mesh
 
 func bind_direction(button: Button, value: Vector2) -> void:
 	button.button_down.connect(func(): touch_held[button.name] = value; recalc_touch())
@@ -109,13 +114,40 @@ func wave_count() -> int:
 		return int(value)
 	return 1
 
+func arena_theme() -> String:
+	return "neon" if config.get("arena_theme", "default") == "neon" else "default"
+
+func apply_arena_theme() -> void:
+	var neon: bool = arena_theme() == "neon"
+	var floor_mat: StandardMaterial3D = floor_mesh.material_override
+	floor_mat.albedo_color = Color("10172b") if neon else Color("203345")
+	for i in range(wall_meshes.size()):
+		var mat: StandardMaterial3D = wall_meshes[i].material_override
+		mat.albedo_color = Color("527dbe") if neon else (Color("486a86") if i == 4 else Color("385c76"))
+		mat.emission_enabled = neon
+		mat.emission = Color("3858dc") if neon else Color.BLACK
+		mat.emission_energy_multiplier = 0.19 if neon else 1.0
+
+func update_hit_flashes(delta: float) -> void:
+	for core in cores:
+		var left: float = float(core.get_meta("hit_flash", 0.0))
+		if left <= 0.0: continue
+		left = maxf(0.0, left - delta)
+		core.set_meta("hit_flash", left)
+		if left == 0.0:
+			var mat: StandardMaterial3D = core.material_override
+			mat.emission = Color("ff8a65") if bool(core.get_meta("arena_hit", false)) else accent()
+			mat.emission_energy_multiplier = 1.0
+
 func reset_targets() -> void:
 	collected = 0
 	for core in cores:
 		core.show()
 		core.set_meta("arena_hit", false)
+		core.set_meta("hit_flash", 0.0)
 		var mat: StandardMaterial3D = core.material_override
 		mat.emission = accent()
+		mat.emission_energy_multiplier = 1.0
 
 func reset_values() -> void:
 	current_wave = 1
@@ -159,6 +191,7 @@ func _physics_process(delta: float) -> void:
 	player.move_and_slide()
 	set_camera()
 	remaining -= delta
+	update_hit_flashes(delta)
 	hazard_cooldown = maxf(0.0, hazard_cooldown - delta)
 	if absf(player.position.x - 3.0) < 1.0 and absf(player.position.z - 3.0) < 0.55 and hazard_cooldown <= 0.0:
 		health -= 1
@@ -184,7 +217,9 @@ func interact() -> void:
 			if combat_mode() == "arena" and not bool(core.get_meta("arena_hit", false)):
 				core.set_meta("arena_hit", true)
 				var mat: StandardMaterial3D = core.material_override
-				mat.emission = Color("ff8a65")
+				mat.emission = Color.WHITE
+				mat.emission_energy_multiplier = 1.65
+				core.set_meta("hit_flash", HIT_FLASH_SECONDS)
 			else:
 				core.hide()
 				collected += 1

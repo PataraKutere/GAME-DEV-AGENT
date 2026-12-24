@@ -108,6 +108,37 @@ func run_checks() -> void:
 			check(game.wave_count() == 1, "invalid wave count defaults")
 		game.config.erase("wave_count")
 		check(game.wave_count() == 1, "missing wave count defaults")
+	if game.has_method("arena_theme"):
+		game.config["arena_theme"] = "default"
+		game.apply_arena_theme()
+		var default_floor: Color = game.floor_mesh.material_override.albedo_color
+		var default_wall: Color = game.wall_meshes[0].material_override.albedo_color
+		check(default_floor == Color("203345") and default_wall == Color("385c76"), "default floor and walls unchanged")
+		game.config["arena_theme"] = "neon"
+		game.apply_arena_theme()
+		var neon_floor: Color = game.floor_mesh.material_override.albedo_color
+		var neon_wall: Color = game.wall_meshes[0].material_override.albedo_color
+		check(neon_floor != default_floor and neon_wall != default_wall and neon_wall.get_luminance() > neon_floor.get_luminance() + 0.1 and game.wall_meshes[0].material_override.emission_enabled, "neon actual floor wall contrast")
+		game.config["arena_theme"] = "unknown"
+		game.apply_arena_theme()
+		check(game.arena_theme() == "default" and game.floor_mesh.material_override.albedo_color == default_floor and game.wall_meshes[0].material_override.albedo_color == default_wall and not game.wall_meshes[0].material_override.emission_enabled, "unknown theme restores default")
+		game.config.erase("arena_theme")
+		check(game.arena_theme() == "default", "missing theme defaults")
+		game.config["arena_theme"] = "neon"
+		game.apply_arena_theme()
+		game.config["combat_mode"] = "arena"
+		game.config["wave_count"] = 3
+		game.start_game()
+		await move_to_first_core()
+		game.interact_button.pressed.emit()
+		var flash_mat: StandardMaterial3D = game.cores[0].material_override
+		check(game.collected == 0 and game.cores[0].visible and flash_mat.emission == Color.WHITE and flash_mat.emission_energy_multiplier > 1.0, "actual first hit flashes without score")
+		for i in range(14): await physics_frame
+		check(flash_mat.emission == Color("ff8a65") and is_equal_approx(flash_mat.emission_energy_multiplier,1.0), "hit flash expires back to damaged color")
+		game.interact_button.pressed.emit()
+		check(game.collected == 1 and not game.cores[0].visible, "second hit still scores")
+		game.start_game()
+		check(flash_mat.emission == game.accent() and is_equal_approx(flash_mat.emission_energy_multiplier,1.0) and float(game.cores[0].get_meta("hit_flash")) == 0.0, "restart resets flash")
 	game.queue_free()
 	await process_frame
 	if failures == 0: print("PASS GREEN3D scene camera movement interaction HUD and no crash")

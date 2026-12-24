@@ -1,21 +1,22 @@
 import json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from agent.green2d import initialize,validate_locked,version_for,CONFIG,validate_config,legacy_3d_files,manifest_version,LEGACY_3D_VERSION,LEGACY_3D_V2,LEGACY_3D_V3
+from agent.green2d import initialize,validate_locked,version_for,CONFIG,validate_config,legacy_3d_files,manifest_version,LEGACY_3D_VERSION,LEGACY_3D_V2,LEGACY_3D_V3,LEGACY_3D_V4
 from agent.diff_scope_guard import capture,check
 from agent.diagnostics import known_context
 
 class Green3DTest(unittest.TestCase):
     def test_locked_profiles_match_distinct_canonical_hashes(self):
         self.assertEqual(version_for('green2d'),'26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1')
-        self.assertEqual(version_for('3d_starter'),'ef2c488c27e8b698ab68341418c1ff1c8d52d665ffaa681b5fc6bca461adfe54')
+        self.assertEqual(version_for('3d_starter'),'0be3bcebe210f604b89c5cd16d4a71be925741cd613a5e0e3867cee569667e94')
         self.assertEqual(manifest_version(legacy_3d_files(LEGACY_3D_V2)),LEGACY_3D_V2)
         self.assertEqual(manifest_version(legacy_3d_files(LEGACY_3D_V3)),LEGACY_3D_V3)
+        self.assertEqual(manifest_version(legacy_3d_files(LEGACY_3D_V4)),LEGACY_3D_V4)
         self.assertEqual(manifest_version(legacy_3d_files()),LEGACY_3D_VERSION)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/'game';initialize(root,'3d_starter');self.assertTrue(validate_locked(root,'3d_starter'))
             receipt=capture(root,True);self.assertEqual(receipt['policy'],'locked3d')
-            config=json.loads((root/CONFIG).read_text());config['camera_mode']='follow';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG]);self.assertEqual(validate_config({**config,'combat_mode':'arena'},camera=True,combat=True,waves=True)['combat_mode'],'arena');self.assertEqual(validate_config({**config,'combat_mode':'unknown'},camera=True,combat=True,waves=True)['combat_mode'],'collect');self.assertEqual(validate_config(config,camera=True,combat=True,waves=True)['camera_mode'],'follow');self.assertEqual(validate_config({**config,'camera_mode':'unknown'},camera=True,combat=True,waves=True)['camera_mode'],'topdown')
+            config=json.loads((root/CONFIG).read_text());config['camera_mode']='follow';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG]);self.assertEqual(validate_config({**config,'combat_mode':'arena'},camera=True,combat=True,waves=True,theme=True)['combat_mode'],'arena');self.assertEqual(validate_config({**config,'combat_mode':'unknown'},camera=True,combat=True,waves=True,theme=True)['combat_mode'],'collect');self.assertEqual(validate_config(config,camera=True,combat=True,waves=True,theme=True)['camera_mode'],'follow');self.assertEqual(validate_config({**config,'camera_mode':'unknown'},camera=True,combat=True,waves=True,theme=True)['camera_mode'],'topdown')
             with self.assertRaises(ValueError):validate_locked(root,'green2d')
             (root/'src/main.gd').write_text('extends Node3D\n')
             with self.assertRaises(ValueError):check(root,receipt)
@@ -34,10 +35,21 @@ class Green3DTest(unittest.TestCase):
             root=Path(tmp)/'game';initialize(root,'3d_starter')
             config=json.loads((root/CONFIG).read_text())
             for value in (1,2,3):
-                self.assertEqual(validate_config({**config,'wave_count':value},camera=True,combat=True,waves=True)['wave_count'],value)
+                self.assertEqual(validate_config({**config,'wave_count':value},camera=True,combat=True,waves=True,theme=True)['wave_count'],value)
             for value in (0,4,-1,1.5,True,'3',None):
-                self.assertEqual(validate_config({**config,'wave_count':value},camera=True,combat=True,waves=True)['wave_count'],1)
-            config.pop('wave_count')
-            self.assertEqual(validate_config(config,camera=True,combat=True,waves=True)['wave_count'],1)
+                self.assertEqual(validate_config({**config,'wave_count':value},camera=True,combat=True,waves=True,theme=True)['wave_count'],1)
+            config.pop('arena_theme');config.pop('wave_count')
+            self.assertEqual(validate_config(config,camera=True,combat=True,waves=True,theme=True)['wave_count'],1)
             self.assertNotIn('wave_count',validate_config(config,camera=True,combat=True))
             with self.assertRaises(ValueError):validate_config({**config,'wave_count':2},camera=True,combat=True)
+
+    def test_arena_theme_defaults_and_old_wave_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'game';initialize(root,'3d_starter')
+            config=json.loads((root/CONFIG).read_text())
+            self.assertEqual(validate_config({**config,'arena_theme':'neon'},camera=True,combat=True,waves=True,theme=True)['arena_theme'],'neon')
+            self.assertEqual(validate_config({**config,'arena_theme':'unknown'},camera=True,combat=True,waves=True,theme=True)['arena_theme'],'default')
+            with self.assertRaises(ValueError):validate_config(config,camera=True,combat=True,waves=True)
+            config.pop('arena_theme');config['wave_count']=3
+            self.assertNotIn('arena_theme',validate_config(config,camera=True,combat=True,waves=True))
+            self.assertEqual(validate_config(config,camera=True,combat=True,waves=True,theme=True)['arena_theme'],'default')

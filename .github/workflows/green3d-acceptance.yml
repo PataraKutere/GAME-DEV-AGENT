@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Bind 3D wave count and verify one-shot APK'
+    if: github.event.head_commit.message == 'Bind 3D arena theme and verify one-shot APK'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -18,8 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Prepare exact locked 3D template (no AI or game task)
-        run: python -c 'from agent.green2d import initialize,validate_locked;from pathlib import Path;Path("out").mkdir();initialize(Path("out/game"),"3d_starter");validate_locked(Path("out/game"),"3d_starter")'
+      - name: Prepare locked 3D template with neon test settings (no AI or game task)
+        run: python -c 'import json;from agent.green2d import initialize,validate_locked;from pathlib import Path;Path("out").mkdir();initialize(Path("out/game"),"3d_starter");p=Path("out/game/src/level.json");d=json.loads(p.read_text());d.update(arena_theme="neon",combat_mode="arena");p.write_text(json.dumps(d));validate_locked(Path("out/game"),"3d_starter")'
       - uses: actions/upload-artifact@v4
         with:
           name: green3d-source
