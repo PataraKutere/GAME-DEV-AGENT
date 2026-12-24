@@ -586,7 +586,7 @@ jobs:
                 selected="$candidate"
                 # One optional scoped free repair; a valid baseline APK is never
                 # lost to an uncertain patch, quota exhaustion or weaker test.
-                if [ "$locked" = 0 ] && [ "$JOB_ID" != 51541173-2920-4000-8000-000000000006 ] && [ "$RESUME_MODE" != rebuild ]; then
+                if [ "$locked" = 0 ] && [ "$JOB_ID" != 51541173-2920-4000-8000-000000000006 ] && [ "$RESUME_MODE" != rebuild ] && [ "$quality_repairs" -lt 3 ]; then
                   repair_base=$(git -C out/game rev-parse HEAD)
                   receipt=out/gameplay-repair.json
                   python3 -m agent.cancel_gate

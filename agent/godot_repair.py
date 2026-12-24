@@ -29,28 +29,40 @@ def repair_gdscript_ternary(line, diagnostic):
     # Parenthesize each original expression to preserve operator precedence.
     return prefix+"("+yes+") if ("+condition+") else ("+no+")"
 
+def repair_variant_inference(line, diagnostic):
+    """Explicitly express the Variant type Godot's first diagnostic identifies."""
+    if "The variable type is being inferred from a Variant value, so it will be typed as Variant." not in diagnostic or "Warning treated as error" not in diagnostic:
+        return None
+    # Narrow to a plain variable declaration. No edits to typed declarations,
+    # properties, assignments, exported variables or multiple statements.
+    m=re.fullmatch(r"(\s*var\s+[A-Za-z_][A-Za-z0-9_]*)\s*:=\s*(.+)",line)
+    if not m or not m.group(2).strip() or ";" in m.group(2):return None
+    return m.group(1)+": Variant = "+m.group(2)
+
 def repair_from_log(root, log):
-    """Apply exactly one compiler-proven assignment correction, or report no applicable rule."""
+    """Apply one rule to the first concrete compiler diagnostic's exact line."""
     from pathlib import Path
     from .context import allowed, resolve
     from .patch import apply_blocks
+    from .diagnostics import first_build_error
     root=Path(root).resolve()
-    data=Path(log).read_text(errors="replace")[-100_000:]
-    if 'Unexpected "?" in source' not in data or "truthy_value if true_condition else falsy_value" not in data:
-        return False
-    for m in re.finditer(r"res://(src/[A-Za-z0-9_.\-/]+\.gd):(\d+)\)",data):
-        path=m.group(1)
-        if not allowed(path): continue
-        p=resolve(root,path)
-        if not p.is_file() or p.stat().st_size>512*1024:continue
-        lines=p.read_text().splitlines()
-        idx=int(m.group(2))-1
-        if not 0<=idx<len(lines):continue
-        old=lines[idx]
-        new=repair_gdscript_ternary(old,data)
-        if new is None: continue
+    diagnostic=first_build_error(log)
+    if "Parse Error:" not in diagnostic:return False
+    match=re.search(r"res://(src/[A-Za-z0-9_.\-/]+\.gd):(\d+)\)",diagnostic)
+    if not match:return False
+    path=match.group(1)
+    if not allowed(path):return False
+    p=resolve(root,path)
+    if not p.is_file() or p.stat().st_size>512*1024:return False
+    lines=p.read_text().splitlines()
+    idx=int(match.group(2))-1
+    if not 0<=idx<len(lines):return False
+    old=lines[idx]
+    for rule,name in [(repair_gdscript_ternary,"ternary"),(repair_variant_inference,"explicit Variant")]:
+        new=rule(old,diagnostic)
+        if new is None:continue
         apply_blocks(root,[{"path":path,"old":old,"new":new}],[path])
-        print("Applied compiler-proven GDScript ternary syntax conversion:",path,idx+1)
+        print("Applied compiler-proven GDScript "+name+" syntax conversion:",path,idx+1)
         return True
     return False
 

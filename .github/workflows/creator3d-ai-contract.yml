@@ -11,7 +11,7 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Generate creator bootstrap source without guessing old blocks'
+    if: github.event.head_commit.message == 'Creator compiler repair and verify exact quota checkpoint'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -45,8 +45,13 @@ jobs:
         run: |
           set -eo pipefail
           mkdir -p out
-          python -m agent.orchestrator --engine godot --idea "Engineering test scene: a small blue 3D actor moves on a flat floor using move_right, active follow camera, visible geometry, CollisionShape3D and touch input. Display a short title and allow a key to reset the actor. Start directly in play; no menu or external resources." --provider auto --planner "" --coder "" --output out/game 2>&1 | tee out/generation.log
-          PYTHONPATH=. python scripts/creator-ai-contract.py out/game out/game-report.json out/scope.json out/model-receipt.json
+          status=0
+          python -m agent.orchestrator --engine godot --idea "Engineering-only single playable task: create a visible blue collision-bearing 3D actor on a flat floor, active camera, move_right input and a touch button. Start directly in play. No other feature or external asset." --provider auto --planner "" --coder "" --output out/game 2>&1 | tee out/generation.log || status=$?
+          if [ "$status" = 0 ]; then
+            PYTHONPATH=. python scripts/creator-ai-contract.py out/game out/game-report.json out/scope.json out/model-receipt.json
+          else
+            PYTHONPATH=. python scripts/creator-ai-contract.py out/game out/game-report.json out/scope.json out/model-receipt.json --allow-partial
+          fi
           python -m agent.diff_scope_guard transport out/scope.json out/game
       - uses: actions/upload-artifact@v4
         with:
@@ -56,6 +61,8 @@ jobs:
             out/scope.json
             out/model-receipt.json
             out/game-report.json
+            out/game-report.pending.json
+            out/game-mission.json
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@v4
@@ -105,6 +112,7 @@ jobs:
           assert proof['schema']==3 and proof['source_changed'] and proof['input_observed']
           print("PASS real AI-created source with independent 3D movement and signed Android APK:", proof['apk_sha256'])
           print("Engineering-only verification. No user job, release, or D1 write.")
+          assert data['generation_complete'], "PARTIAL: playable source may be verified, but original generation is quota-deferred"
           PY
       - uses: actions/upload-artifact@v4
         if: always()
