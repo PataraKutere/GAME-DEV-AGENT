@@ -17,7 +17,9 @@ CREATE TABLE IF NOT EXISTS jobs (
  parent_job_id TEXT,
  resume_mode TEXT,
  diagnostic INTEGER NOT NULL DEFAULT 0 CHECK(diagnostic IN (0,1)),
- diagnostic_report_auth TEXT
+ diagnostic_report_auth TEXT,
+ dispatch_inputs_json TEXT,
+ quota_report_run TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -36,4 +38,15 @@ CREATE TABLE IF NOT EXISTS job_events (
  progress_json TEXT,
  created_at TEXT NOT NULL DEFAULT (datetime('now')),
  PRIMARY KEY(job_id,event_key)
+);
+-- The latest credential-free provider configuration/quota snapshot only.
+CREATE TABLE IF NOT EXISTS provider_readiness (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ run_id TEXT NOT NULL,
+ checked_at TEXT NOT NULL,
+ details TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_readiness_requests (
+ id INTEGER PRIMARY KEY CHECK (id=1),
+ requested_at INTEGER NOT NULL
 );

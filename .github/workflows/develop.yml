@@ -18,7 +18,7 @@ on:
       resume_mode:
         description: Rebuild previous source, or apply the new instruction
         type: choice
-        options: [rebuild, continue]
+        options: [rebuild, continue, resume_tasks]
         default: rebuild
       repository:
         description: Existing public GitHub owner/repository (optional)
@@ -53,6 +53,8 @@ jobs:
       actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      quota_deferred: ${{ steps.quota.outputs.deferred }}
     env:
       TARGET_REPO: ${{ inputs.repository }}
       TARGET_BRANCH: ${{ inputs.branch }}
@@ -83,7 +85,7 @@ jobs:
           PUBLISH_APK: ${{ inputs.publish_apk }}
         run: |
           set -eu
-          if [ "$RESUME_MODE" = continue ] || [ -z "$RESUME_RUN" ]; then
+          if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ -z "$RESUME_RUN" ]; then
             [[ -n "${IDEA//[[:space:]]/}" ]]
           fi
           if [ -n "$RESUME_RUN" ]; then
@@ -91,8 +93,11 @@ jobs:
             if [ "$RESUME_MODE" = rebuild ] && [ -n "$JOB_ID" ]; then
               [[ "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
             fi
-          elif [ "$RESUME_MODE" = continue ]; then
+          elif [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ]; then
             echo "Continue requires an earlier run"; exit 1
+          fi
+          if [ "$RESUME_MODE" = resume_tasks ]; then
+            [[ -z "$TARGET_REPO" && "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
           fi
           if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
             [[ "$RESUME_RUN" = 51541173292 && "$RESUME_MODE" = continue && "$ENGINE" = godot && -z "$TARGET_REPO" && "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
@@ -107,7 +112,7 @@ jobs:
             git check-ref-format --branch "$TARGET_BRANCH"
           fi
       - name: Restore verified repaired source when available
-        if: inputs.resume_run != ''
+        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
         id: restore_verified
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -116,8 +121,18 @@ jobs:
           path: out/game
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Restore pending repair quota checkpoint
+        if: inputs.resume_mode == 'resume_tasks'
+        id: pending_quota
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: quota-checkpoint
+          path: out
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
       - name: Restore requested source
-        if: inputs.resume_run != '' && steps.restore_verified.outcome != 'success'
+        if: inputs.resume_run != '' && steps.restore_verified.outcome != 'success' && steps.pending_quota.outcome != 'success'
         uses: actions/download-artifact@v4
         with:
           name: generated-source
@@ -157,7 +172,7 @@ jobs:
           test -d out/game/src
           rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json
       - name: Restore requested repair checkpoint
-        if: inputs.resume_run != ''
+        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
         id: restore_checkpoint
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -190,9 +205,23 @@ jobs:
             three) test -f out/game/package.json && test ! -f out/game/project.godot ;;
             *) exit 1 ;;
           esac
-      - name: Generate scoped patches
-        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+      - name: Validate pending source and quota state
+        if: inputs.resume_mode == 'resume_tasks'
         env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN" --jq '.status + ":" + .conclusion' | grep -Fx "completed:failure"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=100" --jq '.jobs[].steps[] | select(.name == "Record quota deferred" and .conclusion == "success") | .name' | grep -Fx "Record quota deferred"
+          python3 -m agent.quota_checkpoint out/game-report.json
+          test -s out/game-mission.json
+      - name: Generate scoped patches
+        id: generate_source
+        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        env:
+          RESUME_MODE: ${{ inputs.resume_mode }}
+          RESUME_RUN: ${{ inputs.resume_run }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -206,6 +235,7 @@ jobs:
           NVIDIA_CODER_MODEL: ${{ vars.NVIDIA_CODER_MODEL }}
           NVIDIA_FREE_ONLY: ${{ vars.NVIDIA_FREE_ONLY }}
         run: |
+          rm -f out/game-report.json
           python -c 'import os; from agent.providers import Provider, ModelRouter; p=ModelRouter() if os.environ["PROVIDER"]=="auto" else Provider(os.environ["PROVIDER"],os.environ["PLANNER"],os.environ["CODER"]); print("AI configuration validated locally")'
           args=()
           if [ -d out/game/src ]; then
@@ -217,24 +247,37 @@ jobs:
               git -C out/game commit -m "Restored source checkpoint"
             fi
             args+=(--resume)
-            rm -f out/game-report.pending.json
+            if [ "$RESUME_MODE" = resume_tasks ]; then
+              args+=(--continue-tasks)
+              # Prior deferred status must not be confused with this run's failure.
+              rm -f out/game-report.json
+            else
+              rm -f out/game-report.pending.json out/game-report.json
+            fi
           elif [ -n "$TARGET_REPO" ]; then
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
       - name: Bounded real free AI Crystal Run continuation
+        id: diagnostic_ai
         if: inputs.job_id == '51541173-2920-4000-8000-000000000006'
         env:
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_MODE: ${{ inputs.resume_mode }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python3 -m agent.acceptance_ai out/game out/ai-acceptance.json
+        run: |
+          rm -f out/game-report.json
+          python3 -m agent.acceptance_ai out/game out/ai-acceptance.json
       - name: Record private rebuild input snapshot
         if: inputs.resume_run != '' && inputs.resume_mode == 'rebuild'
         env:
           RESUME_RUN: ${{ inputs.resume_run }}
           RESTORE_VERIFIED: ${{ steps.restore_verified.outcome }}
         run: python3 -m agent.provenance rebuild-input out/game "$ENGINE" "$RESUME_RUN" "$RESTORE_VERIFIED" > out/rebuild.json
+      - name: Record quota deferred
+        id: quota
+        if: failure() && (steps.generate_source.outcome == 'failure' || steps.diagnostic_ai.outcome == 'failure')
+        run: python3 -m agent.quota_checkpoint out/game-report.json --output "$GITHUB_OUTPUT"
       - name: Print bounded generation report
         if: failure()
         run: |
@@ -251,14 +294,17 @@ jobs:
             out/game
             out/game-report.json
             out/game-report.pending.json
+            out/game-mission.json
             out/target.json
             out/rebuild.json
             out/ai-acceptance.json
-          retention-days: 3
+          retention-days: 14
   verify:
     needs: generate
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    outputs:
+      quota_deferred: ${{ steps.quota.outputs.deferred }}
     permissions:
       contents: read
     steps:
@@ -273,12 +319,14 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify syntax and build
+        id: verify_build
         env:
           ENGINE: ${{ inputs.engine || 'godot' }}
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_MODE: ${{ inputs.resume_mode }}
           JOB_ID: ${{ inputs.job_id }}
-          OPENROUTER_API_KEY: ${{ inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue') && secrets.OPENROUTER_API_KEY || '' }}
+          GDA_ORIGINAL_IDEA: ${{ inputs.idea }}
+          OPENROUTER_API_KEY: ${{ inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
@@ -294,7 +342,12 @@ jobs:
               elif [ "$RESUME_MODE" = continue ]; then identity_mode=continue
               fi
             fi
-            python3 scripts/apk-identity.py prepare out/game/export_presets.cfg "$identity_mode" "$GITHUB_RUN_ID" > out/apk-identity.json
+            identity_run="$GITHUB_RUN_ID"
+            if [ "$RESUME_MODE" = resume_tasks ] && [ ! -f out/target.json ]; then
+              read -r identity_mode identity_run < <(python3 -c 'import json; d=json.load(open("out/game-mission.json")); print(d["identity_mode"], d["identity_run"])')
+              [[ "$identity_mode" = preserve || "$identity_mode" = new || "$identity_mode" = continue ]]
+            fi
+            python3 scripts/apk-identity.py prepare out/game/export_presets.cfg "$identity_mode" "$identity_run" > out/apk-identity.json
             git -C out/game init
             git -C out/game config user.email agent@localhost
             git -C out/game config user.name "Game Dev Agent"
@@ -325,6 +378,10 @@ jobs:
               fi
               checkpoint=$(git -C out/game rev-parse HEAD)
               if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path, including Joystick. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
+                if python3 -m agent.quota_checkpoint out/game-report.json; then
+                  echo "Preserving exact partial repair checkpoint on quota deferral"
+                  exit 1
+                fi
                 git -C out/game reset --hard "$checkpoint"
                 git -C out/game clean -fd
                 echo "Repair attempt failed; restored committed source"
@@ -352,6 +409,21 @@ jobs:
           if [ -f out/ai-acceptance.json ]; then args+=(--ai-acceptance out/ai-acceptance.json); fi
           python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
           python -m agent.provenance check out/game "$ENGINE"
+      - name: Record quota deferred
+        id: quota
+        if: failure() && steps.verify_build.outcome == 'failure'
+        run: python3 -m agent.quota_checkpoint out/game-report.json --output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.quota.outputs.deferred == 'true'
+        with:
+          name: quota-checkpoint
+          path: |
+            out/game
+            out/game-report.json
+            out/game-report.pending.json
+            out/game-mission.json
+            out/target.json
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -475,6 +547,7 @@ jobs:
           JOB_ID: ${{ inputs.job_id }}
           GENERATE: ${{ needs.generate.result }}
           VERIFY: ${{ needs.verify.result }}
+          QUOTA_DEFERRED: ${{ needs.generate.outputs.quota_deferred == 'true' || needs.verify.outputs.quota_deferred == 'true' }}
           RELEASE: ${{ needs.release.result }}
           RUNNER_TOKEN: ${{ vars.RUNNER_OIDC_ENABLED == '0' && secrets.RUNNER_TOKEN || '' }}
           RUNNER_OIDC_ENABLED: ${{ vars.RUNNER_OIDC_ENABLED || '1' }}

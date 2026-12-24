@@ -55,4 +55,10 @@ def main():
             (root/FILE).write_text(original)
             error=str(exc)[:1000]
     raise ValueError("Bounded coding attempts failed")
-if __name__=="__main__": main()
+if __name__=="__main__":
+    try: main()
+    except QuotaDeferred as e:
+        # Only explicit quota exhaustion is deferred, not unknown/missing credentials.
+        if "exhausted" in str(e).lower() or "(remaining 0)" in str(e) or "(remaining 1)" in str(e):
+            Path("out/game-report.json").write_text(json.dumps([{"stage":"diagnostic","status":"deferred","error":"Free quota unavailable"}]))
+        raise

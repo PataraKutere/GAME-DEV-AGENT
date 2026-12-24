@@ -4,6 +4,9 @@ final class NativePolicy {
  private static final String REPO="/PataraKutere/GAME-DEV-AGENT";
  static boolean isTerminal(String s){return "verified".equals(s)||"failed".equals(s)||"cancelled".equals(s);}
  static boolean isActive(String s){return "queued".equals(s)||"dispatching".equals(s)||"dispatched".equals(s)||"running".equals(s)||"static_pass".equals(s);}
+ static boolean isQuotaPaused(String s){return "waiting_quota".equals(s);}
+ static boolean isVerifiedDownload(String s,String apk,String artifact){return "verified".equals(s)&&(isDownload(apk)||isArtifact(artifact));}
+ static boolean shouldSync(String s,String engine,String apk,String artifact){return isActive(s)||("verified".equals(s)&&"godot".equals(engine)&&!isDownload(apk)&&!isArtifact(artifact));}
  static boolean isJobId(String s){return s!=null&&s.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}
  private static URI github(String value){
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"github.com".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;return u;}catch(Exception e){return null;}
@@ -35,5 +38,5 @@ final class NativePolicy {
  static boolean changed(String before,String after){if(after==null||after.equals(before))return false;
   if("verified".equals(after)&&before!=null&&before.startsWith("verified:"))return false;
   if("verified:artifact".equals(after)&&"verified:apk".equals(before))return false;
-  return after.startsWith("verified:")||isTerminal(after);}
+  return after.startsWith("verified:")||isTerminal(after)||isQuotaPaused(after);}
 }

@@ -15,6 +15,10 @@ public class NativePolicyTest {
   check(NativePolicy.isTerminal("cancelled"));check(!NativePolicy.isTerminal("static_pass"));
   check("verified:apk".equals(NativePolicy.snapshot("verified",apk,artifact)));check("verified:artifact".equals(NativePolicy.snapshot("verified","",artifact)));check("verified".equals(NativePolicy.snapshot("verified","",null)));check("running".equals(NativePolicy.snapshot("running",apk,artifact)));
   check(NativePolicy.changed("running","verified"));check(NativePolicy.changed("verified","verified:apk"));check(!NativePolicy.changed("verified:apk","verified:apk"));check(!NativePolicy.changed("running","static_pass"));check(!NativePolicy.changed("verified:apk","verified"));check(!NativePolicy.changed("verified:apk","verified:artifact"));
+  check(NativePolicy.isQuotaPaused("waiting_quota"));check(!NativePolicy.isActive("waiting_quota"));check(!NativePolicy.isTerminal("waiting_quota"));
+  check(!NativePolicy.shouldSync("waiting_quota","godot",apk,artifact));check(!NativePolicy.shouldSync("waiting_quota","godot","",""));check(NativePolicy.shouldSync("running","godot","",""));check(NativePolicy.shouldSync("verified","godot","",""));check(!NativePolicy.shouldSync("verified","godot",apk,artifact));
+  check(!NativePolicy.isVerifiedDownload("waiting_quota",apk,artifact));check(NativePolicy.isVerifiedDownload("verified",apk,artifact));
+  check("waiting_quota".equals(NativePolicy.snapshot("waiting_quota",apk,artifact)));check(NativePolicy.changed("running","waiting_quota"));check(NativePolicy.changed("","waiting_quota"));check(!NativePolicy.changed("waiting_quota","waiting_quota"));check(!NativePolicy.changed("waiting_quota","queued"));check(NativePolicy.changed("waiting_quota","verified:apk"));check(NativePolicy.changed("queued","waiting_quota"));
   String hash=new String(new char[64]).replace('\0','a');String name="game-arm64-debug.apk";
   check(NativePolicy.isReleaseAsset(apk+".sha256"));check(NativePolicy.isReleaseAsset(apk+".signing.json"));
   check(!NativePolicy.isReleaseAsset(apk+".other"));check(!NativePolicy.isReleaseAsset(artifact+".sha256"));

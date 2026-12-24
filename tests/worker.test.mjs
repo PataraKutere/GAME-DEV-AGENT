@@ -317,3 +317,70 @@ for(const ai of [false,true])test('one-shot OIDC diagnostic '+(ai?'AI continuati
  assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(original).idea,'user saved task');assert.equal(nDispatch,1);
  if(ai){assert.equal(sql.prepare('SELECT parent_job_id FROM jobs WHERE id=?').get(id).parent_job_id,priorId);assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(priorId).idea,'Previously verified acceptance');}
 });
+test('0006 adds immutable mission snapshot and quota report run without touching old rows',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT); INSERT INTO jobs VALUES('saved','unchanged')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0006-quota-resume.sql',import.meta.url),'utf8'));
+ assert.deepEqual({...sql.prepare('SELECT * FROM jobs').get()},{id:'saved',idea:'unchanged',dispatch_inputs_json:null,quota_report_run:null});
+});
+test('quota requires trusted successful deferred step; cron does not retry; explicit resume retains original mission and is idempotent',async(t)=>{
+ const {env,sql}=realistic();let dispatches=[],id,rid='9966',marker='failure',verifyDeferred=false,archive='generated-source';
+ const run=()=>({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed',conclusion:'failure',run_attempt:1,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/dispatches')){dispatches.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json(run());
+  if(url===ghRepo+'/actions/runs/'+rid+'/jobs?per_page=50')return Response.json({jobs:[{name:'generate',conclusion:verifyDeferred?'success':'failure',steps:verifyDeferred?[]:[{name:'Record quota deferred',conclusion:marker}]},{name:'verify',conclusion:verifyDeferred?'failure':'skipped',steps:verifyDeferred?[{name:'Record quota deferred',conclusion:marker}]:[]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:123,name:archive,expired:false,size_in_bytes:50,workflow_run:{id:Number(rid)}}]});
+  throw Error('unexpected '+url);
+ });
+ await worker.fetch(req('/api/projects','POST',{id:'alpha',repository:'PataraKutere/IRON-KINGDOM',branch:'main',memory:'old exact memory'}),env);
+ const start=await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Improve test game project',project_id:'alpha',publish_apk:true}),env);assert.equal(start.status,201);id=(await start.json()).id;
+ const initial=JSON.parse(sql.prepare('SELECT dispatch_inputs_json FROM jobs WHERE id=?').get(id).dispatch_inputs_json);assert.equal(initial.idea,'Improve test game project\n\nKayıtlı proje notları:\nold exact memory');
+ sql.prepare('UPDATE jobs SET run_url=? WHERE id=?').run(uiRun+rid,id);
+ const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return (await(await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).json()).job;};
+ assert.equal((await sync()).status,'failed'); // quota word alone, and unsuccessful marker, are not evidence
+ marker='success';assert.equal((await sync()).status,'waiting_quota');
+ sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);assert.equal((await(await worker.fetch(req('/api/sync','POST'),env)).json()).checked,0);assert.equal(dispatches.length,1);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/recover','POST'),env)).status,409);
+ await worker.fetch(req('/api/projects','POST',{id:'alpha',repository:'PataraKutere/IRON-KINGDOM',branch:'main',memory:'new memory must not alter original mission'}),env);
+ const next=crypto.randomUUID(),resume=(request_id=next)=>worker.fetch(req('/api/jobs/'+id+'/resume-quota','POST',{request_id}),env);
+ archive='wrong';assert.equal((await resume()).status,409);assert.equal(dispatches.length,1);
+ verifyDeferred=true;archive='generated-source';assert.equal((await resume()).status,409);assert.equal(dispatches.length,1);
+ archive='quota-checkpoint';const result=await resume();assert.equal(result.status,201);assert.equal((await result.json()).id,next);
+ assert.deepEqual(dispatches[1],{job_id:next,idea:initial.idea,engine:'godot',resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'});
+ assert.equal((await resume()).status,200);assert.equal((await resume(crypto.randomUUID())).status,409);assert.equal(dispatches.length,2);
+ const parent=sql.prepare('SELECT status,recovered_by FROM jobs WHERE id=?').get(id),child=sql.prepare('SELECT project_id,parent_job_id,resume_mode FROM jobs WHERE id=?').get(next);
+ assert.deepEqual({...parent},{status:'waiting_quota',recovered_by:next});
+ assert.deepEqual({...child},{project_id:'alpha',parent_job_id:id,resume_mode:'resume_tasks'});
+});
+test('signed OIDC quota report persists exact run and legacy callback alone cannot fake final quota inference',async(t)=>{
+ const {env,sql}=realistic();env.RUNNER_OIDC_ENABLED='1';
+ const id=crypto.randomUUID(),legacyId=crypto.randomUUID(),rid='9867',legacyRid='9868';
+ for(const [key,r] of [[id,rid],[legacyId,legacyRid]])sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,'running',?)").run(key,'real task','godot',uiRun+r);
+ const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),jwk=await crypto.subtle.exportKey('jwk',pair.publicKey),now=Math.floor(Date.now()/1000);
+ const prefix=b64({alg:'RS256',kid:'quota'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud:'https://game-dev-agent.28berat28.workers.dev/api/report',repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/develop.yml@refs/heads/main',run_id:rid,iat:now-5,nbf:now-5,exp:now+240});
+ const auth='OIDC '+prefix+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,Buffer.from(prefix))).toString('base64url');
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/.well-known/jwks'))return Response.json({keys:[{...jwk,kid:'quota',alg:'RS256'}]});
+  for(const [key,r] of [[id,rid],[legacyId,legacyRid]])if(url===ghRepo+'/actions/runs/'+r)return Response.json({id:Number(r),event:'workflow_dispatch',display_title:'GDA | '+key,status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure'},{name:'verify',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[]});
+  throw Error('unexpected '+url);
+ });
+ const body=(key,r)=>({id:key,status:'waiting_quota',detail:'free quota deferred',run_url:uiRun+r});
+ const sync=async(key)=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(key);return (await(await worker.fetch(req('/api/jobs/'+key+'/sync','POST'),env)).json()).job;};
+ assert.equal((await sync(id)).status,'failed');
+ const actual=await worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:auth},body:JSON.stringify(body(id,rid))}),env);
+ assert.equal((await actual.json()).updated,1);
+ assert.equal((await sync(id)).status,'waiting_quota');assert.equal(sql.prepare('SELECT quota_report_run FROM jobs WHERE id=?').get(id).quota_report_run,rid);
+ assert.equal((await(await worker.fetch(req('/api/report','POST',body(legacyId,legacyRid),'runner'),env)).json()).updated,1);
+ assert.equal((await sync(legacyId)).status,'failed');assert.equal(sql.prepare('SELECT quota_report_run FROM jobs WHERE id=?').get(legacyId).quota_report_run,null);
+});
+
+test('provider readiness is private and unavailable until a verified snapshot exists',async()=>{
+ const {env}=realistic();
+ assert.equal((await worker.fetch(req('/api/provider-readiness','GET',null,'wrong'),env)).status,401);
+ const res=await worker.fetch(req('/api/provider-readiness'),env);
+ assert.equal(res.status,200);assert.deepEqual(await res.json(),{available:false});
+ assert.equal((await worker.fetch(req('/api/runner/provider-readiness','POST',{}),{...env,RUNNER_OIDC_ENABLED:'1'})).status,401);
+});

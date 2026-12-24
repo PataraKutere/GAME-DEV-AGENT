@@ -8,6 +8,7 @@ export const diagnosticAudience='https://game-dev-agent.28berat28.workers.dev/ap
 export const artifactAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/artifact-check';
 export const e2eAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/e2e-check';
 export const aiE2eAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/ai-e2e-check';
+export const providerReadinessAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/provider-readiness';
 const utf8=new TextEncoder(), decoder=new TextDecoder();
 const rsa={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
 const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -92,4 +93,8 @@ export function verifyE2eOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/
 // Only the owner-triggered, bounded existing-game AI acceptance workflow.
 export function verifyAiE2eOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
  return verifyActionsOidc(token,run,{audience:aiE2eAudience,events:['push','workflow_dispatch'],workflow:'ai-e2e.yml'},fetcher,now);
+}
+
+export function verifyProviderReadinessOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+ return verifyActionsOidc(token,run,{audience:providerReadinessAudience,events:['push','workflow_dispatch'],workflow:'quota-check.yml'},fetcher,now);
 }

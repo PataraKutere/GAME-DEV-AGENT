@@ -3,9 +3,12 @@ on:
   push:
     paths:
       - '.github/workflows/quota-check.yml'
+      - 'scripts/provider-readiness.py'
+      - 'cloud/provider-readiness.mjs'
   workflow_dispatch:
 permissions:
   contents: read
+  id-token: write
 jobs:
   quota:
     runs-on: ubuntu-latest
@@ -17,12 +20,12 @@ jobs:
       - name: Query remaining free requests
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: |
-          python - <<'PY'
-          import os
-          from agent.providers import free_quota_status
-          result=free_quota_status(os.environ.get("OPENROUTER_API_KEY",""))
-          print("Free quota state:",result["state"])
-          if "remaining" in result: print("Free requests remaining:",result["remaining"])
-          if "status" in result: print("OpenRouter quota endpoint HTTP:",result["status"])
-          PY
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY != '' && 'configured' || '' }}
+          GEMINI_PLANNER_MODEL: ${{ vars.GEMINI_PLANNER_MODEL != '' && 'configured' || '' }}
+          GEMINI_CODER_MODEL: ${{ vars.GEMINI_CODER_MODEL != '' && 'configured' || '' }}
+          GEMINI_FREE_ONLY: ${{ vars.GEMINI_FREE_ONLY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY != '' && 'configured' || '' }}
+          NVIDIA_PLANNER_MODEL: ${{ vars.NVIDIA_PLANNER_MODEL != '' && 'configured' || '' }}
+          NVIDIA_CODER_MODEL: ${{ vars.NVIDIA_CODER_MODEL != '' && 'configured' || '' }}
+          NVIDIA_FREE_ONLY: ${{ vars.NVIDIA_FREE_ONLY }}
+        run: PYTHONPATH=. python3 scripts/provider-readiness.py --publish

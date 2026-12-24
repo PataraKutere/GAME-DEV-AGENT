@@ -77,3 +77,12 @@ test('real AI acceptance token is separate from the no-AI diagnostic or report s
  assert.equal(await verifyRunnerOidc(signed,'123',jwks,now),false);
  assert.equal(await verifyAiE2eOidc(await sign({...ai,ref:'refs/heads/dev'}),'123',jwks,now),false);
 });
+
+test('provider readiness OIDC is separate from AI and report scopes',async()=>{
+ const {verifyProviderReadinessOidc,verifyAiE2eOidc,providerReadinessAudience}=await import('../cloud/github-auth.mjs');
+ const claim={...good,aud:providerReadinessAudience,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/quota-check.yml@refs/heads/main',event_name:'push'};
+ const signed=await sign(claim);
+ assert.equal(await verifyProviderReadinessOidc(signed,'123',jwks,now),true);
+ assert.equal(await verifyAiE2eOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyRunnerOidc(signed,'123',jwks,now),false);
+});
