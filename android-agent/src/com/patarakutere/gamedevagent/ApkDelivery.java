@@ -124,14 +124,19 @@ final class ApkDelivery {
    String actual=signingCertificate(archive);
    if(!actual.equalsIgnoreCase(cert))throw new SecurityException("APK sertifikası bildirime uymuyor");
    if(Build.VERSION.SDK_INT>=24&&archive.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT)throw new SecurityException("Bu Android sürümü APK için desteklenmiyor");
-   String diagnostic="Önceki paket görünür değil; güncelleme uyumluluğunu Android yükleyicisi denetleyecek.";
-   try{
-    PackageInfo prior=pm.getPackageInfo(archive.packageName,flags());
-    if(!actual.equalsIgnoreCase(signingCertificate(prior)))throw new SecurityException("Kurulu uygulamanın imzası farklı; mevcut veriyi korumak için işlem durduruldu.");
-    if(version(archive)<version(prior))throw new SecurityException("Kurulu sürüm daha yeni; geri yükleme yapılmadı.");
-    diagnostic="Görünür kurulu paket ile sertifika eşleşiyor; yükleme sonucunu Android doğrular.";
-   }catch(PackageManager.NameNotFoundException ignored){}
+   String diagnostic=installedCompatibility(context,archive.packageName,actual,version(archive));
    ensure(consent);return new Result(target,archive.packageName,actual,kind,version(archive),diagnostic);
+ }
+ /** Re-check installed package at the moment of opening the installer as it may have changed since download. */
+ static String installedCompatibility(Context context,String packageName,String certificate,long candidateVersion)throws Exception{
+   try{
+    PackageInfo prior=context.getPackageManager().getPackageInfo(packageName,flags());
+    if(!certificate.equalsIgnoreCase(signingCertificate(prior)))throw new SecurityException("Kurulu uygulamanın imzası farklı; mevcut veriyi korumak için işlem durduruldu.");
+    if(candidateVersion<version(prior))throw new SecurityException("Kurulu sürüm daha yeni; geri yükleme yapılmadı.");
+    return "Görünür kurulu paket ile sertifika eşleşiyor; yükleme sonucunu Android doğrular.";
+   }catch(PackageManager.NameNotFoundException ignored){
+    return "Önceki paket görünür değil; güncelleme uyumluluğunu Android yükleyicisi denetleyecek.";
+   }
 
  }
 }

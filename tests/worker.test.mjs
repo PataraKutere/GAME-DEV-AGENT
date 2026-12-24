@@ -463,3 +463,26 @@ test('explicit durable resume request is processed by cron just once without spe
  assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(id).recovered_by,next);
  assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(other).recovered_by,null);
 });
+test('failed Godot repair uses real failure, exact prior artifacts and immutable user mission once',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),next=crypto.randomUUID(),rid='9969';
+ const idea="User's exact game request";
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json) VALUES(?,?,'godot','failed',?,?)").run(id,"Original display idea",uiRun+rid,JSON.stringify({engine:'godot',idea}));
+ let wrongTitle=false,missing=false,generate='success',count=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(b.inputs,{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'repair_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:'GDA | '+(wrongTitle?'wrong':id),event:'workflow_dispatch',status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:generate},{name:'verify',conclusion:'failure',steps:[{name:'Verify syntax and build',conclusion:'failure'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:['generated-source','repair-checkpoint',...(missing?[]:['build-diagnostics'])].map((name,i)=>({id:i+1,name,expired:false,size_in_bytes:100,workflow_run:{id:Number(rid)}}))});
+  throw Error(url);
+ });
+ const invoke=(auth='test',request_id=next)=>worker.fetch(req('/api/jobs/'+id+'/repair-failed','POST',{request_id},auth),env);
+ assert.equal((await invoke('wrong')).status,401);
+ wrongTitle=true;assert.equal((await invoke()).status,409);wrongTitle=false;
+ generate='failure';assert.equal((await invoke()).status,409);generate='success';
+ missing=true;assert.equal((await invoke()).status,409);missing=false;
+ assert.equal(count,0);
+ assert.equal((await invoke()).status,201);assert.equal((await invoke()).status,200);
+ assert.equal((await invoke('test',crypto.randomUUID())).status,409);assert.equal(count,1);
+ assert.equal(sql.prepare('SELECT resume_mode FROM jobs WHERE id=?').get(next).resume_mode,'repair_failed');
+ assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'failed');
+});

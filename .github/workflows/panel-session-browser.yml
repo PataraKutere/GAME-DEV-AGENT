@@ -26,3 +26,9 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Test actual browser reload, persistent cookie and logout
         run: node tests/panel-session-browser.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panel-layout-fixture
+          path: out/panel-screens/*.png
+          if-no-files-found: error
+          retention-days: 3

@@ -253,6 +253,43 @@ async function resumeQuotaJob(env,row,b){
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Devam isteği zaten kaydedildi'},409);}
  return dispatch(env,id,inputs);
 }
+// Explicit recovery of a real failed Godot build. Preserve original mission, exact
+// lineage and private delivery; never silently start a new game or publish.
+async function repairFailedJob(env,row,b){
+ if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
+ if(!row||row.diagnostic||row.engine!=='godot'||row.status!=='failed')return json({error:'Yalnız başarısız Godot derlemesi AI ile onarılabilir'},409);
+ const id=b.request_id;
+ if(row.recovered_by){
+  const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.recovered_by).first();
+  if(prior?.parent_job_id===row.id&&prior.resume_mode==='repair_failed'&&prior.id===id)return json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)});
+  return json({error:'Bu görev için mevcut devam isteği var',id:row.recovered_by},409);
+ }
+ if(await env.DB.prepare('SELECT id FROM jobs WHERE id=?').bind(id).first())return json({error:'İstek kimliği başka görevde kullanılmış'},409);
+ const rid=decodeRun(row.run_url);
+ if(!rid)return json({error:'Göreve bağlı çalışma yok'},409);
+ const proof=await gh(env,'/actions/runs/'+rid);
+ if(!proof.ok)return json({error:'Kaynak çalışma doğrulaması başarısız'},502);
+ const run=await proof.json();
+ if(String(run.id)!==rid||run.display_title!=='GDA | '+row.id||run.event!=='workflow_dispatch'||run.status!=='completed'||run.conclusion!=='failure'||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)return json({error:'Başarısız kaynak çalışma kimliği doğrulanamadı'},409);
+ const check=await gh(env,'/actions/runs/'+rid+'/jobs?per_page=50');
+ if(!check.ok)return json({error:'Derleme aşamaları okunamadı'},502);
+ const records=(await check.json()).jobs||[];
+ if(!records.some(j=>j.name==='generate'&&j.conclusion==='success')||!records.some(j=>j.name==='verify'&&j.conclusion==='failure'&&(j.steps||[]).some(step=>step.name==='Verify syntax and build'&&step.conclusion==='failure')))return json({error:'Gerçek derleme hatası kanıtı yok; yeni oyun üretilmedi'},409);
+ const artifacts=await gh(env,'/actions/runs/'+rid+'/artifacts?per_page=100');
+ if(!artifacts.ok)return json({error:'Kaynak arşivleri okunamadı'},502);
+ const entries=(await artifacts.json()).artifacts||[];
+ const available=name=>entries.filter(a=>a.name===name&&a.expired===false&&Number.isSafeInteger(a.size_in_bytes)&&a.size_in_bytes>0&&(!a.expires_at||Date.parse(a.expires_at)>Date.now())&&(!a.workflow_run||String(a.workflow_run.id)===rid)).length===1;
+ if(!['generated-source','repair-checkpoint','build-diagnostics'].every(available))return json({error:'Kesin kaynak, onarım veya derleme günlükleri eksik; görev başlatılmadı'},409);
+ let snapshot;try{snapshot=JSON.parse(row.dispatch_inputs_json||'null');}catch{}
+ if(!snapshot||snapshot.engine!==row.engine||typeof snapshot.idea!=='string'||!snapshot.idea.trim()||snapshot.idea.length>8000)return json({error:'Özgün görev talimatı kaydı eksik'},409);
+ const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'repair_failed',publish_apk:'false',push_branch:'false'};
+ const [claim]=await env.DB.batch([
+  env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='failed' AND recovered_by IS NULL AND diagnostic=0 AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)").bind(id,row.id,id),
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,idea,engine,project_id,?,id,'repair_failed',? FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
+ ]);
+ if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='repair_failed'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Onarım isteği zaten kaydedildi'},409);}
+ return dispatch(env,id,inputs);
+}
 // One explicit, durable request per existing user job; never scan arbitrary quota jobs.
 async function processResumeRequest(env){
  if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return;
@@ -358,7 +395,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.2',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.3',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);
@@ -447,7 +484,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    }
    const artifactDownload=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/artifact-download$/i);
    if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
-   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified)$/);
+   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified|repair-failed)$/);
    if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
    if(jobAction&&jobAction[2]!=='events'&&method==='POST'){
     const [,id,action]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Görev kimliği geçersiz'},400);
@@ -456,6 +493,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
     if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantısı gerekli'},503);
     const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
     if(action==='rebuild-verified'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return rebuildVerifiedJob(env,row,b);}
+    if(action==='repair-failed'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return repairFailedJob(env,row,b);}
     if(action==='resume-quota'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return resumeQuotaJob(env,row,b);}
     if(action==='continue'){const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return continueJob(env,row,b);}
     if(!row||!['failed','cancelled'].includes(row.status))return json({error:'Sadece tamamlanmış başarısız görevden kaynak kurtarılabilir'},409);

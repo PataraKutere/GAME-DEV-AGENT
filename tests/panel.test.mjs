@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {panel} from '../cloud/panel.mjs';
+
+const script=panel.split('<script type="module">')[1].split('</script>')[0];
+test('console preserves native controls and valid embedded JS',()=>{
+ assert.doesNotThrow(()=>new vm.Script(script));
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','metrics','liveVersion']){
+  assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
+ }
+ assert.match(panel,/name="viewport"/);
+ assert.doesNotMatch(script,/\.innerHTML\s*=/);
+});
+
+// Lightweight DOM/API fixture exercises real panel JS without a browser dependency.
+// It does not replace physical layout, CSS, or accessibility testing.
+class Element{
+ constructor(tag){this.tag=tag;this.children=[];this.hidden=false;this.disabled=false;this.value='';this.checked=false;this.textContent='';this.attributes={};}
+ append(...items){this.children.push(...items);}
+ replaceChildren(...items){this.children=items;this.textContent='';}
+ addEventListener(){}
+ setAttribute(k,v){this.attributes[k]=String(v);}
+ get childElementCount(){return this.children.length;}
+ focus(){}
+ scrollIntoView(){}
+}
+test('console renders actual progress/version and sends only explicit repair and quota actions',async()=>{
+ const ids=Object.fromEntries([...panel.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Element(m[1])]));
+ const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',failed='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',quota='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
+ const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run}];
+ const requests=[];
+ const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs':{jobs},'/api/summary':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false}};
+ const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
+ new vm.Script(script).runInContext(ctx);
+ // Let remembered-session lookup and initial refresh settle.
+ await new Promise(resolve=>setTimeout(resolve,30));
+ assert.equal(ids.liveVersion.textContent,'Canlı v0.2.7');
+ assert.equal(ids.rememberedBox.hidden,false);assert.equal(ids.loginBox.hidden,true);
+ const all=node=>[node,...node.children.flatMap(all)];
+ const progress=all(ids.jobs).find(n=>n.tag==='progress');assert.equal(progress.value,2);assert.equal(progress.max,5);
+ assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
+ assert.equal(ids.jobs.children.length,3);
+ ids.jobFilter.value='failed';ids.jobFilter.onchange();assert.equal(ids.jobs.children.length,1);
+ const repair=all(ids.jobs).find(n=>n.textContent==='AI ile derleme hatasını onar');assert.ok(repair);
+ await repair.onclick();
+ const repairCall=requests.find(r=>r.path.endsWith('/repair-failed'));assert.equal(repairCall.opts.method,'POST');assert.match(JSON.parse(repairCall.opts.body).request_id,/^[a-f0-9-]{36}$/);
+ ids.jobFilter.value='waiting_quota';ids.jobFilter.onchange();
+ const resume=all(ids.jobs).find(n=>n.textContent==='Kaldığı görevden devam et (ücretsiz)');assert.ok(resume);
+ await resume.onclick();assert.ok(requests.find(r=>r.path.endsWith('/resume-quota')&&r.opts.method==='POST'));
+});

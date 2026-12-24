@@ -18,7 +18,7 @@ on:
       resume_mode:
         description: Rebuild previous source, or apply the new instruction
         type: choice
-        options: [rebuild, continue, resume_tasks]
+        options: [rebuild, continue, resume_tasks, repair_failed]
         default: rebuild
       require_verified_source:
         description: Rebuild only the exact verified-game-build artifact; never fall back to unverified source
@@ -90,7 +90,7 @@ jobs:
           PUBLISH_APK: ${{ inputs.publish_apk }}
         run: |
           set -eu
-          if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ -z "$RESUME_RUN" ]; then
+          if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ -z "$RESUME_RUN" ]; then
             [[ -n "${IDEA//[[:space:]]/}" ]]
           fi
           if [ -n "$RESUME_RUN" ]; then
@@ -98,10 +98,10 @@ jobs:
             if [ "$RESUME_MODE" = rebuild ] && [ -n "$JOB_ID" ]; then
               [[ "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
             fi
-          elif [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ]; then
+          elif [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ]; then
             echo "Continue requires an earlier run"; exit 1
           fi
-          if [ "$RESUME_MODE" = resume_tasks ]; then
+          if [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ]; then
             [[ -z "$TARGET_REPO" && "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
           fi
           if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
@@ -235,9 +235,31 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=100" --jq '.jobs[].steps[] | select(.name == "Record quota deferred" and .conclusion == "success") | .name' | grep -Fx "Record quota deferred"
           python3 -m agent.quota_checkpoint out/game-report.json
           test -s out/game-mission.json
+      - name: Restore prior failed-build diagnostics
+        if: inputs.resume_mode == 'repair_failed'
+        uses: actions/download-artifact@v4
+        with:
+          name: build-diagnostics
+          path: out/prior-diagnostics
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
+      - name: Validate failed-build lineage and exact diagnostics
+        if: inputs.resume_mode == 'repair_failed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+          CHECKPOINT: ${{ steps.restore_checkpoint.outcome }}
+        run: |
+          set -eu
+          test "$ENGINE" = godot
+          test "$CHECKPOINT" = success
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN" --jq '.event + ":" + .status + ":" + .conclusion + ":" + .path' | grep -Fx "workflow_dispatch:completed:failure:.github/workflows/develop.yml"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=50" --jq '.jobs[] | select(.name == "generate" and .conclusion == "success") | .name' | grep -Fx generate
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=50" --jq '.jobs[] | select(.name == "verify" and .conclusion == "failure") | .steps[] | select(.name == "Verify syntax and build" and .conclusion == "failure") | .name' | grep -Fx "Verify syntax and build"
+          python3 -m agent.failed_build_repair out "$RESUME_RUN"
       - name: Decide local CPU fallback from actual free quota
         id: local_decision
-        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
@@ -250,7 +272,7 @@ jobs:
         run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
-        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
@@ -289,6 +311,7 @@ jobs:
           elif [ -n "$TARGET_REPO" ]; then
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
+          if [ "$RESUME_MODE" = repair_failed ]; then args+=(--build-log out/prior-build.log); fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game --review "${args[@]}"
       - name: Bounded real free AI Crystal Run continuation
         id: diagnostic_ai
@@ -327,6 +350,7 @@ jobs:
             out/game-report.json
             out/game-report.pending.json
             out/agent-review.json
+            out/recovery-identity.json
             out/game-mission.json
             out/target.json
             out/rebuild.json
@@ -353,7 +377,7 @@ jobs:
           python-version: '3.12'
       - name: Decide repair CPU fallback from actual free quota
         id: repair_local_decision
-        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
@@ -373,7 +397,7 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           JOB_ID: ${{ inputs.job_id }}
           GDA_ORIGINAL_IDEA: ${{ inputs.idea }}
-          OPENROUTER_API_KEY: ${{ inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && secrets.OPENROUTER_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
@@ -394,6 +418,11 @@ jobs:
               read -r identity_mode identity_run < <(python3 -c 'import json; d=json.load(open("out/game-mission.json")); print(d["identity_mode"], d["identity_run"])')
               [[ "$identity_mode" = preserve || "$identity_mode" = new || "$identity_mode" = continue ]]
             fi
+            if { [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_tasks ]; } && [ -f out/recovery-identity.json ] && [ ! -f out/target.json ]; then
+              read -r identity_mode identity_run < <(python3 -c 'import json; d=json.load(open("out/recovery-identity.json")); print(d["identity_mode"], d["identity_run"])')
+              [[ "$identity_mode" = preserve || "$identity_mode" = new || "$identity_mode" = continue ]]
+            fi
+            if [ "$RESUME_MODE" = repair_failed ]; then test -s out/recovery-identity.json; fi
             python3 scripts/apk-identity.py prepare out/game/export_presets.cfg "$identity_mode" "$identity_run" > out/apk-identity.json
             git -C out/game init
             git -C out/game config user.email agent@localhost
@@ -479,6 +508,7 @@ jobs:
             out/game-report.json
             out/game-report.pending.json
             out/game-mission.json
+            out/recovery-identity.json
             out/target.json
           retention-days: 14
       - uses: actions/upload-artifact@v4

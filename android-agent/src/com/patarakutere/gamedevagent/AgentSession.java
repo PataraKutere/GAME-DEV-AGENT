@@ -79,11 +79,17 @@ final class AgentSession {
   JSONObject seen=new JSONObject();for(int i=0;i<jobs.length();i++){JSONObject row=jobs.getJSONObject(i);String id=row.optString("id");if(NativePolicy.isJobId(id))seen.put(id,NativePolicy.snapshot(row.optString("status"),row.optString("apk_url"),row.optString("artifact_url")));}return seen;
  }
  static final class AuthException extends Exception{}
+ static String healthVersion()throws Exception{
+  JSONObject health=request(null,"/health",false);
+  String version=health.optString("version");
+  if(!"game-dev-agent".equals(health.optString("service"))||!NativePolicy.isAgentVersion(version))throw new IllegalStateException("Geçersiz servis sürümü");
+  return version;
+ }
  static JSONArray jobs(String token)throws Exception{return request(token,"/api/jobs",false).getJSONArray("jobs");}
  static JSONObject sync(String token,String id)throws Exception{if(!NativePolicy.isJobId(id))throw new IllegalArgumentException("Geçersiz görev");return request(token,"/api/jobs/"+id+"/sync",true);}
  private static JSONObject request(String token,String path,boolean post)throws Exception{
   HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+path).openConnection();if(post)c.setRequestMethod("POST");
-  c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/json");
+  c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);c.setUseCaches(false);if(token!=null)c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/json");
   try{int status=c.getResponseCode();if(status==401)throw new AuthException();if(status!=200)throw new IllegalStateException("HTTP "+status);
    try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] buf=new byte[4096];int count;while((count=in.read(buf))!=-1){if(out.size()+count>1024*1024)throw new IllegalStateException("Yanıt büyük");out.write(buf,0,count);}return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));}
   }finally{c.disconnect();}

@@ -133,3 +133,12 @@ verification or spend extra retries if free budget is unavailable. The report
 is bound to the generation candidate tree and packaged with verification
 provenance; any later compiler repair may alter the final source, so it is
 not considered final gameplay acceptance. No automatic demo job was added.
+
+## 0.3.3: explicit AI build repair
+A failed Godot build may be repaired through the authenticated, idempotent
+repair action only when the original workflow identity, generation success,
+actual verification failure and source/repair/diagnostics artifacts are
+verified. The original instruction and game identity are retained. A genuine
+Godot source diagnostic is required; infrastructure/network failures do not
+trigger arbitrary game-code changes. No automatic new game, public release,
+or unrelated retry is created.

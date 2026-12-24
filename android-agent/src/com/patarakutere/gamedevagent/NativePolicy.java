@@ -7,6 +7,13 @@ final class NativePolicy {
  static boolean isQuotaPaused(String s){return "waiting_quota".equals(s);}
  static boolean isVerifiedDownload(String s,String apk,String artifact){return "verified".equals(s)&&(isDownload(apk)||isArtifact(artifact));}
  static boolean shouldSync(String s,String engine,String apk,String artifact){return isActive(s)||("verified".equals(s)&&"godot".equals(engine)&&!isDownload(apk)&&!isArtifact(artifact));}
+ static boolean isAgentVersion(String value){return value!=null&&value.length()<=40&&value.matches("[0-9]+\\.[0-9]+\\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?");}
+ static String compact(String value,int max){String clean=value==null?"":value.replaceAll("[\\p{Cc}\\p{Cf}\\s]+"," ").trim();if(clean.length()<=max)return clean;int end=max;while(end>0&&Character.isHighSurrogate(clean.charAt(end-1)))end--;return clean.substring(0,end)+"…";}
+ static String resultLabel(String idea,String project,String created,String kind,String id){
+  String title=compact(idea,90);if(title.isEmpty())title="Görev "+(isJobId(id)?id.substring(0,8):"");
+  String projectName=compact(project,35),date=compact(created,20);
+  return title+"\n"+(projectName.isEmpty()?"":projectName+" · ")+kind+(date.isEmpty()?"":" · "+date);
+ }
  static boolean isJobId(String s){return s!=null&&s.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}
  private static URI github(String value){
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"github.com".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;return u;}catch(Exception e){return null;}
