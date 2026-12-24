@@ -81,3 +81,10 @@ test('authenticated runner lookup and real dispatch inject bounded known fingerp
  const snap=JSON.parse(sql.prepare('SELECT dispatch_inputs_json FROM jobs WHERE id=?').get(input.job_id).dispatch_inputs_json);
  assert.equal(snap.idea,'Improve existing fixture game');assert.equal(snap.known_error_fingerprints,undefined);
 });
+test('post-export signature / gate failure persists first error without exposing a download',async()=>{
+ const {env,sql,job}=setup(),a=job('779');
+ const gateFailure=[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'green-gate',conclusion:'failure',steps:[{name:'Independently hash actual APK',conclusion:'failure'},{name:'Record first gate error receipt',conclusion:'success'}]}];
+ const receipt={...a.receipt,stopped_step:'sign',error_kind:'signature'};
+ assert.deepEqual(await storeErrorMemory(env,a.row,a.run,gateFailure,receipt),{recognized:false});
+ assert.equal(sql.prepare('SELECT error_kind FROM jobs WHERE id=?').get(a.row.id).error_kind,'signature');
+});

@@ -770,7 +770,10 @@ jobs:
         env:
           JOB_ID: ${{ inputs.job_id }}
           PANEL_URL: ${{ vars.PANEL_URL }}
-        run: PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml --receipt-only
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml --receipt-only 2>&1 | tee diagnostics/green-gate.log
       - uses: actions/upload-artifact@v4
         with:
           name: green-gate-receipt
@@ -784,6 +787,23 @@ jobs:
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: PYTHONPATH=. python3 scripts/green-gate-report.py build develop.yml
 
+      - name: Record first gate error receipt
+        if: failure() && inputs.job_id != ''
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          GDA_KNOWN_ERRORS: ${{ inputs.known_error_fingerprints }}
+        run: |
+          set -eu
+          if [ -s diagnostics/green-gate.log ]; then
+            python3 -m agent.diagnostics diagnostics/green-gate.log diagnostics/error-memory-receipt.json --stage green_gate || test "$?" = 10
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.job_id != ''
+        with:
+          name: error-memory-receipt
+          path: diagnostics/error-memory-receipt.json
+          if-no-files-found: ignore
+          retention-days: 7
   release:
     if: inputs.publish_apk && inputs.engine == 'godot' && needs.green-gate.result == 'success' && inputs.job_id == ''
     needs: [verify, green-gate]
