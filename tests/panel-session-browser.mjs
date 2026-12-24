@@ -146,6 +146,15 @@ try{
  }
  await page.evaluate(()=>document.documentElement.classList.add('gda-native'));
  if(await page.locator('header').isVisible()||await page.locator('footer').isVisible()||await page.locator('#loginBox').isVisible()||await page.locator('#rememberedBox').isVisible()||!await page.locator('#refresh').isVisible()||!await page.locator('#newTask').isVisible())throw Error('Embedded UI duplicates chrome or hides useful refresh');
+ await page.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click();
+ await page.locator('#latestApkRows').getByText('Üstteki APK’lar menüsünü aç',{exact:true}).waitFor();
+ console.log('PASS old embedded WebView gives a visible native APK menu fallback, no blob download');
+ const nativePage=await page.context().newPage();await nativePage.goto(base);await nativePage.locator('#latestApkRows').getByText('Doğrulandı',{exact:true}).waitFor();
+ await nativePage.evaluate(()=>{document.documentElement.classList.add('gda-native');document.documentElement.dataset.gdaNativeDownload='1';});
+ let navigated='';await nativePage.route('**/native/apk/job/**',route=>{navigated=new URL(route.request().url()).pathname;return route.fulfill({status:200,contentType:'text/plain',body:'fixture native handoff'});});
+ await Promise.all([nativePage.waitForURL('**/native/apk/job/'+verifiedId),nativePage.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click()]);
+ if(navigated!=='/native/apk/job/'+verifiedId)throw Error('Native handoff did not target the exact verified job');await nativePage.close();
+ console.log('PASS new embedded WebView routes exact job to native consent path');
  await page.evaluate(()=>document.documentElement.classList.remove('gda-native'));
  console.log('PASS real Chromium narrow/mobile/desktop layout and embedded chrome');
 

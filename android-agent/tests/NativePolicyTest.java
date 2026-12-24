@@ -47,6 +47,20 @@ public class NativePolicyTest {
   check(NativePolicy.apkDateKey("2026-12-24T10:30:00.5Z").compareTo(NativePolicy.apkDateKey("2026-12-24T10:30:00Z"))>0);
   check(NativePolicy.apkDateKey("2026-12-24 10:31:00").compareTo(NativePolicy.apkDateKey("2026-12-24T10:30:59Z"))>0);
   check(NativePolicy.apkSize(27632972).equals("27,6 MB"));check(NativePolicy.apkSize(1234).equals("1,2 KB"));check(NativePolicy.apkSize(123).equals("123 B"));check(NativePolicy.apkSize(0).equals("Boyut belirtilmedi"));
+  String host="https://game-dev-agent.28berat28.workers.dev",job="ca94c5e5-7873-4f45-a3f4-50ecdd6775f7";
+  check(("job:"+job).equals(NativePolicy.nativeApkTarget(host+"/native/apk/job/"+job)));
+  check(("acceptance:"+acceptedRun).equals(NativePolicy.nativeApkTarget(host+"/native/apk/acceptance/"+acceptedRun)));
+  check(NativePolicy.nativeApkTarget(host+"/native/apk/job/"+job+"?x=1")==null);
+  check(NativePolicy.nativeApkTarget(host+"/native/apk/job/"+job+"#x")==null);
+  check(NativePolicy.nativeApkTarget(host+"/native/apk/job/../"+job)==null);
+  check(NativePolicy.nativeApkTarget(host+"/native/apk/acceptance/12")==null);
+  check(NativePolicy.nativeApkTarget(host.replace("workers.dev","workers.dev.evil.test")+"/native/apk/job/"+job)==null);
+  check(NativePolicy.verifiedArchiveLength("27448805",-1)==27448805L);
+  check(NativePolicy.verifiedArchiveLength("27448805",27448805L)==27448805L);
+  check(NativePolicy.verifiedArchiveLength("27448805",27448804L)==-1);
+  check(NativePolicy.verifiedArchiveLength(null,27448805L)==-1);
+  check(NativePolicy.verifiedArchiveLength("536870913",-1)==-1);
+  check(NativePolicy.verifiedArchiveLength("0",-1)==-1);
   System.out.println("NativePolicy "+passes+" assertions passed.");
  }
 }

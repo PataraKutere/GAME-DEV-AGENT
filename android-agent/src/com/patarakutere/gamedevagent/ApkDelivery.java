@@ -97,10 +97,10 @@ final class ApkDelivery {
   if(token==null||token.isEmpty()||token.length()>4096||token.indexOf('\r')>=0||token.indexOf('\n')>=0)throw new SecurityException("Özel arşiv oturumu geçersiz");
   HttpsURLConnection c=(HttpsURLConnection)new URL(AgentSession.BASE+path).openConnection();
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);
-  c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/zip");
+  c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/zip");c.setRequestProperty("Accept-Encoding","identity");
   int status=c.getResponseCode();if(status!=200){c.disconnect();if(status==401)throw new AgentSession.AuthException();throw new IOException("Özel arşiv HTTP "+status);}
   String type=c.getContentType();if(type==null||!type.toLowerCase(Locale.ROOT).split(";",2)[0].trim().equals("application/zip")){c.disconnect();throw new SecurityException("Özel arşiv içerik türü geçersiz");}
-  long size=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();if(size<=0||size>PrivateArtifactZip.MAX_ZIP){c.disconnect();throw new IOException("Arşiv boyut sınırı");}
+  long size=NativePolicy.verifiedArchiveLength(c.getHeaderField("X-GDA-Artifact-Bytes"),Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength());if(size<=0){c.disconnect();throw new IOException("Arşiv boyut sınırı");}
   return c;
  }
  static Result downloadPrivate(Context context,String job,String apkHash,long apkBytes,long attempt,String token,Consent consent)throws Exception{
@@ -116,7 +116,7 @@ final class ApkDelivery {
   try{
    HttpsURLConnection c=openArchive(path,token);
    try{
-    long expected=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();
+    long expected=NativePolicy.verifiedArchiveLength(c.getHeaderField("X-GDA-Artifact-Bytes"),Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength());if(expected<=0)throw new SecurityException("Arşiv boyut bildirimi değişti");
     String transportHash=c.getHeaderField("X-GDA-Artifact-Sha256");
     if(!NativePolicy.isFingerprint(transportHash)||!apkHash.equalsIgnoreCase(c.getHeaderField("X-GDA-APK-Sha256"))||!Long.toString(apkBytes).equals(c.getHeaderField("X-GDA-APK-Bytes"))||(runAttempt>0&&!Long.toString(runAttempt).equals(c.getHeaderField("X-GDA-Run-Attempt")))||(archiveHash!=null&&(!archiveHash.equalsIgnoreCase(transportHash)||archiveBytes!=expected)))throw new SecurityException("APK D1 doğrulama kaydı veya arşiv bildirimi değişti");
     MessageDigest digest=MessageDigest.getInstance("SHA-256");

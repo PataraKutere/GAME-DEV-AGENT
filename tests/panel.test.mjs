@@ -65,13 +65,13 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent.includes(hash)));
  await flatten(ids.latestApkRows).find(n=>n.textContent==='Hash Kopyala').onclick();
  assert.equal(copies.at(-1),hash);
- await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.at(-1),'gda-verified-123.zip');
  assert.match(ids.message.textContent,/Doğrulanmış ZIP indirildi/);
  const downloadCount=downloads.length;
- downloadMode='bad-size';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ downloadMode='bad-size';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/APK doğrulama kaydı değişti/);
- downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/Arşiv SHA-256 özeti eşleşmiyor/);
  downloadMode='ok';
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
@@ -81,8 +81,8 @@ test('console renders actual progress/version and sends only explicit repair and
  replies['/api/acceptance-apks']={acceptances:[{scope:'isolated_acceptance',status:'verified',run_id:'123',run_url:run,title:'NEON ÇEKİRDEK',verified_at:'2026-12-24T12:00:00Z',apk_sha256:'b'.repeat(64),apk_bytes:1048576,archive_sha256:zipHash,archive_bytes:zip.length}]};
  await ids.acceptanceRefresh.onclick();
  assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='NEON ÇEKİRDEK'));
- await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();assert.equal(downloads.length,downloadCount+1);
- downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();assert.equal(downloads.length,downloadCount+1);
+ await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
+ downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
  downloadMode='ok';replies['/api/acceptance-apks']={acceptances:[]};await ids.acceptanceRefresh.onclick();
  assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
  assert.ok(flatten(ids.activeStage).some(n=>n.tag==='progress'));

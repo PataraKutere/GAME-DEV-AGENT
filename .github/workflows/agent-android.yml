@@ -119,7 +119,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: DemirGame-stable-unsigned-CANDIDATE-NOT-INSTALLABLE
-          run-id: 51594565305
+          run-id: 51638607187
           github-token: ${{ github.token }}
           path: out/previous-stable
       - name: Verify legacy and stable package identities, sign isolated migration fixture
@@ -135,11 +135,11 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           keytool -genkeypair -keystore "$tmp/migration.jks" -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Isolated migration test"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/stable.apk" out/stable/stable-aligned.apk
-          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='12' versionName='0.2.1'"
+          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='13' versionName='0.2.2'"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/previous.apk" out/previous-stable/stable-aligned.apk
           "$BT/apksigner" verify --verbose "$tmp/previous.apk"
           "$BT/apksigner" verify --verbose "$tmp/stable.apk"
-          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.1 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.2 DemirGame
+          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.2 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.3 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

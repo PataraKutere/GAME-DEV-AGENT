@@ -104,7 +104,7 @@ if [ -n "$expected_version" ]; then
   grep -F "APK $expected_version" "$logdir/ui.xml" >/dev/null
   grep -F "Güvenli giriş" "$logdir/ui.xml" >/dev/null
   if [[ -n "$expected_label" ]]; then grep -F "$expected_label" "$logdir/ui.xml" >/dev/null; fi
-  if [ "$expected_version" = 0.2.2 ]; then
+  if [[ "$expected_version" = 0.2.2 || "$expected_version" = 0.2.3 ]]; then
     "$adb" shell wm density > "$logdir/density.txt"
     python3 - "$logdir/ui.xml" "$logdir/density.txt" <<'PYUI'
 import re,sys,xml.etree.ElementTree as E

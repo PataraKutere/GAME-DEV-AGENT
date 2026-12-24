@@ -42,6 +42,20 @@ final class NativePolicy {
  }
  static boolean isAcceptanceRun(String run){return "51589728319".equals(run);}
  static boolean isAcceptanceArtifact(String run,String url){return isAcceptanceRun(run)&&("https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+run+"/artifacts/17768779260").equals(url);}
+ // Strict same-origin navigation command; no JS bridge, no arbitrary URL.
+ static String nativeApkTarget(String value){
+  try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"game-dev-agent.28berat28.workers.dev".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;
+   String p=u.getRawPath();if(p==null)return null;
+   String job="/native/apk/job/",acceptance="/native/apk/acceptance/";
+   if(p.startsWith(job)&&isJobId(p.substring(job.length())))return "job:"+p.substring(job.length());
+   if(p.startsWith(acceptance)&&isAcceptanceRun(p.substring(acceptance.length())))return "acceptance:"+p.substring(acceptance.length());
+   return null;
+  }catch(Exception e){return null;}
+ }
+ static long verifiedArchiveLength(String declared,long transport){
+  if(declared==null||!declared.matches("[1-9][0-9]{0,9}"))return -1;
+  try{long n=Long.parseLong(declared);return n<=512L*1024*1024&&(transport==-1||transport==n)?n:-1;}catch(NumberFormatException e){return -1;}
+ }
  static boolean isJobId(String s){return s!=null&&s.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}
  private static URI github(String value){
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"github.com".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;return u;}catch(Exception e){return null;}

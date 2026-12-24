@@ -37,7 +37,7 @@ public class MainActivity extends Activity {
  private final ExecutorService network = Executors.newSingleThreadExecutor();
  private volatile boolean destroyed;
  private ApkDelivery.Result pendingApk;
- private boolean downloadBusy;
+ private boolean downloadBusy,downloadLookupBusy;
  private volatile int downloadGeneration;
  private boolean authenticating,notificationEnabling,resumeReady,showResultsOnLogin;
  private int notificationGeneration;
@@ -83,6 +83,12 @@ public class MainActivity extends Activity {
   web.setWebViewClient(new WebViewClient(){
    @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
     Uri u=request.getUrl();
+    if(AgentSession.isPanel(u)&&u.getPath()!=null&&u.getPath().startsWith("/native/apk/")){
+     String target=NativePolicy.nativeApkTarget(u.toString());
+     if(request.isForMainFrame()&&"GET".equals(request.getMethod())&&target!=null&&pageLoaded&&view.getUrl()!=null&&AgentSession.isPanel(Uri.parse(view.getUrl())))openPanelDownload(target);
+     else setStatus("Güvenli APK adresi doğrulanamadı.");
+     return true;
+    }
     if(AgentSession.isPanel(u)) return false;
     if(request.isForMainFrame() && NativePolicy.isAllowedExternal(u.toString())){
      try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(android.content.ActivityNotFoundException ignored){}
@@ -154,7 +160,7 @@ public class MainActivity extends Activity {
  }
  private void fillPanel(){
   if(session==null||!pageLoaded||web.getUrl()==null||!AgentSession.isPanel(Uri.parse(web.getUrl())))return;
-  web.evaluateJavascript("(function(){if(location.origin!=="+JSONObject.quote(AgentSession.BASE)+")return;var t=document.getElementById('token'),r=document.getElementById('refresh');if(t&&r){document.documentElement.classList.add('gda-native');t.value="+JSONObject.quote(session)+";r.click();}})()",null);
+  web.evaluateJavascript("(function(){if(location.origin!=="+JSONObject.quote(AgentSession.BASE)+")return;var t=document.getElementById('token'),r=document.getElementById('refresh');if(t&&r){document.documentElement.classList.add('gda-native');document.documentElement.dataset.gdaNativeDownload='1';t.value="+JSONObject.quote(session)+";r.click();}})()",null);
  }
  private void logout(){cancelDownload();generation++;notificationGeneration++;notificationEnabling=false;authenticating=false;showResultsOnLogin=false;session=null;AgentSession.clear(this);setStatus("Çıkış yapıldı");web.stopLoading();web.clearHistory();logoutNavigation=true;web.loadUrl(AgentSession.BASE+"/");}
  private void openExternal(String url){if(!NativePolicy.isAllowedExternal(url))return;try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(android.content.ActivityNotFoundException ignored){setStatus("Bağlantıyı açacak tarayıcı bulunamadı.");}}
@@ -226,18 +232,31 @@ public class MainActivity extends Activity {
    });
   }catch(AgentSession.AuthException e){runOnUiThread(()->{if(!destroyed&&attempt==generation)logout();});}catch(Exception e){runOnUiThread(()->{if(!destroyed&&attempt==generation)setStatus("Sonuçlar alınamadı; tekrar deneyin.");});}});
  }
- private void cancelDownload(){downloadGeneration++;downloadBusy=false;pendingApk=null;ApkDelivery.purge(this);}
+ private void openPanelDownload(String target){
+  final String token=session;final int attempt=generation;
+  if(token==null){setStatus("APK indirmek için giriş yapın.");return;}
+  if(downloadBusy||downloadLookupBusy){setStatus("APK indirme hazırlanıyor veya sürüyor.");return;}
+  downloadLookupBusy=true;setStatus("Doğrulanmış APK kaydı alınıyor…");
+  network.execute(()->{try{
+    boolean acceptance=target.startsWith("acceptance:");String key=target.substring(target.indexOf(':')+1);
+    org.json.JSONArray data=acceptance?AgentSession.acceptanceApks(token):AgentSession.jobs(token);JSONObject match=null;
+    for(int i=0;i<data.length();i++){JSONObject item=data.optJSONObject(i);if(item!=null&&key.equals(item.optString(acceptance?"run_id":"id"))&&(acceptance?("verified".equals(item.optString("status"))&&NativePolicy.isAcceptanceArtifact(key,item.optString("artifact_url"))&&NativePolicy.isFingerprint(item.optString("apk_sha256"))&&NativePolicy.isFingerprint(item.optString("archive_sha256"))):AgentSession.gateReady(item))){match=item;break;}}
+    final JSONObject proof=match;
+    runOnUiThread(()->{if(destroyed||attempt!=generation||session==null)return;downloadLookupBusy=false;if(proof==null){setStatus("Doğrulanmış APK bulunamadı; görevleri yenileyin.");return;}confirmDownload(proof.optString("artifact_url"),acceptance?null:key,acceptance?proof:null,acceptance?null:proof);});
+  }catch(AgentSession.AuthException e){runOnUiThread(()->{if(!destroyed&&attempt==generation){logout();setStatus("Oturum sona erdi. Yeniden giriş yapın.");}});}catch(Exception e){runOnUiThread(()->{if(!destroyed&&attempt==generation){downloadLookupBusy=false;setStatus("APK kaydı alınamadı; tekrar deneyin.");}});}});
+ }
+ private void cancelDownload(){downloadGeneration++;downloadBusy=false;downloadLookupBusy=false;pendingApk=null;ApkDelivery.purge(this);}
  private void confirmDownload(String url,String privateJob,JSONObject acceptance,JSONObject proof){
   if(downloadBusy){setStatus("APK indirme sürüyor");return;}
   new AlertDialog.Builder(this).setTitle("APK indir ve doğrula").setMessage(privateJob!=null||acceptance!=null?"Doğrulanmış özel GitHub arşivi Worker üzerinden indirilecek; herkese açık yayın gerekmez. APK, SHA256 ve test imzası denetlenecek. En çok 512 MB arşiv. Kurulum ayrıca onayınızla açılır.":"GitHub üzerinden oyun APK’sı ve doğrulama dosyaları indirilecek. En çok 512 MB. Panel anahtarı GitHub’a gönderilmez. Kurulum ancak tekrar onayınızla açılır.").setNegativeButton("İptal",null).setPositiveButton("İndir",(d,w)->startDownload(url,privateJob,acceptance,proof)).show();
  }
  private void startDownload(String url,String privateJob,JSONObject acceptance,JSONObject proof){
-  if(session==null||downloadBusy||(acceptance!=null?!NativePolicy.isAcceptanceArtifact(acceptance.optString("run_id"),url):!NativePolicy.isJobId(privateJob)||!AgentSession.gateReady(proof)||!privateJob.equals(proof.optString("id"))||!url.equals(proof.optString("artifact_url"))))return;
+  if(session==null||downloadBusy||(acceptance!=null?!NativePolicy.isAcceptanceArtifact(acceptance.optString("run_id"),url):!NativePolicy.isJobId(privateJob)||!AgentSession.gateReady(proof)||!privateJob.equals(proof.optString("id"))||!url.equals(proof.optString("artifact_url")))){setStatus("APK doğrulama bilgisi eksik veya değişmiş; APK’lar listesini yenileyin.");return;}
   final String token=session;
   cancelDownload();final int attempt=generation,download=++downloadGeneration;downloadBusy=true;setStatus("APK indiriliyor, SHA256 ve sertifika karşılaştırılıyor…");
   network.execute(()->{try{ApkDelivery.Consent consent=()->!destroyed&&attempt==generation&&download==downloadGeneration;ApkDelivery.Result result=acceptance!=null?ApkDelivery.downloadAcceptance(this,acceptance.optString("run_id"),url,acceptance.optString("apk_sha256"),acceptance.optLong("apk_bytes"),acceptance.optString("archive_sha256"),acceptance.optLong("archive_bytes"),token,consent):ApkDelivery.downloadPrivate(this,privateJob,proof.optString("gate_apk_sha256"),proof.optLong("gate_apk_bytes"),proof.optLong("gate_run_attempt"),token,consent);runOnUiThread(()->{
    if(destroyed||attempt!=generation||download!=downloadGeneration){result.file.delete();return;}downloadBusy=false;pendingApk=result;setStatus("APK indirildi; kurulum onayınıza hazır");offerInstall(result);
-  });}catch(Exception e){runOnUiThread(()->{if(destroyed||attempt!=generation||download!=downloadGeneration)return;downloadBusy=false;if(e instanceof AgentSession.AuthException){logout();setStatus("Oturum sona erdi. Yeniden giriş yapın.");return;}String message=e instanceof SecurityException?e.getMessage():"APK veya doğrulama dosyası indirilemedi; GitHub bağlantısını ve erişimi kontrol edin.";setStatus(message);new AlertDialog.Builder(this).setTitle("APK işlemi tamamlanamadı").setMessage(message).setPositiveButton("Kapat",null).setNeutralButton("GitHub’da aç",(d,w)->openExternal(url)).show();});}});
+  });}catch(Exception e){runOnUiThread(()->{if(destroyed||attempt!=generation||download!=downloadGeneration)return;downloadBusy=false;if(e instanceof AgentSession.AuthException){logout();setStatus("Oturum sona erdi. Yeniden giriş yapın.");return;}String problem=e.getMessage();String message=e instanceof SecurityException?problem:problem!=null&&problem.matches("Özel arşiv HTTP [0-9]{3}|Arşiv boyut sınırı|Özel arşiv boyutu eksik veya farklı")?problem:"APK veya doğrulama dosyası indirilemedi; GitHub bağlantısını ve erişimi kontrol edin.";setStatus(message);new AlertDialog.Builder(this).setTitle("APK işlemi tamamlanamadı").setMessage(message).setPositiveButton("Kapat",null).setNeutralButton("GitHub’da aç",(d,w)->openExternal(url)).show();});}});
  }
  private void offerInstall(ApkDelivery.Result result){
   if(session==null||pendingApk!=result||!result.file.isFile())return;
