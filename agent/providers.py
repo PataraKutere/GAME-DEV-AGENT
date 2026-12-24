@@ -62,7 +62,7 @@ class Provider:
         self.timeout = 120
         self.response_metadata = []
 
-    def ask(self, role, system, prompt):
+    def ask(self, role, system, prompt, schema=None):
         if self.calls >= 25:
             raise RuntimeError("AI call limit reached")
         self.calls += 1
@@ -152,7 +152,7 @@ class ModelRouter:
             self._free_snapshot=(self._free_snapshot[0],quota)
         return quota
 
-    def ask(self, role, system, prompt):
+    def ask(self, role, system, prompt, schema=None):
         failures = []
         deferred = False
         quota_checked = False
@@ -180,7 +180,7 @@ class ModelRouter:
                 try:
                     prior=getattr(provider,"response_metadata",None)
                     count=len(prior) if isinstance(prior,list) else 0
-                    answer=provider.ask(role, system, prompt)
+                    answer=provider.ask(role, system, prompt, schema=schema) if schema is not None and getattr(provider,"name",None)=="local_cpu" else provider.ask(role, system, prompt)
                     receipts=getattr(provider,"response_metadata",None)
                     if isinstance(receipts,list) and len(receipts)>count:
                         receipt=receipts[-1]
@@ -214,14 +214,15 @@ class ModelRouter:
                             local_problem="Local CPU runtime not installed"
                     failures.append(type(exc).__name__)
                     break
+        if local_problem and "work budget exhausted" in local_problem:
+            # A prior truncated remote answer must not hide actual exhausted
+            # local compute; the saved task may safely resume on another run.
+            raise QuotaDeferred(local_problem,"local_cpu_budget")
         if incomplete:
             # Do not mislabel a model response-size problem as remote quota.
             # The orchestrator can now split the task or shrink source context.
             raise RuntimeError("Model response truncated or context too large; split task")
-        if local_problem:
-            if "work budget exhausted" in local_problem:
-                raise QuotaDeferred(local_problem,"local_cpu_budget")
-            raise RuntimeError(local_problem)
+        if local_problem:raise RuntimeError(local_problem)
         if deferred:
             local_attempted=any(getattr(p,"name",None)=="local_cpu" for p in self.providers)
             reason="; local CPU fallback did not complete the request" if local_attempted else "; local CPU fallback not prepared"

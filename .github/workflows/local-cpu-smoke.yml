@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'agent/local_cpu.py'
+      - 'agent/compact_edits.py'
+      - 'scripts/compact-cpu-smoke.py'
       - 'scripts/local-cpu-prepare.sh'
       - 'scripts/local-cpu-smoke.py'
       - '.github/workflows/local-cpu-smoke.yml'
@@ -24,3 +26,20 @@ jobs:
         run: bash scripts/local-cpu-prepare.sh
       - name: Verify actual planning and source patch without inference API
         run: PYTHONPATH=. timeout 360 python scripts/local-cpu-smoke.py
+
+  compact-7b:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GDA_LOCAL_MODEL_VARIANT: '7b'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare checksum-pinned 7B local CPU model
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Verify real 7B compact code edit without inference API
+        run: PYTHONPATH=. timeout 240 python scripts/compact-cpu-smoke.py

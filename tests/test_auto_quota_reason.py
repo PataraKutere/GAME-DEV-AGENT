@@ -12,6 +12,13 @@ class Reasons(unittest.TestCase):
         router=ModelRouter.__new__(ModelRouter);p=Mock();p.name="local_cpu";p.ask.side_effect=RuntimeError("Local CPU call budget exhausted");router.providers=[p];router.calls=0
         with self.assertRaises(QuotaDeferred) as e:router.ask("plan","s","p")
         self.assertEqual(e.exception.reason,"local_cpu_budget")
+    def test_remote_truncation_does_not_mask_actual_local_budget_exhaustion(self):
+        router=ModelRouter.__new__(ModelRouter)
+        remote=Mock();remote.name="fixture";remote.ask.side_effect=ValueError("Truncated model response")
+        local=Mock();local.name="local_cpu";local.ask.side_effect=RuntimeError("Local CPU time budget exhausted")
+        router.providers=[remote,local];router.calls=0
+        with self.assertRaises(QuotaDeferred) as e:router.ask("code","s","p")
+        self.assertEqual(e.exception.reason,"local_cpu_budget")
     def test_structured_checkpoint_not_raw_error_controls_reason(self):
         with tempfile.TemporaryDirectory() as t:
             report=Path(t)/"report.json";out=Path(t)/"output"

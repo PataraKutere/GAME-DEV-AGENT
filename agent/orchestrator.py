@@ -7,6 +7,7 @@ from .patch import apply_blocks
 from .verifier import verify
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 from .dependency_order import prerequisite_move, MAX_MOVES
+from . import compact_edits
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
@@ -99,13 +100,14 @@ def write_json_atomic(path, data):
     finally:
         temp.unlink(missing_ok=True)
 
-def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None,dependency_moves=None):
+def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None,dependency_moves=None,compact_first=False):
     # Preserve committed task receipts and depth as well as pending task list.
     state={"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
         "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
         "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget}
     if batch is not None:state["batch"]=batch
     if dependency_moves:state["dependency_moves"]=dependency_moves
+    if compact_first:state["compact_first"]=True
     write_json_atomic(path,state)
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
@@ -154,9 +156,13 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         # Preserve the existing protocol for short tasks.
         if title or attempt:progress.emit(phase,*counts_,title,attempt)
         else:progress.emit(phase,*counts_)
-    def checkpoint_now():
+    def checkpoint_now(compact_first=False):
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget,
-                        batch if len(parts)>1 else None,dependency_moves)
+                        batch if len(parts)>1 else None,dependency_moves,compact_first)
+    compact_saved=saved.get("compact_first",False)
+    if type(compact_saved) is not bool or (compact_saved and not pending):
+        raise ValueError("Invalid compact retry checkpoint")
+    retry_failed_compact=compact_saved or (continue_tasks and os.getenv("RESUME_MODE")=="resume_failed")
     if not batch["needs_plan"]:emit("planned",counts())
     while pending or batch["needs_plan"] or batch["index"]+1<len(parts):
         if not pending:
@@ -177,28 +183,42 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             pending.extend((t,0) for t in planned)
             batch["needs_plan"]=False
             emit("planned",counts())
-        checkpoint_now()
+        checkpoint_now(retry_failed_compact)
         task,depth=pending.pop(0)
         base=git(root,"rev-parse","HEAD").strip()
         error=""
         failures=[]
         code_start=receipt_count(provider)
         moved=False
+        prefer_compact=retry_failed_compact
+        retry_failed_compact=False
         for attempt in range(3):
             emit("coding",counts(1),task["title"],attempt+1)
             try:
-                context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
-                context["tree"]=list(task["files"])
-                scope_rejected="Outside task scope" in error
-                if not scope_rejected:context["source_symbols_read_only"]=source_symbols(root,task.get("acceptance","")+" "+idea,task["files"])
-                if engine=="godot":
-                    context["existing_resources"]=inventory(root)
-                    context["missing_dependencies"]=describe(missing_dependencies(root))
-                    context["scene_layout_read_only"]=scene_layout(root)
-                format_rule=("Return a JSON array of {old,new} without a path. The trusted tool binds the only allowed file: "+task["files"][0]+". If you include a path it must exactly match that file." if len(task["files"])==1 else "Return a JSON array of {path,old,new}; each path must exactly match allowed_edit_paths.")
-                reply=provider.ask("code",format_rule+" Implement ONLY this current task; the broader mission is context, not extra edit authorization. Use small exact replacements, unique exact blocks from current file, or old empty ONLY for a scoped new file. Read-only neighbouring declarations and scene data are context, never edit authorization. In excerpts use only exact old blocks visible inside one excerpt; never guess unseen source. Prefer at most two small edits per response. Godot: do not reference missing resources; create only scoped .tscn/.tres or construct nodes. Never invent resource paths. Avoid rewriting entire files. No commands. Preserve API contract. End code in newline.",
-                    json.dumps({"idea":idea,"task":task,"allowed_edit_paths":task["files"],"context":context,"previous_error":error},ensure_ascii=False))
-                edits=normalize_task_edits(decode(reply),task)
+                use_compact=(prefer_compact or any(x in error.lower() for x in ("truncat","context too large","context limit","compact range"))) and compact_edits.available(root,task,engine)
+                if use_compact:
+                    if not prefer_compact:
+                        pending.insert(0,(task,depth))
+                        checkpoint_now(True)
+                        pending.pop(0)
+                    prefer_compact=True
+                    prepared=compact_edits.prepare(root,task,idea,error,limit=6500 if attempt<2 else 4000)
+                    context=prepared["context"]
+                    reply=provider.ask("code",compact_edits.SYSTEM,compact_edits.prompt(prepared,task,idea,error,inventory(root,40),source_symbols(root,task["acceptance"],task["files"],900)),schema=compact_edits.SCHEMA)
+                    edits=compact_edits.resolve_ranges(decode(reply),prepared)
+                else:
+                    context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
+                    context["tree"]=list(task["files"])
+                    scope_rejected="Outside task scope" in error
+                    if not scope_rejected:context["source_symbols_read_only"]=source_symbols(root,task.get("acceptance","")+" "+idea,task["files"])
+                    if engine=="godot":
+                        context["existing_resources"]=inventory(root)
+                        context["missing_dependencies"]=describe(missing_dependencies(root))
+                        context["scene_layout_read_only"]=scene_layout(root)
+                    format_rule=("Return a JSON array of {old,new} without a path. The trusted tool binds the only allowed file: "+task["files"][0]+". If you include a path it must exactly match that file." if len(task["files"])==1 else "Return a JSON array of {path,old,new}; each path must exactly match allowed_edit_paths.")
+                    reply=provider.ask("code",format_rule+" Implement ONLY this current task; the broader mission is context, not extra edit authorization. Use small exact replacements, unique exact blocks from current file, or old empty ONLY for a scoped new file. Read-only neighbouring declarations and scene data are context, never edit authorization. In excerpts use only exact old blocks visible inside one excerpt; never guess unseen source. Prefer at most two small edits per response. Godot: do not reference missing resources; create only scoped .tscn/.tres or construct nodes. Never invent resource paths. Avoid rewriting entire files. No commands. Preserve API contract. End code in newline.",
+                        json.dumps({"idea":idea,"task":task,"allowed_edit_paths":task["files"],"context":context,"previous_error":error},ensure_ascii=False))
+                    edits=normalize_task_edits(decode(reply),task)
                 enforce_visible_edits(edits,context)
                 apply_blocks(root,edits,task["files"])
                 ok,error=verify(root,engine,existing_missing=existing_missing)
@@ -221,13 +241,16 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"edit_mode":"compact_ranges" if use_compact else "exact_blocks","previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
                 planner_receipts=[]
                 emit("task_pass",counts(),task["title"],attempt+1)
                 break
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
+                pending.insert(0,(task,depth))
+                checkpoint_now(prefer_compact)
+                pending.pop(0)
                 results.append({"task":task,"status":"deferred","error":str(e),"quota_reason":e.reason,"model_responses":receipts(provider,code_start)})
                 write_json_atomic(report,results)
                 emit("paused",counts(1),task["title"],attempt+1)
@@ -245,6 +268,9 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 try:
                     children=split_task(provider,root,task,engine)
                 except QuotaDeferred as exc:
+                    pending.insert(0,(task,depth))
+                    checkpoint_now(prefer_compact)
+                    pending.pop(0)
                     results.append({"task":task,"status":"deferred","error":str(exc),"quota_reason":exc.reason})
                     write_json_atomic(report,results)
                     emit("paused",counts(1),task["title"])

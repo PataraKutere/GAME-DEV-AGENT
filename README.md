@@ -311,3 +311,14 @@ prerequisite before the dependent task (within the current batch only). The
 rejected candidate is rolled back before reordering. No new scope is granted,
 no task is dropped, and repeated or excessive moves are blocked by a persisted
 budget. Exact task order and the original mission survive a quota interruption.
+
+## 0.4.5: compact code edits after truncated inference
+Existing single-file Godot tasks can retry with numbered, bounded source
+ranges after truncated inference. Explicit failed-generation recovery starts
+with this compact form for its first compatible pending task. The model
+returns only new code and visible range numbers; trusted code resolves the
+exact old text and file, rejects overlaps, unseen lines, oversized results
+and scope changes, and retains normal patch/resource/build gates. Local CPU
+uses a constrained JSON object. Actual cumulative local compute exhaustion
+takes precedence over an earlier truncated remote response, preserving the
+exact checkpoint rather than treating it as a generic generation failure.
