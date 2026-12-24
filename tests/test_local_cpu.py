@@ -12,7 +12,10 @@ class FakeEngine:
         assert kwargs["n_gpu_layers"]==0 and kwargs["verbose"] is False
     def tokenize(self, data): return list(data)
     def create_chat_completion(self, **kwargs):
-        return {"choices":[{"finish_reason":"stop","message":{"content":"[]"}}]}
+        assert kwargs["stream"] is True
+        yield {"choices":[{"finish_reason":None,"delta":{"content":"["}}]}
+        yield {"choices":[{"finish_reason":None,"delta":{"content":"]"}}]}
+        yield {"choices":[{"finish_reason":"stop","delta":{}}]}
 
 class LocalCpuTests(unittest.TestCase):
     def setUp(self):
@@ -41,6 +44,15 @@ class LocalCpuTests(unittest.TestCase):
             self.assertEqual([x.name for x in r.providers],["openrouter","local_cpu"])
             r.providers[-1].factory=FakeEngine
             self.assertEqual(r.ask("plan","short","short"),"[]")
+    def test_incomplete_stream_rejected(self):
+        class Incomplete(FakeEngine):
+            def create_chat_completion(self, **kwargs):
+                yield {"choices":[{"finish_reason":"length","delta":{"content":"["}}]}
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum):
+            p=LocalCpuProvider(self.path,Incomplete)
+            with self.assertRaisesRegex(ValueError,"truncated"):
+                p.ask("plan","short","short")
+            self.assertFalse(p.response_metadata)
     def test_no_model_not_implicitly_downloaded(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(ValueError): ModelRouter()

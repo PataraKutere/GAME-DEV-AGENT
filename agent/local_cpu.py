@@ -59,15 +59,27 @@ class LocalCpuProvider:
         if len(self.engine.tokenize((system+"\n"+prompt).encode())) + max_tokens + 128 > CONTEXT:
             raise ValueError("Local CPU context too large; split the task")
         start=time.monotonic()
-        # llama_cpp accepts stopping criteria with input_ids / scores, boolean return.
+        # Stream tokens so the public chat-completion API needs no private
+        # stopping-criteria parameter. Always close the iterator on expiry.
         deadline=min(self.started+TOTAL_SECONDS,start+150)
-        result=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
-            max_tokens=max_tokens,temperature=0.0,stream=False,
-            stopping_criteria=lambda _ids,_scores: time.monotonic()>=deadline)
-        choice=result["choices"][0]
-        if time.monotonic()>=deadline or choice.get("finish_reason")!="stop":
+        stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
+            max_tokens=max_tokens,temperature=0.0,stream=True)
+        chunks=[]
+        reason=None
+        try:
+            for frame in stream:
+                if time.monotonic()>=deadline:
+                    raise ValueError("Local CPU response truncated; time budget reached")
+                for choice in frame.get("choices",[]):
+                    part=choice.get("delta",{}).get("content")
+                    if isinstance(part,str): chunks.append(part)
+                    if choice.get("finish_reason"): reason=choice["finish_reason"]
+        finally:
+            close=getattr(stream,"close",None)
+            if close: close()
+        if time.monotonic()>=deadline or reason!="stop":
             raise ValueError("Local CPU response truncated; use smaller edits")
-        content=choice.get("message",{}).get("content")
+        content="".join(chunks)
         if not isinstance(content,str) or not content.strip():
             raise ValueError("Empty local CPU response")
         self.response_metadata.append({"role":role,"model":MODEL,"cost":0,"local":True})
