@@ -1139,3 +1139,37 @@ test('creator3d autonomous generation recovery claims exact private source, boun
  insert.run(absent,idea,uiRun+rid,JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,0,null);
  corrupt=false;missing=true;await cron();assert.equal(sent.length,2);assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(absent).auto_resume_budget,0);
 });
+
+test('verified creator quota source renews only while new committed work is observed',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_CREATOR_3D}=await import('../cloud/template-profile.mjs'),id=crypto.randomUUID(),now=Date.now(),rid='87390',head='f'.repeat(40),tree='a'.repeat(40),idea='Exact continuous creator mission';
+ const snapshot={idea,engine:'godot',template_profile:'creator3d',template_version:TEMPLATE_CREATOR_3D};
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,auto_resume_budget,auto_resume_until,auto_resume_due_at,quota_reason,quota_deferred_at,agent_progress_json) VALUES(?,?,'godot','waiting_quota',?,?,1,?,?,?, ?,?)").run(id,idea,uiRun+rid,JSON.stringify(snapshot),now+3600000,now-1,'local_cpu_budget',now-60000,JSON.stringify({completed:1}));
+ const task={title:'Next feature',acceptance:'Add HUD',files:['src/main.gd']},accepted=[{status:'static_pass',commit:'b'.repeat(40)}];
+ let sourceId=id,sourceRid=rid,sent=[];
+ let bytes,digest;
+ async function archive(){
+  bytes=recoveryZip({'game/demirgame-profile.json':{schema:2,profile:'creator3d',template_version:TEMPLATE_CREATOR_3D},'game/project.godot':'fixed','game/main.tscn':'fixed','game/export_presets.cfg':'fixed','game/src/main.gd':'fixture','scope-baseline.json':{schema:1,policy:'creator3d',files:{}},'game-mission.json':{schema:1,engine:'godot',idea,exact:idea,mode:'generation',initial_tree:tree},'game-report.pending.json':{schema:2,engine:'godot',idea,tree,tasks:[task],depths:[0],completed:accepted,split_budget:5,batch:{index:0,total:1,needs_plan:false}},'game-report.json':[...accepted,{status:'deferred',task,quota_reason:'local_cpu_budget'}]});
+  digest='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
+ }
+ await archive();
+ const meta=()=>({name:'generated-source',id:462,expired:false,size_in_bytes:bytes.length,digest,expires_at:'2099-01-01T00:00:00Z',workflow_run:{id:Number(sourceRid),head_sha:head}});
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.includes('/workflows/develop.yml/runs?event=workflow_dispatch&status='))return Response.json({total_count:0,workflow_runs:[]});
+  if(url.endsWith('/runs/'+sourceRid))return Response.json({id:Number(sourceRid),event:'workflow_dispatch',display_title:'GDA | '+sourceId,status:'completed',head_sha:head,run_attempt:1,conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure',steps:[{name:'Record quota deferred',conclusion:'success'},{name:'Verify cumulative model patch scope',conclusion:'success'}]},{name:'verify',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[meta()]});
+  if(url.endsWith('/actions/artifacts/462'))return Response.json(meta());
+  if(url.endsWith('/actions/artifacts/462/zip'))return new Response(null,{status:302,headers:{Location:'https://productionresultssa0.blob.core.windows.net/results/fixture.zip?sig=mock'}});
+  if(url.startsWith('https://productionresultssa0.blob.core.windows.net/'))return new Response(bytes,{headers:{'Content-Type':'application/zip','Content-Length':String(bytes.length)}});
+  if(url.endsWith('/dispatches')){sent.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}
+  throw Error(url);
+ });
+ const cron=()=>{let pending;worker.scheduled({},env,{waitUntil(p){pending=p}});return pending;};
+ await cron();assert.equal(sent.length,1);
+ const child=sent[0].job_id,row=sql.prepare('SELECT auto_resume_budget,auto_resume_until FROM jobs WHERE id=?').get(child);
+ assert.equal(row.auto_resume_budget,2);assert.ok(row.auto_resume_until>now+3600000);
+ sourceId=child;sourceRid='87391';sql.prepare("UPDATE jobs SET status='waiting_quota',run_url=?,quota_reason='local_cpu_budget',quota_deferred_at=?,auto_resume_due_at=?,agent_progress_json=? WHERE id=?").run(uiRun+sourceRid,now-1000,now-1,JSON.stringify({completed:1}),child);
+ await cron();assert.equal(sent.length,2);
+ const next=sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(sent[1].job_id);
+ assert.equal(next.auto_resume_budget,1,'repeated same committed checkpoint must spend retry');
+});

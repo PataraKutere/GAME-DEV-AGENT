@@ -2,6 +2,9 @@
 import hashlib
 import os
 import time
+from .runner_window import trusted_deadline
+import signal
+import threading
 from pathlib import Path
 
 MODEL = "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF:Q4_K_M"
@@ -14,6 +17,7 @@ TOTAL_SECONDS = 600
 CREATOR_SECONDS = 900
 CREATOR_CALL_LIMIT = 12
 CREATOR_RESPONSE_SECONDS = 210
+TOKEN_STALL_SECONDS = 180
 
 def verify_model(path, variant="1.5b"):
     if variant not in ("1.5b","7b"): raise ValueError("Unsupported local model")
@@ -59,17 +63,20 @@ class LocalCpuProvider:
         self.response_metadata=[]
         self.started=None
         self.creator=os.environ.get("GDA_TEMPLATE_PROFILE")=="creator3d"
+        self.runner_deadline=trusted_deadline()
 
     def ask(self, role, system, prompt, schema=None):
         if role not in self.models:
             raise ValueError("Unknown local inference role")
         call_limit=CREATOR_CALL_LIMIT if self.creator else CALL_LIMIT
         total=CREATOR_SECONDS if self.creator else TOTAL_SECONDS
-        if self.calls >= call_limit:
+        continuous=self.runner_deadline is not None
+        if not continuous and self.calls >= call_limit:
             raise RuntimeError("Local CPU call budget exhausted")
         if self.started is None:
             self.started=time.monotonic()
-        if time.monotonic()-self.started >= total:
+        hard_deadline=self.runner_deadline if continuous else self.started+total
+        if time.monotonic() >= hard_deadline:
             raise RuntimeError("Local CPU time budget exhausted")
         # Long contexts cannot be silently cut: incorrect partial source is unsafe.
         if len(system)+len(prompt)>24000:
@@ -90,28 +97,51 @@ class LocalCpuProvider:
         start=time.monotonic()
         # Stream tokens so the public chat-completion API needs no private
         # stopping-criteria parameter. Always close the iterator on expiry.
-        deadline=min(self.started+total,start+(CREATOR_RESPONSE_SECONDS if self.creator else 150))
+        deadline=hard_deadline if continuous else min(hard_deadline,start+(CREATOR_RESPONSE_SECONDS if self.creator else 150))
         options={"response_format":{"type":"json_object","schema":grammar_safe_schema(schema)}} if schema else {}
-        stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
-            max_tokens=max_tokens,temperature=0.0,stream=True,**options)
+        # Keep generating while real tokens arrive. A stalled response still
+        # gets rejected; the trusted job deadline always takes priority.
+        stream=None
+        alarm=continuous and threading.current_thread() is threading.main_thread() and hasattr(signal,"setitimer")
+        old_handler=None
+        last_token=start
+        def stalled(_signum,_frame):
+            if time.monotonic()>=hard_deadline:raise RuntimeError("Local CPU time budget exhausted")
+            raise ValueError("Local CPU response truncated; no token progress")
+        def arm():
+            if alarm:signal.setitimer(signal.ITIMER_REAL,max(0.01,min(TOKEN_STALL_SECONDS,hard_deadline-time.monotonic())))
+        if alarm:
+            old_handler=signal.signal(signal.SIGALRM,stalled)
+            arm()
         chunks=[]
         reason=None
         try:
+            stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
+                max_tokens=max_tokens,temperature=0.0,stream=True,**options)
             for frame in stream:
                 now=time.monotonic()
-                if now>=self.started+total:
+                if now>=hard_deadline:
                     raise RuntimeError("Local CPU time budget exhausted")
-                if now>=deadline:
-                    raise ValueError("Local CPU response truncated; time budget reached")
+                if now>=deadline or continuous and now-last_token>=TOKEN_STALL_SECONDS:
+                    raise ValueError("Local CPU response truncated; no token progress")
+                received=False
                 for choice in frame.get("choices",[]):
                     part=choice.get("delta",{}).get("content")
-                    if isinstance(part,str): chunks.append(part)
+                    if isinstance(part,str) and part:
+                        chunks.append(part);received=True
                     if choice.get("finish_reason"): reason=choice["finish_reason"]
+                if received and continuous:
+                    last_token=now
+                    arm()
         finally:
-            close=getattr(stream,"close",None)
-            if close: close()
+            if alarm:
+                signal.setitimer(signal.ITIMER_REAL,0)
+                signal.signal(signal.SIGALRM,old_handler)
+            if stream is not None:
+                close=getattr(stream,"close",None)
+                if close: close()
         now=time.monotonic()
-        if now>=self.started+total:
+        if now>=hard_deadline:
             raise RuntimeError("Local CPU time budget exhausted")
         if now>=deadline or reason!="stop":
             raise ValueError("Local CPU response truncated; use smaller edits")

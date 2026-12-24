@@ -55,7 +55,7 @@ export async function processAutoResume(env,gh,resume,now=Date.now()){
   }
   // Avoid replacing a user's pending Actions run in the single concurrency group.
   // Unknown provider/Actions state is not permission to start more work.
-  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first();
+  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-7 hours') LIMIT 1").first();
   if(active||!await githubIdle(env,gh)){
    await note(env,row,'GitHub başka bir görev çalıştırıyor veya durumu doğrulanamıyor; bekleniyor.',now+resumeDelay(row.quota_reason));
    return {state:'busy'};
@@ -102,7 +102,7 @@ export async function processAutoFailedGeneration(env,gh,resume,now=Date.now()){
  if(!leased.meta.changes)return {state:'leased'};
  try{
   // Check current Actions and D1 activity before consuming the retry budget.
-  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first();
+  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-7 hours') LIMIT 1").first();
   if(active||!await githubIdle(env,gh)){await creatorNote(env,row,'Başka görev çalışıyor veya GitHub boşluğu doğrulanamıyor; bekleniyor.',delay);return {state:'busy'};}
   const fresh=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
   if(!creatorRecoveryEligible(fresh)||fresh.auto_resume_budget<1||fresh.auto_resume_until<=now||fresh.auto_resume_due_at!==delay)return {state:'changed'};
@@ -135,4 +135,18 @@ export function creatorPlannerCheckpoint(pending,mission,report){
  if(report===null)return !completed.length&&batch.index===0&&pending.split_budget===5&&!(pending.dependency_moves?.length)&&pending.tree===mission.initial_tree;
  const last=Array.isArray(report)?report.at(-1):null;
  return last?.stage==='planner'&&last.status==='failed'&&last.batch===batch.index+1&&typeof last.error==='string'&&last.error.length>0&&JSON.stringify(report.slice(0,-1))===JSON.stringify(completed);
+}
+
+
+// Only verified additional static source commits renew continuation capacity.
+// A replay, zero progress or missing parent observation spends one retry.
+export function progressResumePolicy(row,parent,currentCompleted,now=Date.now()){
+ const budget=Number(row?.auto_resume_budget),until=Number(row?.auto_resume_until);
+ let prior=0;
+ if(row?.parent_job_id){
+  if(!parent||parent.id!==row.parent_job_id||parent.recovered_by!==row.id||!['resume_tasks','resume_failed'].includes(row.resume_mode))return {budget:Math.max(0,budget-1),until,progress:false};
+  try{prior=JSON.parse(parent.agent_progress_json||'null')?.completed;}catch{return {budget:Math.max(0,budget-1),until,progress:false};}
+ }
+ const progress=Number.isInteger(currentCompleted)&&currentCompleted>=1&&currentCompleted<=64&&Number.isInteger(prior)&&prior>=0&&prior<currentCompleted&&budget>0&&until>now;
+ return progress?{budget:AUTO_BUDGET,until:now+AUTO_WINDOW_MS,progress:true}:{budget:Math.max(0,budget-1),until,progress:false};
 }

@@ -458,7 +458,7 @@ function renderJobList(box,shown,acceptances=[],latest=null){
   if(job.auto_resume_budget>0&&!job.recovered_by&&job.cancel_requested_at==null&&(['queued','dispatching','dispatched','running','static_pass','waiting_quota'].includes(job.status)||(job.status==='partial_blocked'&&jobEngineOption(job)==='creator3d'))){
    const autoBox=element('div',undefined,'progressBox');
    const expired=Number(job.auto_resume_until)<=Date.now();
-   autoBox.append(element('p',expired?'Otomatik devamın 24 saatlik süresi doldu.':'Otomatik devam açık · '+job.auto_resume_budget+' hak kaldı','step'));
+   autoBox.append(element('p',expired?'Otomatik devamın 24 saatlik süresi doldu.':'Otomatik devam açık · '+job.auto_resume_budget+' ilerlemesiz deneme kaldı','step'));
    if(job.auto_resume_detail)autoBox.append(element('p',job.auto_resume_detail,'scope'));
    if(!expired&&['waiting_quota','partial_blocked'].includes(job.status)&&job.auto_resume_due_at)autoBox.append(element('small','En erken sonraki denetim: '+new Date(job.auto_resume_due_at).toLocaleString('tr-TR')+' (kesin başlama saati değil).','scope'));
    if(!expired)autoBox.append(button('Otomatik devamı kapat',()=>action(async()=>{await api('/api/jobs/'+job.id+'/auto-resume-stop','POST');$('message').textContent='Otomatik devam kapatıldı; mevcut görev iptal edilmedi.';await refresh();})));

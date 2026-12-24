@@ -133,6 +133,9 @@ class ModelRouter:
         if not self.providers:
             raise ValueError('No explicitly configured free AI provider')
         self.calls = 0
+        self.remote_calls = 0
+        from .runner_window import trusted_deadline
+        self.runner_deadline=trusted_deadline()
         self.response_metadata = []
 
     def _cached_free_remaining(self, key):
@@ -159,7 +162,12 @@ class ModelRouter:
         quota = None
         incomplete = False
         local_problem = None
+        continuous=getattr(self,"runner_deadline",None) is not None
         for provider in self.providers:
+            local=getattr(provider,"name",None)=="local_cpu"
+            if continuous and not local and self.remote_calls>=25 and getattr(provider,"name",None)!="openrouter":
+                deferred=True
+                continue
             if getattr(provider, 'name', None) == 'openrouter':
                 if not quota_checked:
                     quota = self._cached_free_remaining(provider.key)
@@ -169,12 +177,19 @@ class ModelRouter:
                     failures.append('OpenRouter daily free quota exhausted')
                     continue
             for attempt in range(2):
-                if self.calls >= 25:
+                if continuous:
+                    if time.monotonic()>=self.runner_deadline:
+                        raise QuotaDeferred("Public runner checkpoint deadline reached","local_cpu_budget")
+                    if not local and self.remote_calls>=25 and not (getattr(provider,"name",None)=="openrouter" and quota is not None and quota>0):
+                        deferred=True
+                        break
+                elif self.calls >= 25:
                     raise QuotaDeferred('Per-run free router call budget exhausted; preserve checkpoint','free_model_budget')
                 if quota == 0 and getattr(provider, 'name', None) == 'openrouter':
                     deferred = True
                     break
                 self.calls += 1
+                if continuous and not local:self.remote_calls+=1
                 if quota is not None and getattr(provider, 'name', None) == 'openrouter':
                     quota = self._consume_free_request(quota)
                 try:
@@ -197,7 +212,7 @@ class ModelRouter:
                         self._free_snapshot=(time.monotonic(),0)
                         quota=0;deferred=True
                         break
-                    if attempt == 0 and self.calls < 25:
+                    if attempt == 0 and (continuous and (local or self.remote_calls<25) or not continuous and self.calls<25):
                         time.sleep(2)
                         continue
                     break

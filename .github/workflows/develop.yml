@@ -74,7 +74,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.template_profile == 'creator3d' && github.event.repository.visibility == 'public' && 360 || 30 }}
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
       quota_reason: ${{ steps.quota.outputs.quota_reason }}
@@ -89,6 +89,13 @@ jobs:
       CODER: ${{ vars.CODER_MODEL }}
       GDA_KNOWN_ERRORS: ${{ inputs.known_error_fingerprints }}
     steps:
+      - name: Establish public runner checkpoint deadline
+        if: inputs.template_profile == 'creator3d' && github.event.repository.visibility == 'public'
+        run: |
+          set -eu
+          # Standard public runner has no billed compute minutes. Keep ten
+          # minutes for trusted scope validation, report and artifact upload.
+          printf 'GDA_PROGRESS_WINDOW=1\nGDA_RUNNER_DEADLINE_EPOCH=%s\n' "$(( $(date +%s) + 350*60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

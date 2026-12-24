@@ -5,7 +5,7 @@ import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
 import {jobGateProof,decorateGateJobs} from './job-apk-integrity.mjs';
 import {prepareErrorContext,pruneExpiredErrorMemory,lookupErrorFingerprint,reconcileErrorMemory,storeErrorMemory,validateErrorReceipt} from './error-memory.mjs';
 import {listAcceptanceApks,downloadAcceptanceApk} from './acceptance-apks.mjs';
-import {autoPreference,markWaitingQuota,processAutoResume,processAutoFailedGeneration,creatorRecoveryEligible,creatorPlannerCheckpoint,quotaKind} from './auto-resume.mjs';
+import {autoPreference,markWaitingQuota,processAutoResume,processAutoFailedGeneration,creatorRecoveryEligible,creatorPlannerCheckpoint,progressResumePolicy,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
@@ -511,14 +511,26 @@ async function resumeQuotaJob(env,row,b,automatic=false){
  // A previous project context must not be silently reconstructed from mutable notes.
  if(!snapshot||snapshot.engine!==row.engine||typeof snapshot.idea!=='string'||!snapshot.idea.trim()||snapshot.idea.length>8000)return json({error:'Özgün görev talimatı kaydı eksik; güvenli devam başlatılmadı'},409);
  const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'};
+ // Renew a bounded no-progress budget only from a digest-verified Creator3D
+ // quota checkpoint and an authenticated previous cumulative progress record.
+ // Unknown evidence is conservative, never permission for more retries.
+ let policy={budget:Math.max(0,Number(row.auto_resume_budget)-(automatic?1:0)),until:row.auto_resume_until,progress:false};
+ if(automatic&&!verifyDeferred&&row.quota_reason==='local_cpu_budget'&&snapshot.template_profile==='creator3d'&&snapshot.template_version===TEMPLATE_CREATOR_3D&&run.run_attempt===1&&records.some(j=>j.name==='generate'&&j.steps?.some(s=>s.name==='Verify cumulative model patch scope'&&s.conclusion==='success'))){
+  const receipt=await creatorCheckpointProof(env,run,entries.find(a=>a.name==='generated-source'),snapshot,'quota');
+  if(receipt.ok){
+   const parent=row.parent_job_id?await env.DB.prepare('SELECT id,recovered_by,agent_progress_json FROM jobs WHERE id=?').bind(row.parent_job_id).first():null;
+   policy=progressResumePolicy(row,parent,receipt.completed);
+  }
+ }
+
  const [claim]=await env.DB.batch([
-  env.DB.prepare("UPDATE jobs SET recovered_by=?,auto_resume_detail=CASE WHEN ?=1 THEN 'Saklanan kaynaktan otomatik devam başlatılıyor.' ELSE auto_resume_detail END WHERE id=? AND status='waiting_quota' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?) AND (?=0 OR (auto_resume_budget>0 AND auto_resume_until>? AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-2 hours'))))").bind(id,automatic?1:0,row.id,id,automatic?1:0,Date.now()),
-  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',?,'ready',MAX(0,auto_resume_budget-?),auto_resume_until FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),automatic?1:0,row.id,id)
+  env.DB.prepare("UPDATE jobs SET recovered_by=?,auto_resume_detail=CASE WHEN ?=1 THEN 'Saklanan kaynaktan otomatik devam başlatılıyor.' ELSE auto_resume_detail END WHERE id=? AND status='waiting_quota' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?) AND (?=0 OR (auto_resume_budget>0 AND auto_resume_until>? AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-7 hours'))))").bind(id,automatic?1:0,row.id,id,automatic?1:0,Date.now()),
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',?,'ready',?,? FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),policy.budget,policy.until,row.id,id)
  ]);
  if(!claim.meta.changes){
   const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
   if(prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks')return json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)});
-  if(automatic&&await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first())return json({error:'Aktif kullanıcı görevi var',busy:true},409);
+  if(automatic&&await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-7 hours') LIMIT 1").first())return json({error:'Aktif kullanıcı görevi var',busy:true},409);
   return json({error:'Devam isteği zaten kaydedildi'},409);
  }
  return dispatch(env,id,inputs);
@@ -563,7 +575,7 @@ async function repairFailedJob(env,row,b){
 const CREATOR_CHECKPOINT_CAP=2*1024*1024;
 // Read only a small digest-verified source checkpoint before reserving compute.
 // Full exact Git tree and scope checks run again in Python before model use.
-async function creatorCheckpointProof(env,run,a,snapshot){
+async function creatorCheckpointProof(env,run,a,snapshot,mode="failed"){
  const fail=reason=>({ok:false,reason});
  if(!a||!runId.test(String(a.id))||!Number.isSafeInteger(a.size_in_bytes)||a.size_in_bytes<70||a.size_in_bytes>CREATOR_CHECKPOINT_CAP||!/^sha256:[a-f0-9]{64}$/.test(a.digest||'')||!a.expires_at||!(Date.parse(a.expires_at)>Date.now())||String(a.workflow_run?.id)!==String(run.id)||a.workflow_run?.head_sha!==run.head_sha)return fail('Arşiv kimliği, boyutu veya süresi geçersiz');
  const meta=await gh(env,'/actions/artifacts/'+a.id);if(!meta.ok)return {...fail('Arşiv bilgisi alınamadı'),temporary:true};
@@ -603,6 +615,16 @@ async function creatorCheckpointProof(env,run,a,snapshot){
   }
   const marker=await read('game/demirgame-profile.json'),mission=await read('game-mission.json'),pending=await read('game-report.pending.json'),scope=await read('scope-baseline.json');
   if(marker?.schema!==2||marker.profile!=='creator3d'||marker.template_version!==TEMPLATE_CREATOR_3D||scope?.schema!==1||scope.policy!=='creator3d'||!scope.files||mission?.schema!==1||mission.engine!=='godot'||mission.idea!==snapshot.idea||typeof mission.exact!=='string'||mission.exact.length>32000||mission.mode!=='generation'||pending?.schema!==2||pending.engine!=='godot'||pending.idea!==mission.exact||!(/^[a-f0-9]{40}$/).test(pending.tree||'')||!Array.isArray(pending.tasks))throw Error('mission/scope mismatch');
+  if(mode==='quota'){
+   const report=await read('game-report.json'),last=Array.isArray(report)?report.at(-1):null;
+   if(!last||last.status!=='deferred'||last.quota_reason!=='local_cpu_budget'||!Array.isArray(pending.completed)||pending.completed.length>64||JSON.stringify(report.slice(0,-1))!==JSON.stringify(pending.completed))throw Error('quota receipt mismatch');
+   if(last.stage==='planner'){
+    if(pending.tasks.length||pending.batch?.needs_plan!==true||last.batch!==pending.batch.index+1)throw Error('quota planner mismatch');
+   }else if(!pending.tasks.length||JSON.stringify(last.task)!==JSON.stringify(pending.tasks[0]))throw Error('quota task mismatch');
+   const accepted=pending.completed.filter(r=>r?.status==='static_pass');
+   if(accepted.some(r=>typeof r.commit!=='string'||!(/^[a-f0-9]{40}$/).test(r.commit))||new Set(accepted.map(r=>r.commit)).size!==accepted.length)throw Error('invalid completed receipts');
+   return {ok:true,completed:accepted.length};
+  }
   if(!files.has('game-report.json')){
    if(!creatorPlannerCheckpoint(pending,mission,null))throw Error('unproven planner checkpoint');
   }else {
@@ -660,7 +682,7 @@ async function resumeFailedGeneration(env,row,b,automatic=false){
   if(!receipt.ok)return json({error:'Creator3D kaynak kanıtı: '+receipt.reason},receipt.temporary?502:409);
  }
  const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false',...(creator?{template_profile:'creator3d',template_version:TEMPLATE_CREATOR_3D}:{})};
- const activeSQL="SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-2 hours')";
+ const activeSQL="SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-7 hours')";
  const claimSQL=creator
   ?"UPDATE jobs SET recovered_by=?,auto_resume_budget=MAX(0,auto_resume_budget-?),auto_resume_detail=CASE WHEN ?=1 THEN 'Özgün Creator3D kaynak kodundan otomatik devam başlatıldı.' ELSE auto_resume_detail END WHERE id=? AND status='partial_blocked' AND stopped_step='generate' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND quota_report_run IS NULL AND error_template_version=? AND error_scope=? AND COALESCE(repeated_error,0)=0 AND (error_kind IS NULL OR error_kind IN ('runtime','unknown','gdscript_parse','missing_resource','toolchain','network','timeout')) AND run_url=? AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?) AND (?=0 OR (auto_resume_budget>0 AND auto_resume_until>? AND auto_resume_due_at=? AND NOT EXISTS("+activeSQL+")))"
   :"UPDATE jobs SET recovered_by=? WHERE id=? AND status='failed' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND quota_report_run IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)";
@@ -794,7 +816,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.5',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
    if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){

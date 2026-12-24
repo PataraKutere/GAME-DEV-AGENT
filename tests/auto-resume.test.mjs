@@ -50,3 +50,13 @@ test('D1 checkpoint eligibility uses short local delay without touching archived
  assert.equal(read.get('archive').auto_resume_due_at,null);
  db.close();
 });
+import {progressResumePolicy,AUTO_BUDGET,AUTO_WINDOW_MS} from '../cloud/auto-resume.mjs';
+test('only additional verified code commits renew the no-progress allowance',()=>{
+ const now=1000,row={id:'current',parent_job_id:'parent',resume_mode:'resume_tasks',auto_resume_budget:1,auto_resume_until:now+1000};
+ const parent={id:'parent',recovered_by:'current',agent_progress_json:JSON.stringify({completed:2})};
+ assert.deepEqual(progressResumePolicy(row,parent,3,now),{budget:AUTO_BUDGET,until:now+AUTO_WINDOW_MS,progress:true});
+ assert.deepEqual(progressResumePolicy(row,parent,2,now),{budget:0,until:row.auto_resume_until,progress:false});
+ assert.deepEqual(progressResumePolicy(row,{...parent,recovered_by:'other'},3,now),{budget:0,until:row.auto_resume_until,progress:false});
+ assert.equal(progressResumePolicy({...row,auto_resume_budget:0},parent,3,now).progress,false);
+ assert.equal(progressResumePolicy({...row,parent_job_id:null},null,1,now).progress,true);
+});
