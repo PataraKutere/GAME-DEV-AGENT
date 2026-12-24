@@ -52,6 +52,22 @@ def validate_report(data):
         raise ValueError("Missing reviewer model evidence")
     if data["state"]=="not_completed" and data.get("gaps")!=[]:
         raise ValueError("Uncompleted review must not invent findings")
+    if "repair" in data:
+        r=data["repair"]
+        if not isinstance(r,dict) or r.get("state") not in ("not_needed","not_completed","failed","static_pass"):
+            raise ValueError("Invalid advisory correction evidence")
+        path=r.get("path")
+        if path is not None and (not isinstance(path,str) or path not in paths):
+            raise ValueError("Correction exceeds reviewed source scope")
+        if not isinstance(r.get("candidate_tree_after"),str) or not re.fullmatch(r"[a-f0-9]{40}",r["candidate_tree_after"]):
+            raise ValueError("Invalid correction candidate identity")
+        if r.get("finding_verification")!="not_independently_verified" or not isinstance(r.get("model_responses"),list):
+            raise ValueError("Correction cannot certify the reviewer finding")
+        if r["state"]=="static_pass":
+            if r.get("static_verified") is not True or path is None or r["candidate_tree_after"]==data["candidate_tree"]:
+                raise ValueError("Correction static evidence missing")
+        elif r.get("static_verified") is not False:
+            raise ValueError("Failed/unperformed correction cannot pass")
     return data
 
 def review_candidate(provider,root,idea,engine,report):

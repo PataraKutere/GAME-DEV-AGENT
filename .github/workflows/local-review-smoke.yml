@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'agent/reviewer.py'
+      - 'agent/review_repair.py'
       - 'scripts/local-review-smoke.py'
       - '.github/workflows/local-review-smoke.yml'
   workflow_dispatch:

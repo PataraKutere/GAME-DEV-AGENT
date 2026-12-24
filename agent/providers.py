@@ -133,6 +133,23 @@ class ModelRouter:
         self.calls = 0
         self.response_metadata = []
 
+    def _cached_free_remaining(self, key):
+        # Same OpenRouter account across configured free models. Keep the
+        # conservative remaining counter per job; refresh only after its TTL.
+        import time
+        now=time.monotonic()
+        cached=getattr(self,"_free_snapshot",None)
+        if cached is None or now-cached[0]>=45:
+            cached=(now,free_remaining(key))
+            self._free_snapshot=cached
+        return cached[1]
+
+    def _consume_free_request(self, quota):
+        if quota is not None:
+            quota=max(0,quota-1)
+            self._free_snapshot=(self._free_snapshot[0],quota)
+        return quota
+
     def ask(self, role, system, prompt):
         failures = []
         deferred = False
@@ -143,7 +160,7 @@ class ModelRouter:
         for provider in self.providers:
             if getattr(provider, 'name', None) == 'openrouter':
                 if not quota_checked:
-                    quota = free_remaining(provider.key)
+                    quota = self._cached_free_remaining(provider.key)
                     quota_checked = True
                 if quota == 0:
                     deferred = True
@@ -157,7 +174,7 @@ class ModelRouter:
                     break
                 self.calls += 1
                 if quota is not None and getattr(provider, 'name', None) == 'openrouter':
-                    quota -= 1
+                    quota = self._consume_free_request(quota)
                 try:
                     prior=getattr(provider,"response_metadata",None)
                     count=len(prior) if isinstance(prior,list) else 0
@@ -172,6 +189,12 @@ class ModelRouter:
                     return answer
                 except (TransientProviderError, OSError) as exc:
                     failures.append(str(exc) if isinstance(exc, TransientProviderError) else type(exc).__name__)
+                    if getattr(provider,"name",None)=="openrouter" and isinstance(exc,TransientProviderError) and "429" in str(exc):
+                        # A real throttling response is a signal to switch free
+                        # providers, not burn repeated requests on the same account.
+                        self._free_snapshot=(time.monotonic(),0)
+                        quota=0;deferred=True
+                        break
                     if attempt == 0 and self.calls < 25:
                         time.sleep(2)
                         continue

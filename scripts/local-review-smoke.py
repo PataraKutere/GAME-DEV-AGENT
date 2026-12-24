@@ -3,7 +3,8 @@ import json,os,tempfile
 from pathlib import Path
 from agent.local_cpu import LocalCpuProvider
 from agent.orchestrator import git
-from agent.reviewer import review_candidate
+from agent.reviewer import review_candidate,REPORT_NAME
+from agent.review_repair import apply_review_correction
 
 def main():
     model=LocalCpuProvider(os.environ["GDA_LOCAL_MODEL_PATH"])
@@ -23,4 +24,12 @@ def main():
         assert git(root,"rev-parse","HEAD")==before and not git(root,"status","--porcelain").strip(), "reviewer changed source"
         assert not evidence["full_mission_verified"] and not evidence["runtime_verified"]
         print("PASS: real keyless read-only model reviewer identified known scoring discrepancy without editing source")
+        correction=apply_review_correction(model,root,"The add_point function must award exactly two points on every call.","godot",evidence,report.with_name(REPORT_NAME))
+        print(json.dumps(correction,ensure_ascii=False))
+        assert correction["state"]=="static_pass", "real model did not produce a validated scoped correction"
+        assert target.read_text()=="extends Node\nvar score: int = 0\nfunc add_point():\n    score += 2\n", "independent exact score correction assertion failed"
+        assert git(root,"rev-parse","HEAD")!=before and not git(root,"status","--porcelain").strip()
+        assert not evidence["full_mission_verified"] and correction["finding_verification"]=="not_independently_verified"
+        print("PASS: real keyless review-driven correction changed only the known fixture line")
+
 if __name__=="__main__":main()

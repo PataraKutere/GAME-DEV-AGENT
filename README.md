@@ -142,3 +142,15 @@ verified. The original instruction and game identity are retained. A genuine
 Godot source diagnostic is required; infrastructure/network failures do not
 trigger arbitrary game-code changes. No automatic new game, public release,
 or unrelated retry is created.
+
+## 0.3.4: bounded review-driven repair and quota efficiency
+After a valid advisory review, the agent may attempt one correction of a
+concrete high-priority finding limited to an existing reviewed file. It checks
+candidate identity and a clean workspace, exact visible blocks and static
+verification. Failure or unavailable compute leaves the source unchanged;
+success records a source-tree change and model receipts, not a claim that the
+finding or gameplay was independently verified. The real 7B reviewer fixture
+also checks the exact AI repair outcome. The free OpenRouter quota snapshot
+is bounded to 45 seconds and decremented for each attempted request; a real
+429 switches to the other configured free option instead of repeated calls.
+No paid fallback or automatic game generation is enabled.

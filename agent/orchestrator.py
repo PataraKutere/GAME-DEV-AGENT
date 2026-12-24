@@ -237,8 +237,11 @@ def main():
         instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."
         if not develop(provider,root,instruction,a.engine,round_report,continue_tasks=a.continue_tasks): raise SystemExit(1)
     if a.review:
-        from .reviewer import review_candidate
+        from .reviewer import review_candidate,REPORT_NAME
+        from .review_repair import apply_review_correction
         review=review_candidate(provider,root,original_idea,a.engine,round_report)
+        correction=apply_review_correction(provider,root,original_idea,a.engine,review,round_report.with_name(REPORT_NAME))
+        print("Bounded review correction:",correction["state"],"; independent runtime remains required.")
         print("Advisory review:",review["state"],"; complete gameplay remains unverified.")
 
 
