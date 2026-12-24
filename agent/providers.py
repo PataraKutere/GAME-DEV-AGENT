@@ -93,9 +93,11 @@ class Provider:
 
 class ModelRouter:
     """Select explicitly configured free providers; never infer paid eligibility."""
-    def __init__(self):
+    def __init__(self, explicit_openrouter=None):
         self.providers = []
-        for name in ('openrouter', 'gemini', 'nvidia'):
+        if explicit_openrouter is not None:
+            self.providers.append(explicit_openrouter)
+        for name in (() if explicit_openrouter is not None else ('openrouter', 'gemini', 'nvidia')):
             prefix = name.upper()
             if name != 'openrouter' and os.getenv(prefix + '_FREE_ONLY') != '1':
                 continue
@@ -110,7 +112,7 @@ class ModelRouter:
                 self.providers.append(Provider(name, planner, coder))
             except ValueError:
                 continue
-        if os.getenv("OPENROUTER_API_KEY"):
+        if explicit_openrouter is None and os.getenv("OPENROUTER_API_KEY"):
             for model in os.getenv("OPENROUTER_FREE_FALLBACK_MODELS", "").split(",")[:3]:
                 model = model.strip()
                 if not model or not model.endswith(":free"):
@@ -167,3 +169,16 @@ class ModelRouter:
         if deferred:
             raise QuotaDeferred('Free quota exhausted; resume after renewal')
         raise RuntimeError('All configured free providers unavailable: ' + ', '.join(failures))
+
+
+def select_provider(name, planner, coder):
+    if name=="auto":
+        return ModelRouter()
+    if name=="openrouter" and os.getenv("GDA_LOCAL_MODEL_PATH"):
+        # Keep explicitly chosen free remote models; if no key exists, do not
+        # accidentally fail before the verified local CPU fallback is available.
+        if os.getenv("OPENROUTER_API_KEY"):
+            remote=Provider(name,planner or "openrouter/free",coder or "openrouter/free")
+            return ModelRouter(explicit_openrouter=remote)
+        return ModelRouter()
+    return Provider(name,planner,coder)

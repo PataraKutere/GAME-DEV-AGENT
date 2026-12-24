@@ -56,3 +56,14 @@ class LocalCpuTests(unittest.TestCase):
     def test_no_model_not_implicitly_downloaded(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(ValueError): ModelRouter()
+
+class LocalDecisionTests(unittest.TestCase):
+    def test_default_low_or_unknown_free_quota(self):
+        import importlib.util
+        path=Path(__file__).resolve().parents[1]/"scripts/local-cpu-decision.py"
+        spec=importlib.util.spec_from_file_location("decision",path);mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+        for status in ({"state":"known","remaining":0},{"state":"known","remaining":3},{"state":"not_configured"},{"state":"network_unavailable"}):
+            self.assertTrue(mod.local_needed(status))
+        self.assertFalse(mod.local_needed({"state":"known","remaining":4}))
+        self.assertFalse(mod.local_needed({"state":"known","remaining":0},optout="0"))
+        self.assertFalse(mod.local_needed({"state":"known","remaining":0},mode="gemini"))

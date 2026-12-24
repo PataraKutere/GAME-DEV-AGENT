@@ -1,6 +1,6 @@
 import argparse,json,subprocess,shutil
 from pathlib import Path
-from .providers import Provider, ModelRouter, QuotaDeferred
+from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
 from .context import collect
 from .patch import apply_blocks
@@ -146,8 +146,8 @@ def main():
     else:
         mission(root,a.engine,__import__("os").environ.get("GDA_ORIGINAL_IDEA",original_idea) if a.build_log else original_idea,a.idea,"repair" if a.build_log else "generation")
     report.unlink(missing_ok=True)
-    provider=ModelRouter() if a.provider=="auto" else Provider(a.provider,a.planner,a.coder)
-    if a.provider=="openrouter":
+    provider=select_provider(a.provider,a.planner,a.coder)
+    if a.provider=="openrouter" and isinstance(provider,Provider):
         from .providers import free_remaining
         if free_remaining(provider.key)==0:
             report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted"}]))

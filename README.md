@@ -68,15 +68,15 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 ## Ücretsiz kota bekleme ve bağlantı özeti
 Kota nedeniyle yarıda kalan işler `waiting_quota` durumunda korunur; yeniden çalıştırma kendiliğinden yapılmaz. Kullanıcı devam seçeneğini verdiğinde mevcut arşiv ve görevin kaydedilmiş bağlamı kullanılır. Kota denetimi yeni model çağrısı yapmadan, ayrı OIDC kimliği üzerinden yalnız ücretsiz istek durumunu ve (varsa) Gemini/NVIDIA yapılandırma uygunluğunu özel Agent paneline kaydeder. Kimlik doğrulama anahtarları bu özetin parçası değildir; yapılandırma tek başına diğer sağlayıcıların faturalandırılmadığına kanıt sayılmaz.
 
-### Optional free CPU inference fallback (acceptance pending)
+### Free CPU inference fallback
 
 The ordinary API provider remains preferred. For a standard GitHub runner, the
-optional `LOCAL_CPU_AI=1` repository variable prepares the Apache-2.0
+runner prepares the Apache-2.0
 [Qwen2.5-Coder-1.5B-Instruct GGUF](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF)
 with pinned SHA256, CPU-only llama.cpp Python runtime, a bounded context, call
 and time budgets, and no AI API key. No model request is sent to a hosted
 inference service. The workflow does not prepare it for pure APK rebuilds,
 diagnostic AI tests or automatic demo generation. Code patches still pass the
 same scope and verification gates. The independent local CPU acceptance workflow
-must successfully plan and make an exact source edit before enabling this option.
+passed real planning and an exact scoped source edit in Actions run 51547360710. For actual work, the free quota is checked first and the CPU model is prepared if the balance is below four requests or cannot be verified; opt out with `LOCAL_CPU_AI=0`. No hosted pay-per-token fallback is introduced.
 Small local models cannot promise equivalent quality to larger hosted models.
