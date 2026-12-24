@@ -26,6 +26,11 @@ export async function handleGreenGate(request,env,gh,json,verify=verifyGreenGate
   const job=await env.DB.prepare('SELECT id,run_url,status,cancel_requested_at,diagnostic,green_gate_required FROM jobs WHERE id=?').bind(b.job_id).first();
   if(!job||job.diagnostic||!job.green_gate_required||job.cancel_requested_at!=null||job.run_url&&job.run_url!==base+b.run_id)return json({error:'Görev kapı kimliği uyuşmuyor'},409);
  }
+ const existing=await readGreenGate(env,b.run_id,b.run_attempt,b.job_id);
+ if(existing){
+  if(existing.apk_sha256!==b.proof.apk_sha256||Number(existing.apk_bytes)!==b.proof.apk_bytes)return json({error:'D1 SHA-256 kaydı eşleşmedi'},409);
+  return json({verified:true,idempotent:true,apk_sha256:existing.apk_sha256,artifact_id:existing.artifact_id});
+ }
  const jr=await gh(env,'/actions/runs/'+b.run_id+'/jobs?per_page=50');if(!jr.ok)return json({error:'Kapı iş adımları okunamadı'},502);
  const jobs=(await jr.json()).jobs||[],verifyJob=jobs.find(x=>x.name==='verify');
  const name=b.job_id?'Verify syntax and build':'Green APK actual isolated build';
@@ -59,10 +64,10 @@ export async function parseReceiptZip(bytes){
  if(raw.length!==size)throw Error('receipt length');
  return validateGreenProof(JSON.parse(utf8.decode(raw)));
 }
-export async function reconcileGreenGate(env,gh,run,jobs,jobId=null){
+export async function reconcileGreenGate(env,gh,run,jobs,jobId=null,{allowRunning=false,expectedHash=null}={}){
  const runId=String(run.id),attempt=Number(run.run_attempt),workflow=jobId?'develop.yml':'green2d-acceptance.yml';
- if(!id(runId)||run.repository?.full_name!==repo||run.path!=='.github/workflows/'+workflow||run.event!==(jobId?'workflow_dispatch':'push')||run.status!=='completed'||(jobId&&run.display_title!=='GDA | '+jobId))return null;
- const saved=await readGreenGate(env,runId,attempt,jobId);if(saved)return saved;
+ if(!id(runId)||run.repository?.full_name!==repo||run.path!=='.github/workflows/'+workflow||run.event!==(jobId?'workflow_dispatch':'push')||(run.status!=='completed'&&!(allowRunning&&jobId&&run.status==='in_progress'))||(jobId&&run.display_title!=='GDA | '+jobId))return null;
+ const saved=await readGreenGate(env,runId,attempt,jobId);if(saved)return !expectedHash||saved.apk_sha256===expectedHash?saved:null;
  const needed=jobId?'green-gate':'gate';
  if(!jobs.some(j=>j.name==='generate'&&j.conclusion==='success')||!jobs.some(j=>j.name==='verify'&&j.conclusion==='success'&&j.steps?.some(s=>s.name===(jobId?'Verify syntax and build':'Green APK actual isolated build')&&s.conclusion==='success'))||!jobs.some(j=>j.name===needed&&j.conclusion==='success'&&j.steps?.some(s=>s.name==='Independently hash actual APK'&&s.conclusion==='success')))return null;
  if(jobId){const job=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(jobId).first();if(!job?.green_gate_required||job.diagnostic||job.cancel_requested_at!=null||job.run_url&&job.run_url!==base+runId)return null;}
@@ -76,7 +81,10 @@ export async function reconcileGreenGate(env,gh,run,jobs,jobId=null){
  let b;try{b=await parseReceiptZip(bytes)}catch{return null;}
  if(!b||b.run_id!==runId||b.run_attempt!==attempt||b.job_id!==jobId||b.workflow!==workflow)return null;
  const p=b.proof,artifactId=String(apks[0].id);
- await env.DB.prepare('INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)').bind(runId,attempt,jobId,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p)).run();
+ if(expectedHash&&p.apk_sha256!==expectedHash)return null;
+ if(jobId){
+  await env.DB.prepare("INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) SELECT ?,?,?,?,?,?,? FROM jobs WHERE id=? AND green_gate_required=1 AND diagnostic=0 AND cancel_requested_at IS NULL AND (run_url IS NULL OR run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.run_url=? AND other.id<>?)").bind(runId,attempt,jobId,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p),jobId,base+runId,base+runId,jobId).run();
+ }else await env.DB.prepare('INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)').bind(runId,attempt,jobId,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p)).run();
  const match=await readGreenGate(env,runId,attempt,jobId);
  return match&&match.apk_sha256===p.apk_sha256&&Number(match.apk_bytes)===p.apk_bytes&&match.artifact_id===artifactId?match:null;
 }

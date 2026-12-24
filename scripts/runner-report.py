@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,12 +95,18 @@ def send(env, data=None, check=False, opener=None):
         auth = 'Bearer '+token
     body = None if check else json.dumps(data).encode()
     path = '/api/runner/check' if check else '/api/report'
-    for origin in origins:
+    attempts=[(origin,0) for origin in origins]
+    for origin,retry in attempts:
         request = urllib.request.Request(origin+path, data=body, headers={'Authorization':auth, 'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.1'})
         try:
             with opener.open(request, timeout=20) as reply:
                 response=json.loads(reply.read(8192))
-                if check and response.get('runner')=='accepted' or not check and isinstance(response.get('updated'),int):
+                if not check and data and 'apk_sha256' in data:
+                    key=f"{data['id']}:{data['run_attempt']}:{data['apk_sha256']}"
+                    if response.get('idempotency_key')!=key or response.get('apk_sha256')!=data['apk_sha256']:
+                        print('Verified report acknowledgement did not match the exact APK key')
+                        return False
+                if check and response.get('runner')=='accepted' or not check and type(response.get('updated')) is int:
                     print('Runner callback accepted via '+urllib.parse.urlsplit(origin).hostname)
                     if check:
                         result=response.get('github','unknown')
@@ -117,6 +124,12 @@ def send(env, data=None, check=False, opener=None):
             # Do not echo body, request headers, secrets or generated game content.
             marker=error.headers.get('X-GDA-Response') if error.headers else None
             print('Runner HTTP '+str(error.code)+' via '+urllib.parse.urlsplit(origin).hostname+' ('+('Worker auth/application' if marker=='1' else 'edge/proxy or older Worker')+')')
+            if error.code==425 and marker=='1' and not check and data and 'apk_sha256' in data:
+                if retry<1:
+                    # Bounded retry of identical authenticated payload; no new job.
+                    time.sleep(2)
+                    attempts.append((origin,retry+1))
+                continue
             if error.code in (401,400,409) and marker=='1':
                 return False
             if error.code not in (403,404,429,500,502,503,504):
@@ -176,6 +189,13 @@ def main():
         status='waiting_quota'
         detail='Durum: waiting_quota; Aşama: '+stopped_step+'; APK SHA-256: doğrulanmadı; Tekrarlanan hata: kota.'
     data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
+    if verified and not running and required:
+        apk_hash=env.get('GATE_APK_SHA256','')
+        attempt=env.get('GITHUB_RUN_ATTEMPT','')
+        if not re.fullmatch(r'[a-f0-9]{64}',apk_hash) or not re.fullmatch(r'[1-9][0-9]{0,3}|10000',attempt):
+            print('Exact verified APK identity unavailable; reconciliation remains available')
+            return 1
+        data.update(run_attempt=int(attempt),apk_sha256=apk_hash)
     if status=="waiting_quota" and env.get("RUNNER_OIDC_ENABLED")=="1":
         reason=env.get("QUOTA_REASON","unknown")
         data["quota_reason"]=reason if reason in ("local_cpu_budget","free_model_budget","remote_quota") else "unknown"

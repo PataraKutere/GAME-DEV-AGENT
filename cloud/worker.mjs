@@ -1,3 +1,4 @@
+import {handleVerifiedReport} from './verified-report.mjs';
 import {reconcileQualityMetrics,getQualityMetrics} from './quality-metrics.mjs';
 import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
 import {jobGateProof,decorateGateJobs} from './job-apk-integrity.mjs';
@@ -285,11 +286,9 @@ async function syncJob(env,id,candidateId=null){
   apk=null;
  }
  if(cancelling&&state==='waiting_quota'){state='cancelled';detail='GitHub çalışma kota nedeniyle durdu; kullanıcı devam isteğini iptal etti.';}
- await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1)').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0).run();
+ await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=?,apk_sha256=CASE WHEN ?=\'verified\' THEN ? WHEN ?=\'partial_blocked\' THEN NULL ELSE apk_sha256 END,stopped_step=CASE WHEN ?=\'verified\' THEN NULL WHEN ?=\'partial_blocked\' THEN COALESCE(stopped_step,?) ELSE stopped_step END,repeated_error=CASE WHEN ?=\'verified\' THEN NULL ELSE repeated_error END WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\',\'partial_blocked\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1) AND NOT (status=\'verified\' AND green_gate_required=1 AND ?=\'partial_blocked\' AND ?=\'green_gate\' AND EXISTS(SELECT 1 FROM green_apk_gates g WHERE g.job_id=jobs.id AND g.run_id=? AND g.run_attempt=? AND g.apk_sha256=jobs.apk_sha256 AND jobs.artifact_url=?||g.artifact_id))').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,state,apkHash,state,state,state,stop,state,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0,state,stop,rid,Number(run.run_attempt)||0,runBase+rid+'/artifacts/').run();
  let updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
- if(updated?.status==='verified'&&updated.run_url===runBase+rid){await env.DB.prepare("UPDATE jobs SET apk_sha256=?,stopped_step=NULL,repeated_error=NULL WHERE id=? AND status='verified' AND run_url=?").bind(apkHash,id,runBase+rid).run();}
  if(updated?.status==='partial_blocked'&&updated.run_url===runBase+rid){
-  await env.DB.prepare("UPDATE jobs SET apk_sha256=NULL,stopped_step=COALESCE(stopped_step,?) WHERE id=? AND run_url=? AND status='partial_blocked'").bind(stop,id,runBase+rid).run();
   await reconcileErrorMemory(env,gh,run,records,updated).catch(()=>false);
  }
  updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
@@ -699,12 +698,11 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(!b||typeof b.id!=='string'||!['running','failed','static_pass','verified','waiting_quota','partial_blocked'].includes(b.status)||typeof b.detail!=='string'||b.detail.length>1000||typeof b.run_url!=='string'||!/^https:\/\/github\.com\/PataraKutere\/GAME-DEV-AGENT\/actions\/runs\/\d+$/.test(b.run_url))return json({error:'Geçersiz rapor'},400);
      if(!uuid.test(b.id))return json({error:'Geçersiz görev kimliği'},400);
      if(reservedDiagnostic(b.id)&&!oidc)return json({error:'Denetim yalnız OIDC raporunu kabul eder'},401);
-     let callbackApkHash=null;
      if(b.status==='verified'){
-      const guarded=await env.DB.prepare('SELECT green_gate_required FROM jobs WHERE id=?').bind(b.id).first();
-      if(guarded?.green_gate_required){const gate=await readGreenGate(env,decodeRun(b.run_url),Number(b.gameplay?.run_attempt||1),b.id);
-       if(!oidc||!gate)return json({error:'Yeşil APK kapısı henüz doğrulanmadı'},409);callbackApkHash=/^[a-f0-9]{64}$/.test(gate.apk_sha256)?gate.apk_sha256:null;}
+      const guarded=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(b.id).first();
+      if(guarded?.green_gate_required)return await handleVerifiedReport(env,gh,json,b,guarded,oidc?header.slice(5):null);
      }
+     if(b.run_attempt!==undefined||b.apk_sha256!==undefined)return json({error:'APK raporu için Yeşil Kapı gerekli'},400);
      const errorMemory=b.error_memory===undefined?null:validateErrorReceipt(b.error_memory);
      if(b.error_memory!==undefined&&(!errorMemory||!oidc||b.status!=='partial_blocked'||reservedDiagnostic(b.id)||errorMemory.job_id!==b.id||errorMemory.run_id!==decodeRun(b.run_url)))return json({error:'Geçersiz hata hafıza makbuzu'},400);
      let errorRun,errorRecords;
@@ -743,7 +741,6 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
        if(current?.run_url===b.run_url&&current.status==='waiting_quota')await markWaitingQuota(env,b.id,quotaKind(b.quota_reason));
      }
      if(r.meta.changes)await recordEvent(env,b.id,b.status,b.detail,null);
-     if(callbackApkHash)await env.DB.prepare("UPDATE jobs SET apk_sha256=?,stopped_step=NULL,repeated_error=NULL WHERE id=? AND run_url=? AND status='verified'").bind(callbackApkHash,b.id,b.run_url).run();
      // Record actual authenticated final callback even if reconciliation already reached terminal state.
      if(oidc&&reservedDiagnostic(b.id)&&terminal.has(b.status)){
        await env.DB.prepare("UPDATE jobs SET diagnostic_report_auth='oidc' WHERE id=? AND diagnostic=1 AND run_url=? AND status=?").bind(b.id,b.run_url,b.status).run();

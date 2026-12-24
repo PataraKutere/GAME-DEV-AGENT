@@ -943,3 +943,54 @@ test('quality report is private, null without real receipts, and refuses incompa
  const locked=await worker.fetch(req('/api/quality-metrics'),env);
  assert.equal(locked.status,503);assert.equal((await locked.json()).code,'SCHEMA_MISMATCH');
 });
+
+// Regression for NEON KORIDOR: gate callback 403, report arrives before the
+// workflow itself completes, but the independent gate job and receipt have passed.
+test('verified report reconciles completed gate during active workflow; exact replay is read-only and conflicts fail closed',async(t)=>{
+ const {env,sql}=realistic();env.RUNNER_OIDC_ENABLED='1';
+ const id=crypto.randomUUID(),rid='76355',sha='9'.repeat(64),attempt=1,runUrl=uiRun+rid,artifact=runUrl+'/artifacts/456';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,green_gate_required) VALUES(?,?,'godot','running',?,1)").run(id,'existing exact source',runUrl);
+ const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),jwk=await crypto.subtle.exportKey('jwk',pair.publicKey),now=Math.floor(Date.now()/1000);
+ const auth=async n=>{const prefix=b64({alg:'RS256',kid:'neon-report'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud:'https://game-dev-agent.28berat28.workers.dev/api/report',repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/develop.yml@refs/heads/main',run_id:rid,run_attempt:String(n),iat:now-5,nbf:now-5,exp:now+240});return 'OIDC '+prefix+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,Buffer.from(prefix))).toString('base64url');};
+ const token=await auth(attempt),wrongToken=await auth(2);
+ const proof={schema:1,apk_sha256:sha,apk_bytes:27632972,syntax:true,smoke:true,arm64_sign:true};
+ const data=Buffer.from(JSON.stringify({run_id:rid,run_attempt:attempt,job_id:id,workflow:'develop.yml',proof})),name=Buffer.from('green-gate-receipt.json');
+ // Actual single-file stored ZIP, as supplied by GitHub artifact download.
+ const l=Buffer.alloc(30),c=Buffer.alloc(46),e=Buffer.alloc(22);l.writeUInt32LE(0x04034b50);l.writeUInt16LE(20,4);l.writeUInt32LE(data.length,18);l.writeUInt32LE(data.length,22);l.writeUInt16LE(name.length,26);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(20,4);c.writeUInt16LE(20,6);c.writeUInt32LE(data.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(name.length,28);e.writeUInt32LE(0x06054b50);e.writeUInt16LE(1,8);e.writeUInt16LE(1,10);e.writeUInt32LE(c.length+name.length,12);e.writeUInt32LE(l.length+name.length+data.length,16);const zip=Buffer.concat([l,name,data,c,name,e]);
+ const digest='sha256:'+Buffer.from(await crypto.subtle.digest('SHA-256',zip)).toString('hex');
+ let gateReady=false,downloads=0,runState='in_progress',receiptDigest=digest,hideArtifact=false;
+ const records=()=>[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success',steps:[{name:'Verify syntax and build',conclusion:'success'},{name:'Prepare gameplay result summary',conclusion:'success'}]},{name:'green-gate',conclusion:gateReady?'success':null,steps:[{name:'Independently hash actual APK',conclusion:gateReady?'success':null}]}];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/.well-known/jwks'))return Response.json({keys:[{...jwk,kid:'neon-report',alg:'RS256'}]});
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:runState,conclusion:runState==='completed'?'failure':null,run_attempt:attempt,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:records()});
+  if(url.endsWith('/artifacts?per_page=100'))return hideArtifact?Response.json({artifacts:[]}):Response.json({artifacts:[{name:'verified-game-build',id:456,size_in_bytes:27633000,expired:false},{name:'green-gate-receipt',id:457,size_in_bytes:zip.length,expired:false,digest:receiptDigest}]});
+  if(url.endsWith('/actions/artifacts/457/zip')){downloads++;return new Response(null,{status:302,headers:{Location:'https://productionresultssa15.blob.core.windows.net/results/fixture.zip?sig=fixture'}});}
+  if(url.startsWith('https://productionresultssa15.blob.core.windows.net/'))return new Response(zip,{headers:{'Content-Type':'application/zip','Content-Length':String(zip.length)}});
+  throw Error('unexpected '+url);
+ });
+ const b={id,status:'verified',detail:'build passed',run_url:runUrl,run_attempt:attempt,apk_sha256:sha};
+ const post=(body=b,authorization=token)=>worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:authorization},body:JSON.stringify(body)}),env);
+ assert.equal((await post(b,wrongToken)).status,401);
+ assert.equal((await post(b,'Bearer runner')).status,401);
+ assert.equal((await post()).status,425);assert.equal(sql.prepare('SELECT COUNT(*) n FROM green_apk_gates').get().n,0);
+ gateReady=true;receiptDigest='sha256:'+'0'.repeat(64);assert.equal((await post()).status,425);assert.equal(sql.prepare('SELECT COUNT(*) n FROM green_apk_gates').get().n,0);
+ receiptDigest=digest;
+ const first=await post();assert.equal(first.status,200);const a=await first.json();assert.equal(a.idempotency_key,id+':1:'+sha);assert.equal(a.updated,1);assert.equal(a.idempotent,false);
+ const before=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),history=sql.prepare('SELECT * FROM job_events').all(),gates=sql.prepare('SELECT * FROM green_apk_gates').all(),n=downloads;
+ assert.equal(before.apk_sha256,sha);assert.equal(before.artifact_url,artifact);assert.equal(before.status,'verified');assert.equal(history.length,1);assert.equal(gates.length,1);
+ const again=await post({...b,detail:'duplicate must not overwrite'});assert.equal(again.status,200);assert.deepEqual(await again.json(),{updated:0,idempotent:true,idempotency_key:id+':1:'+sha,apk_sha256:sha});assert.equal(downloads,n);
+ assert.deepEqual(sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),before);assert.deepEqual(sql.prepare('SELECT * FROM job_events').all(),history);assert.deepEqual(sql.prepare('SELECT * FROM green_apk_gates').all(),gates);
+ assert.equal((await post({...b,apk_sha256:'8'.repeat(64)})).status,409);assert.equal((await post({...b,run_attempt:2},wrongToken)).status,409);
+ assert.equal((await post({id,status:'verified',detail:'legacy replay',run_url:runUrl})).status,200);
+ // A stale in-progress cron sync must not clear a completed report's hash or link.
+ await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);const afterSync=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(afterSync.status,'verified');assert.equal(afterSync.apk_sha256,sha);assert.equal(afterSync.artifact_url,artifact);
+ // A duplicate received simultaneously with another reply is also read-only.
+ const both=await Promise.all([post(),post()]);for(const response of both){assert.equal(response.status,200);assert.equal((await response.json()).idempotent,true);}
+ // A later terminal sync with temporary missing artifact metadata cannot remove
+ // an already trusted exact-attempt D1 result.
+ runState='completed';hideArtifact=true;sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);
+ const still=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(still.status,'verified');assert.equal(still.apk_sha256,sha);assert.equal(still.artifact_url,artifact);
+ sql.prepare('UPDATE jobs SET cancel_requested_at=123 WHERE id=?').run(id);assert.equal((await post()).status,409);
+});

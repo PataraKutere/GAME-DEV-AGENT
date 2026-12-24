@@ -64,3 +64,31 @@ class ProgressProbeTest(unittest.TestCase):
         self.assertFalse(r.check_progress({"RUNNER_TOKEN":"fake"},Transport([(400,"1"),(401,"1")])))
     def test_edge_error_not_counted(self):
         self.assertFalse(r.check_progress({"RUNNER_TOKEN":"fake"},Transport([(400,""),(400,"1")])))
+
+class ExactVerifiedReportTest(unittest.TestCase):
+    def test_runner_retries_only_gate_pending_and_requires_exact_acknowledgement(self):
+        from unittest.mock import patch
+        job='12345678-1234-1234-1234-123456789abc';h='a'*64
+        data={'id':job,'status':'verified','run_attempt':1,'apk_sha256':h}
+        class GateTransport:
+            def __init__(self):self.requests=[]
+            def open(self,req,timeout):
+                self.requests.append(req)
+                if len(self.requests)==1:raise urllib.error.HTTPError(req.full_url,425,'pending',{'X-GDA-Response':'1'},None)
+                return Reply(json.dumps({'updated':0,'idempotent':True,'idempotency_key':job+':1:'+h,'apk_sha256':h}).encode())
+        t=GateTransport()
+        with patch.object(r.time,'sleep'):
+            self.assertTrue(r.send({'RUNNER_TOKEN':'fake'},data,opener=t))
+        self.assertEqual(len(t.requests),2);self.assertEqual(t.requests[0].data,t.requests[1].data)
+        class WrongAck:
+            def open(self,req,timeout):return Reply(b'{"updated":0,"idempotent":true,"apk_sha256":"wrong"}')
+        self.assertFalse(r.send({'RUNNER_TOKEN':'fake'},data,opener=WrongAck()))
+
+    def test_verified_runner_uses_exact_gate_hash_and_attempt(self):
+        from unittest.mock import patch
+        job='12345678-1234-1234-1234-123456789abc';h='b'*64
+        env={'JOB_ID':job,'GITHUB_RUN_ID':'12','GITHUB_RUN_ATTEMPT':'2','GATE_REQUIRED':'true','GENERATE':'success','VERIFY':'success','GREEN_GATE':'success','GATE_APK_SHA256':h}
+        with patch.dict(r.os.environ,env,clear=True),patch.object(r,'send',return_value=True) as send,patch.object(r.sys,'argv',['runner-report.py']):
+            self.assertEqual(r.main(),0);p=send.call_args.args[1];self.assertEqual(p['apk_sha256'],h);self.assertEqual(p['run_attempt'],2)
+        with patch.dict(r.os.environ,{**env,'GATE_APK_SHA256':''},clear=True),patch.object(r,'send') as send,patch.object(r.sys,'argv',['runner-report.py']):
+            self.assertEqual(r.main(),1);send.assert_not_called()

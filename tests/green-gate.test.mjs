@@ -22,6 +22,7 @@ test('all four gate checks and actual canonical identity required; immutable rec
  const x=setup();assert.equal(validateGreenProof({...b,proof:{...proof,smoke:false}}),null);
  assert.equal((await x.send(b,false)).status,401);x.setReady(false);assert.equal((await x.send()).status,409);assert.equal(await readGreenGate(x.env,'123',1,null),undefined);
  x.setReady(true);const good=await x.send();assert.equal(good.status,200);assert.equal((await good.json()).apk_sha256,proof.apk_sha256);
+ const original=x.sql.prepare('SELECT * FROM green_apk_gates').get();x.setReady(false);const replay=await x.send();assert.equal(replay.status,200);assert.equal((await replay.json()).idempotent,true);assert.deepEqual(x.sql.prepare('SELECT * FROM green_apk_gates').get(),original);
  assert.equal((await x.send({...b,proof:{...proof,apk_sha256:'b'.repeat(64)}})).status,409);
  assert.equal((await readGreenGate(x.env,'123',1,null)).apk_sha256,proof.apk_sha256);
  assert.equal(x.sql.prepare('SELECT COUNT(*) n FROM green_apk_gates').get().n,1);
