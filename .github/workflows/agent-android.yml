@@ -77,7 +77,9 @@ jobs:
         run: |
           (cd out/agent && sha256sum -c DemirGame-test.apk.sha256)
           bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
-          "$bt/aapt" dump badging out/agent/DemirGame-test.apk | grep -Fx "application-label:'DemirGame'"
+          "$bt/aapt" dump badging out/agent/DemirGame-test.apk | tee out/agent/badging.txt
+          "$bt/aapt" dump xmltree out/agent/DemirGame-test.apk AndroidManifest.xml | tee out/agent/manifest.txt
+          grep -Eq 'android:label[^=]*="DemirGame"( |$)' out/agent/manifest.txt
       - name: Android 16 launch and brand verification
         run: bash scripts/android16-install-test.sh out/agent/DemirGame-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.8 DemirGame
       - uses: actions/upload-artifact@v4
