@@ -163,7 +163,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         else:progress.emit(phase,*counts_)
     def checkpoint_now(compact_first=False):
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget,
-                        batch if len(parts)>1 else None,dependency_moves,compact_first)
+                        batch if len(parts)>1 or creator else None,dependency_moves,compact_first)
     compact_saved=saved.get("compact_first",False)
     if type(compact_saved) is not bool or (compact_saved and not pending):
         raise ValueError("Invalid compact retry checkpoint")
@@ -174,7 +174,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             if not batch["needs_plan"]:
                 batch["index"]+=1
                 batch["needs_plan"]=True
-            if len(parts)>1:checkpoint_now()
+            if len(parts)>1 or creator:checkpoint_now()
             plan_start=receipt_count(provider)
             emit("planning",counts())
             try:

@@ -5,7 +5,7 @@ import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
 import {jobGateProof,decorateGateJobs} from './job-apk-integrity.mjs';
 import {prepareErrorContext,pruneExpiredErrorMemory,lookupErrorFingerprint,reconcileErrorMemory,storeErrorMemory,validateErrorReceipt} from './error-memory.mjs';
 import {listAcceptanceApks,downloadAcceptanceApk} from './acceptance-apks.mjs';
-import {autoPreference,markWaitingQuota,processAutoResume,processAutoFailedGeneration,creatorRecoveryEligible,quotaKind} from './auto-resume.mjs';
+import {autoPreference,markWaitingQuota,processAutoResume,processAutoFailedGeneration,creatorRecoveryEligible,creatorPlannerCheckpoint,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
@@ -604,10 +604,12 @@ async function creatorCheckpointProof(env,run,a,snapshot){
   const marker=await read('game/demirgame-profile.json'),mission=await read('game-mission.json'),pending=await read('game-report.pending.json'),scope=await read('scope-baseline.json');
   if(marker?.schema!==2||marker.profile!=='creator3d'||marker.template_version!==TEMPLATE_CREATOR_3D||scope?.schema!==1||scope.policy!=='creator3d'||!scope.files||mission?.schema!==1||mission.engine!=='godot'||mission.idea!==snapshot.idea||typeof mission.exact!=='string'||mission.exact.length>32000||mission.mode!=='generation'||pending?.schema!==2||pending.engine!=='godot'||pending.idea!==mission.exact||!(/^[a-f0-9]{40}$/).test(pending.tree||'')||!Array.isArray(pending.tasks))throw Error('mission/scope mismatch');
   if(!files.has('game-report.json')){
-   if(pending.tasks.length||!Array.isArray(pending.completed)||pending.completed.length||!Array.isArray(pending.depths)||pending.depths.length||pending.tree!==mission.initial_tree||pending.batch?.needs_plan!==true||pending.batch.index!==0||pending.split_budget!==5)throw Error('unproven planner checkpoint');
+   if(!creatorPlannerCheckpoint(pending,mission,null))throw Error('unproven planner checkpoint');
   }else {
    const report=await read('game-report.json');
-   if(!Array.isArray(report)||report.at(-1)?.status!=='failed'||!pending.tasks.length||JSON.stringify(report.at(-1)?.task)!==JSON.stringify(pending.tasks[0]))throw Error('failed task mismatch');
+   if(report?.at?.(-1)?.stage==='planner'){
+    if(!creatorPlannerCheckpoint(pending,mission,report))throw Error('planner report mismatch');
+   }else if(!Array.isArray(report)||report.at(-1)?.status!=='failed'||!pending.tasks.length||JSON.stringify(report.at(-1)?.task)!==JSON.stringify(pending.tasks[0]))throw Error('failed task mismatch');
   }
   return {ok:true};
  }catch{return fail('Arşivde özgün görev ve güvenli devam makbuzu yok');}
@@ -792,7 +794,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.2',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.3',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
    if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){

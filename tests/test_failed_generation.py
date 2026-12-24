@@ -63,6 +63,24 @@ class CreatorInterruptedPlannerTests(unittest.TestCase):
  def test_missing_report_rejects_tampered_source(self):
     with (self.game/"src/main.gd").open("a") as f:f.write("\n# tamper\n")
     with self.assertRaisesRegex(ValueError,"differs from original scope"):validate(self.root,"godot",self.idea,self.proof)
+ def test_explicit_first_planner_failure(self):
+    (self.root/"game-report.json").write_text(json.dumps([{"stage":"planner","status":"failed","batch":1,"error":"invalid model JSON"}]))
+    self.assertTrue(validate(self.root,"godot",self.idea,self.proof))
+ def test_explicit_planner_wrong_batch_is_rejected(self):
+    (self.root/"game-report.json").write_text(json.dumps([{"stage":"planner","status":"failed","batch":2,"error":"invalid model JSON"}]))
+    with self.assertRaisesRegex(ValueError,"does not match"):validate(self.root,"godot",self.idea,self.proof)
+ def test_later_planner_preserves_accepted_source(self):
+    g=self.game
+    for args in (("init","-q"),("config","user.name","Fixture"),("config","user.email","fixture@localhost"),("add","."),("commit","-qm","base")):git(g,*args)
+    (g/"src/main.gd").write_text("extends Node3D\nvar score = 1\n")
+    git(g,"add","src");git(g,"commit","-qm","Accepted source")
+    completed=[{"status":"static_pass","task":{"title":"Source"},"commit":git(g,"rev-parse","HEAD").strip()}]
+    self.pending.update(tree=git(g,"rev-parse","HEAD^{tree}").strip(),completed=completed,batch={"index":1,"total":2,"needs_plan":True})
+    self.path.write_text(json.dumps(self.pending))
+    (self.root/"game-report.json").write_text(json.dumps(completed+[{"stage":"planner","status":"failed","batch":2,"error":"invalid model JSON"}]))
+    import shutil;shutil.rmtree(g/".git")
+    self.assertTrue(validate(self.root,"godot",self.idea,self.proof))
+    self.assertIn("score = 1",(g/"src/main.gd").read_text())
  def test_scope_proof_is_required(self):
     self.proof["jobs"][0]["steps"].pop()
     with self.assertRaisesRegex(ValueError,"successful trusted scope"):validate(self.root,"godot",self.idea,self.proof)

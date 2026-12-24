@@ -119,3 +119,18 @@ export async function processAutoFailedGeneration(env,gh,resume,now=Date.now()){
   await creatorNote(env,row,'Otomatik kod devamı denetimi geçici olarak başarısız.',now+30*60*1000);return {state:'retry_later'};
  }
 }
+
+
+// The archived report is trusted only after ZIP identity/scope verification.
+// Match the exact pre-planning checkpoint, never discard earlier code receipts.
+export function creatorPlannerCheckpoint(pending,mission,report){
+ const batch=pending?.batch,completed=pending?.completed;
+ const count=typeof mission?.exact==='string'?mission.exact.split(/\r\n|\n|\r/).filter(line=>/^\s*(?:[-*•]|[0-9]+[.)])\s+/.test(line)).length:-1;
+ const total=count<0||count>32?0:count<=6?1:Math.ceil(count/4);
+ if(pending?.schema!==2||!Array.isArray(pending.tasks)||pending.tasks.length||!Array.isArray(pending.depths)||pending.depths.length||!Array.isArray(completed)||completed.length>64||completed.some(r=>!['static_pass','split','pipeline_pending'].includes(r?.status))||
+    !Number.isInteger(pending.split_budget)||pending.split_budget<0||pending.split_budget>5||pending.compact_first||
+    !batch||Object.keys(batch).length!==3||batch.needs_plan!==true||!Number.isInteger(batch.index)||batch.index<0||batch.index>=total||batch.total!==total)return false;
+ if(report===null)return !completed.length&&batch.index===0&&pending.split_budget===5&&!(pending.dependency_moves?.length)&&pending.tree===mission.initial_tree;
+ const last=Array.isArray(report)?report.at(-1):null;
+ return last?.stage==='planner'&&last.status==='failed'&&last.batch===batch.index+1&&typeof last.error==='string'&&last.error.length>0&&JSON.stringify(report.slice(0,-1))===JSON.stringify(completed);
+}

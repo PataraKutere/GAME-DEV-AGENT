@@ -28,24 +28,37 @@ def validate(root,engine,idea,jobs):
     data=_json(pending)
     report_path=root/"game-report.json"
     interrupted=creator and not report_path.exists()
-    if interrupted:
-        # A native planner crash can happen after the trusted checkpoint is
-        # written, before an explicit failure report exists. Never invent one.
-        # Permit only a pristine, first-batch planner checkpoint (not edited or
-        # completed tasks); all exact original source and mission checks below.
+    report=None if interrupted else _json(report_path)
+    planner_failed=(creator and isinstance(report,list) and bool(report)
+                    and isinstance(report[-1],dict) and report[-1].get("stage")=="planner"
+                    and report[-1].get("status")=="failed")
+    if interrupted or planner_failed:
+        # A planner can fail with a structured report or be interrupted before
+        # returning. Checkpoint is written BEFORE any planner request, even
+        # for one-batch creator jobs. Never discard completed code or replan it.
         batch=data.get("batch")
         mission_data=_json(root/"game-mission.json")
         exact=mission_data.get("exact")
+        completed=data.get("completed")
         if (data.get("schema")!=2 or data.get("tasks")!=[] or data.get("depths")!=[]
-            or data.get("completed")!=[] or data.get("split_budget")!=5
-            or data.get("dependency_moves") or data.get("compact_first")
+            or not isinstance(completed,list) or len(completed)>64
+            or any(not isinstance(r,dict) or r.get("status") not in ("static_pass","split","pipeline_pending") for r in completed)
+            or type(data.get("split_budget")) is not int or not 0<=data["split_budget"]<=5
+            or data.get("compact_first")
             or not isinstance(batch,dict) or set(batch)!={"index","total","needs_plan"}
-            or type(batch.get("index")) is not int or batch["index"]!=0 or batch.get("needs_plan") is not True
+            or type(batch.get("index")) is not int or batch.get("needs_plan") is not True
             or type(batch.get("total")) is not int or not isinstance(exact,str)
-            or batch["total"]!=len(batches(exact)) or data.get("tree")!=mission_data.get("initial_tree")):
-            raise ValueError("Not a provable interrupted first creator planner checkpoint")
+            or batch["total"]!=len(batches(exact)) or not 0<=batch["index"]<batch["total"]):
+            raise ValueError("Not a provable interrupted first creator or structured planner checkpoint")
+        if interrupted:
+            # Missing structured report is still limited to pristine first
+            # planner attempts; later interrupted calls are not inferred.
+            if completed or batch["index"]!=0 or data["split_budget"]!=5 or data.get("dependency_moves") or data.get("tree")!=mission_data.get("initial_tree"):
+                raise ValueError("Not a provable interrupted first creator planner checkpoint")
+        elif (report[:-1]!=completed or report[-1].get("batch")!=batch["index"]+1
+              or not isinstance(report[-1].get("error"),str) or not report[-1]["error"]):
+            raise ValueError("Planner report does not match the saved batch and completed receipts")
     else:
-        report=_json(report_path)
         if not isinstance(report,list) or not report or report[-1].get("status")!="failed" or not isinstance(report[-1].get("task"),dict):
             raise ValueError("Missing failed task and pending source checkpoint")
         if not data.get("tasks") or data["tasks"][0]!=report[-1]["task"]:

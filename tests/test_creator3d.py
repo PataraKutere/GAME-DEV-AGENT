@@ -135,6 +135,18 @@ class Creator3DTests(unittest.TestCase):
         self.assertEqual(record["status"],"static_pass");self.assertEqual(record["attempt"],2);self.assertEqual(record["edit_mode"],"creator_bootstrap")
         self.assertEqual(orchestrator.git(destination,"rev-list","--count","HEAD").strip(),"2")
 
+    def test_short_creator_planning_failure_preserves_exact_tree(self):
+        from unittest.mock import Mock,patch
+        from agent.orchestrator import develop,git
+        root=self.root
+        for args in (("init","-q"),("config","user.name","Fixture"),("config","user.email","fixture@localhost"),("add","."),("commit","-qm","base")):git(root,*args)
+        report=root.parent/"report.json"
+        with patch("agent.orchestrator.plan",side_effect=ValueError("invalid planner output")):
+            self.assertFalse(develop(Mock(),root,"Short original 3D game","godot",report))
+        data=json.loads(report.with_suffix(".pending.json").read_text())
+        self.assertEqual(data["batch"],{"index":0,"total":1,"needs_plan":True})
+        self.assertEqual(data["tree"],git(root,"rev-parse","HEAD^{tree}").strip())
+        self.assertEqual(json.loads(report.read_text())[-1]["stage"],"planner")
     def test_patch_allows_creator_gdscript_not_locked_config_only(self):
         subprocess.run(["git","init","-q",str(self.root)],check=True)
         original=(self.root/"src/main.gd").read_text()
