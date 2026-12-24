@@ -18,7 +18,7 @@ async function proof(env,gh,entry){
  const ar=await gh(env,'/actions/artifacts/'+entry.artifact);if(ar.status===404||ar.status===410)return null;if(!ar.ok)throw Error('Artifact unavailable');
  const a=await ar.json();
  if(String(a.id)!==entry.artifact||a.name!=='green2d-verified-build'||a.expired!==false||!a.expires_at||!(Date.parse(a.expires_at)>Date.now())||String(a.workflow_run?.id)!==entry.run||a.workflow_run?.head_sha!==entry.sha||!Number.isSafeInteger(a.size_in_bytes)||a.size_in_bytes<4||a.size_in_bytes>ARTIFACT_CAP||!/^sha256:[a-f0-9]{64}$/.test(a.digest||''))return null;
- return {run_id:entry.run,title:entry.title,scope:'isolated_acceptance',status:'verified',run_url:RUN_BASE+entry.run,artifact_url:RUN_BASE+entry.run+'/artifacts/'+entry.artifact,apk_sha256:gate.apk_sha256,apk_bytes:Number(gate.apk_bytes),archive_sha256:a.digest.slice(7),archive_bytes:a.size_in_bytes};
+ return {run_id:entry.run,title:entry.title,scope:'isolated_acceptance',status:'verified',run_url:RUN_BASE+entry.run,artifact_url:RUN_BASE+entry.run+'/artifacts/'+entry.artifact,apk_sha256:gate.apk_sha256,apk_bytes:Number(gate.apk_bytes),archive_sha256:a.digest.slice(7),archive_bytes:a.size_in_bytes,verified_at:typeof gate.verified_at==='string'&&/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(gate.verified_at)?gate.verified_at.replace(' ','T')+'Z':null};
 }
 export async function listAcceptanceApks(env,gh,json){
  try{const entry=await proof(env,gh,NEON);return json({acceptances:entry?[entry]:[]});}catch{return json({error:'Doğrulanmış kabul APK durumu okunamadı'},502);}

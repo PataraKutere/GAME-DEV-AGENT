@@ -24,8 +24,9 @@ export async function decorateGateJobs(env,rows){
  }
  return rows.map(row=>{
   if(row.engine!=='godot')return row;
-  const p=jobGateProof(row,byJob.get(row.id));
+  const verifiedGate=byJob.get(row.id),p=jobGateProof(row,verifiedGate);
+  const verifiedAt=p&&typeof verifiedGate.verified_at==='string'&&/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(verifiedGate.verified_at)?verifiedGate.verified_at.replace(' ','T')+'Z':null;
   // Retain immutable D1 history; suppress unsafe links in API projections only.
-  return {...row,apk_url:null,artifact_url:p?row.artifact_url:null,gate_verified:!!p,apk_sha256:p?p.gate_apk_sha256:null,...(p||{})};
+  return {...row,apk_url:null,artifact_url:p?row.artifact_url:null,gate_verified:!!p,gate_verified_at:verifiedAt,apk_sha256:p?p.gate_apk_sha256:null,...(p||{})};
  });
 }

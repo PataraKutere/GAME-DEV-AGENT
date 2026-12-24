@@ -19,8 +19,8 @@ test('D1 gate projection suppresses legacy, stale and invalid ready links while 
  const insert=sql.prepare('INSERT INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)');
  insert.run(gate.run_id,gate.run_attempt,gate.job_id,gate.apk_sha256,gate.apk_bytes,gate.artifact_id,gate.proof_json);
  let [ready,legacy]=await decorateGateJobs({DB},[row,{...row,id:'legacy',green_gate_required:0}]);
- assert.equal(ready.gate_verified,true);assert.equal(ready.artifact_url,row.artifact_url);assert.equal(ready.apk_url,null);
- assert.equal(legacy.gate_verified,false);assert.equal(legacy.artifact_url,null);assert.equal(legacy.apk_url,null);assert.equal(row.apk_url,'old-public-link');
+ assert.equal(ready.gate_verified,true);assert.match(ready.gate_verified_at,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);assert.equal(ready.artifact_url,row.artifact_url);assert.equal(ready.apk_url,null);
+ assert.equal(legacy.gate_verified,false);assert.equal(legacy.gate_verified_at,null);assert.equal(legacy.artifact_url,null);assert.equal(legacy.apk_url,null);assert.equal(row.apk_url,'old-public-link');
  insert.run(gate.run_id,3,gate.job_id,gate.apk_sha256,gate.apk_bytes,'457',gate.proof_json);
  [ready]=await decorateGateJobs({DB},[row]);assert.equal(ready.gate_verified,false);assert.equal(ready.artifact_url,null);
 });

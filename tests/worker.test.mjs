@@ -884,7 +884,7 @@ test('isolated green acceptance APK appears separately and downloads only with D
  });
  assert.equal((await worker.fetch(req('/api/acceptance-apks','GET',null,'wrong'),env)).status,401);assert.equal(calls,0);
  const list=await(await worker.fetch(req('/api/acceptance-apks'),env)).json();
- assert.equal(list.acceptances.length,1);assert.equal(list.acceptances[0].title,'NEON ÇEKİRDEK');assert.equal(list.acceptances[0].apk_sha256,apkHash);assert.equal(list.acceptances[0].archive_sha256,archiveHash);
+ assert.equal(list.acceptances.length,1);assert.equal(list.acceptances[0].title,'NEON ÇEKİRDEK');assert.equal(list.acceptances[0].apk_sha256,apkHash);assert.equal(list.acceptances[0].archive_sha256,archiveHash);assert.match(list.acceptances[0].verified_at,/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
  assert.deepEqual((await(await worker.fetch(req('/api/jobs'),env)).json()).jobs,[]);assert.equal(sql.prepare('SELECT count(*) n FROM jobs').get().n,0);
  const download=()=>worker.fetch(req('/api/acceptance-apks/'+rid+'/artifact-download'),env);
  assert.equal((await worker.fetch(req('/api/acceptance-apks/999/artifact-download'),env)).status,404);assert.equal(downloads,0);

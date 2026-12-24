@@ -34,21 +34,36 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.GDA_CHROMIUM_PATH?{executablePath:process.env.GDA_CHROMIUM_PATH}:{})});
 try{
  const base='http://localhost:'+server.address().port;
- const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const page=await browser.newPage({viewport:{width:390,height:844},permissions:['clipboard-read','clipboard-write']});const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(base);await page.locator('#token').fill('fixture-test-key');await page.locator('#rememberLogin').click();
- await page.locator('#rememberedBox').waitFor({state:'visible'});if(await page.locator('#token').inputValue()!=='')throw Error('raw token retained');
- await page.reload();await page.locator('#rememberedBox').waitFor({state:'visible'});
+ await page.waitForFunction(()=>!document.getElementById('rememberedBox').hidden);if(await page.locator('#token').inputValue()!=='')throw Error('raw token retained');
+ await page.reload();await page.waitForFunction(()=>!document.getElementById('rememberedBox').hidden);
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
  await page.getByRole('heading',{name:'DemirGame',exact:true}).waitFor();
  await page.waitForFunction(()=>document.getElementById('qualitySample').textContent==='Henüz yeterli doğrulanmış görev ölçümü yok.');
+ if(await page.locator('#qualityMetrics').isVisible()||await page.locator('#technicalDetails').evaluate(d=>d.open)||await page.locator('#createTask').isVisible())throw Error('Main view exposed diagnostics or composer by default');
+ await page.locator('#latestApkRows').getByText('İndirilebilir doğrulanmış APK bulunamadı.').waitFor();
+ if(await page.locator('#latestApkRows').getByRole('button',{name:'İndir',exact:true}).count())throw Error('Ungated job offered an APK');
+ await page.locator('#newTask').click();await page.locator('#idea').waitFor({state:'visible'});
+ await page.locator('#newTask').click();if(await page.locator('#idea').isVisible())throw Error('New Task composer failed to collapse');
+ await page.locator('#technicalDetails>summary').click();
+ await page.locator('#qualityDetails>summary').click();
  if(await page.locator('#qualityMetrics strong').allTextContents().then(x=>x.join(',')!=='Yetersiz,Yetersiz,Yetersiz'))throw Error('Missing quality data showed a fabricated numeric value');
  // In-memory-only proof fixture; no production data or game run.
- sql.prepare('UPDATE jobs SET green_gate_required=1 WHERE id=?').run(verifiedId);
+ sql.prepare('UPDATE jobs SET green_gate_required=1,artifact_url=? WHERE id=?').run('https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12346/artifacts/999',verifiedId);
+ const gateHash='a'.repeat(64),gateBytes=1048576;
+ sql.prepare('INSERT INTO green_apk_gates(run_id,run_attempt,job_id,artifact_id,apk_sha256,apk_bytes,proof_json) VALUES(?,?,?,?,?,?,?)').run('12346',1,verifiedId,'999',gateHash,gateBytes,JSON.stringify({schema:1,apk_sha256:gateHash,apk_bytes:gateBytes,syntax:true,smoke:true,arm64_sign:true}));
  sql.prepare('INSERT INTO job_quality_metrics(job_id,run_id,run_attempt,completed_at,first_pass,early_stop,repairs) VALUES(?,?,?,?,1,0,0)').run(verifiedId,'12346',1,new Date(Date.now()-2000).toISOString());
  await page.locator('#refresh').click();
  await page.waitForFunction(()=>document.getElementById('qualitySample').textContent.startsWith('1 ölçülmüş gerçek görev'));
  if(await page.locator('#qualityMetrics strong').allTextContents().then(x=>x.join(',')!=='100%,0,0'))throw Error('Verified quality sample did not render exact metrics');
- console.log('PASS Chromium quality metrics missing sample, exact verified sample');
+ console.log('PASS Chromium quality metrics hidden by default, missing sample, exact verified sample');
+ await page.locator('#latestApkRows').getByText('Doğrulandı',{exact:true}).waitFor();
+ await page.locator('#latestApkRows').getByRole('button',{name:'Hash Kopyala'}).click();
+ if(await page.evaluate(()=>navigator.clipboard.readText())!==gateHash)throw Error('One-click hash copy did not copy exact D1 hash');
+ if((await page.locator('#latestApkRows').innerText()).includes(gateHash))throw Error('Raw SHA exposed in APK card');
+ if(!await page.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).isVisible())throw Error('Verified APK missing its download button');
+ console.log('PASS Chromium gated APK size/date and one-click exact hash copy, no visible full SHA');
  await page.locator('#acceptanceCard').getByText('NEON ÇEKİRDEK',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Plan ve kod · Çalışıyor',{exact:true}).waitFor();
@@ -79,7 +94,7 @@ try{
  const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
  console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
- await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
+ await page.locator('#sourceLibrary>summary').click();await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
  await page.locator('#completedRows').getByText('Mekanik: 1 başarılı · 0 başarısız · 1 belirsiz').waitFor();
  const verified=page.locator('#jobs article').filter({hasText:'Fixture: completed game source'});
  await verified.getByText('Ölçülen test sonuçları',{exact:true}).click();
@@ -88,7 +103,7 @@ try{
  await verified.getByText('GitHub denemesi 2',{exact:false}).waitFor();
  console.log('PASS actual Chromium gameplay report, observed scalar values, unverified case and exact attempt');
 
- await page.locator('#idea').fill('Keep draft, improve menu and controls');
+ await page.locator('#newTask').click();await page.locator('#idea').fill('Keep draft, improve menu and controls');
  if(!await page.locator('#autoResume').isChecked())throw Error('New-task auto-resume preference not visible');
  await page.locator('#autoResume').uncheck();
  await page.getByText('Kaynak ve yayın seçenekleri',{exact:true}).click();
@@ -119,19 +134,22 @@ try{
  if(await page.locator('#archiveJobs').isVisible())throw Error('Archive did not close');
  console.log('PASS real Chromium separates failures/cancellations, filters archive, preserves recovery and completed project controls');
 
+ await page.locator('#newTask').click();if(await page.locator('#idea').isVisible())throw Error('Task composer remained visible');
+ await page.locator('#technicalDetails>summary').click();
+ if(await page.locator('#qualityMetrics').isVisible()||await page.locator('#jobs').isVisible())throw Error('Technical accordion did not collapse');
  mkdirSync('out/panel-screens',{recursive:true});
  for(const width of [320,390,1280]){
   await page.setViewportSize({width,height:900});
-  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,cols:getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').length}));
-  if(geometry.overflow||geometry.cols!==(width<851?1:2))throw Error('Panel layout overflow or invalid columns at '+width+': '+JSON.stringify(geometry));
+  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,buttons:[...document.querySelectorAll('button')].filter(el=>el.getBoundingClientRect().height>0).map(el=>Math.round(el.getBoundingClientRect().height)),order:['overview','productWork','technicalDetails'].map(id=>document.getElementById(id).getBoundingClientRect().top)}));
+  if(geometry.overflow||geometry.buttons.some(h=>h<48)||geometry.order.some((v,i)=>i&&v<=geometry.order[i-1]))throw Error('Product layout overflow, tiny control or invalid block order at '+width+': '+JSON.stringify(geometry));
   if(width!==320)await page.screenshot({path:'out/panel-screens/panel-'+width+'.png',fullPage:true});
  }
  await page.evaluate(()=>document.documentElement.classList.add('gda-native'));
- if(await page.locator('header').isVisible()||await page.locator('#loginBox').isVisible()||await page.locator('#rememberedBox').isVisible()||!await page.locator('#refresh').isVisible())throw Error('Embedded UI duplicates chrome or hides useful refresh');
+ if(await page.locator('header').isVisible()||await page.locator('footer').isVisible()||await page.locator('#loginBox').isVisible()||await page.locator('#rememberedBox').isVisible()||!await page.locator('#refresh').isVisible()||!await page.locator('#newTask').isVisible())throw Error('Embedded UI duplicates chrome or hides useful refresh');
  await page.evaluate(()=>document.documentElement.classList.remove('gda-native'));
  console.log('PASS real Chromium narrow/mobile/desktop layout and embedded chrome');
 
- await page.locator('#panelLogout').click();await page.locator('#loginBox').waitFor({state:'visible'});if(await page.locator('#qualityMetrics strong').count()||await page.locator('#qualitySample').textContent()!=='Giriş gerekli.')throw Error('Private quality metrics survived logout');await page.reload();await page.locator('#loginBox').waitFor({state:'visible'});
+ await page.locator('#technicalDetails>summary').click();await page.locator('#panelLogout').click();await page.locator('#loginBox').waitFor({state:'visible'});if(await page.locator('#qualityMetrics strong').count()||await page.locator('#qualitySample').textContent()!=='Giriş gerekli.')throw Error('Private quality metrics survived logout');await page.reload();await page.locator('#loginBox').waitFor({state:'visible'});
  if(sql.prepare('SELECT COUNT(*) n FROM panel_sessions').get().n!==0)throw Error('session not revoked');
  if(errors.length)throw Error(errors.join('\n'));
  console.log('PASS Chromium real cookie login, raw key cleared, reload auto-login, logout revoked session and stays logged out');

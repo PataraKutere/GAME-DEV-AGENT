@@ -6,10 +6,15 @@ import {panel} from '../cloud/panel.mjs';
 const script=panel.split('<script type="module">')[1].split('</script>')[0];
 test('console preserves native controls and valid embedded JS',()=>{
  assert.doesNotThrow(()=>new vm.Script(script));
- for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion']){
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion','newTask','createTask','overview','productWork','activeStage','latestApkRows','technicalDetails','qualityDetails']){
   assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
  }
  assert.match(panel,/name="viewport"/);
+ assert.match(panel,/<details class="card" id="technicalDetails">/);
+ assert.match(panel,/<details class="separator" id="qualityDetails">/);
+ assert.match(panel,/<details id="createTask" hidden>/);
+ assert.match(panel,/<footer><span id="liveVersion"/);
+ assert.match(panel,/button,\.compact,a\.control\{min-height:48px\}/);
  assert.doesNotMatch(script,/\.innerHTML\s*=/);
 });
 
@@ -30,9 +35,13 @@ test('console renders actual progress/version and sends only explicit repair and
  const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',failed='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',quota='cccccccc-cccc-4ccc-8ccc-cccccccccccc',verified='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
  const run='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/123';
  const jobs=[{id,engine:'godot',status:'running',idea:'Actual task',created:'2026-12-24',run_url:run,agent_progress_json:JSON.stringify({phase:'coding',planned:4,completed:1,title:'Real code edit',attempt:2,updated_at:'2026-12-24T09:00:00Z'}),progress_json:JSON.stringify({completed:2,total:5,steps:[{name:'verify',status:'in_progress',steps:[{name:'Android build',status:'in_progress'}]}]})},{id:failed,engine:'godot',status:'failed',idea:'Repair task',created:'2026-12-24',run_url:run},{id:quota,engine:'godot',status:'waiting_quota',idea:'Resume task',created:'2026-12-24',run_url:run},{id:verified,engine:'godot',status:'verified',idea:'Verified standalone game',created:'2026-12-24',run_url:'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/567'}];
- const requests=[];let createCalls=0;
+ const requests=[];let createCalls=0;const copies=[],downloads=[];
+ const zip=Uint8Array.from([80,75,3,4,0,1,2,3]);const zipHash=Buffer.from(await crypto.subtle.digest('SHA-256',zip)).toString('hex');let downloadMode='ok';
  const replies={'/health':{version:'0.2.7',configured:true,dispatch:true,runner:true},'/api/session':{authenticated:true},'/api/jobs?view=panel':{jobs:jobs.filter(j=>j.status!=='failed'),archive:jobs.filter(j=>j.status==='failed')},'/api/summary?view=panel':{counts:jobs.map(j=>({status:j.status,count:1}))},'/api/projects':{projects:[]},'/api/provider-readiness':{available:false},'/api/quality-metrics':{sample_size:0,first_pass_rate:null,early_stops:null,avg_repairs:null},'/api/session/logout':{authenticated:false}};
- const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser'},document:{getElementById:id=>ids[id],createElement:tag=>new Element(tag),addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path.endsWith('/cancel')&&opts.method==='POST'){const job=jobs.find(j=>path.includes(j.id));job.status='cancel_requested';job.cancel_requested_at=1;return Response.json({status:'cancel_requested'},{status:202});}if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}if(path==='/api/jobs?view=panel'){const archived=j=>['failed','cancelled','cancel_requested'].includes(j.status);return Response.json({jobs:jobs.filter(j=>!archived(j)),archive:jobs.filter(archived)});}if(path==='/api/summary?view=panel')return Response.json({counts:jobs.map(j=>({status:j.status,count:1}))});return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
+ const ctx=vm.createContext({console,crypto,Date,URL,Blob,Response,TextEncoder,Option:class extends Element{constructor(label,value){super('option');this.textContent=label;this.value=value;}},navigator:{userAgent:'fixture browser',clipboard:{writeText:async v=>copies.push(v)}},document:{getElementById:id=>ids[id],createElement:tag=>{const e=new Element(tag);e.click=()=>downloads.push(e.download);e.remove=()=>{};return e;},addEventListener(){},body:new Element('body')},setInterval(){},setTimeout(){},fetch:async(path,opts={})=>{requests.push({path,opts});if(path.endsWith('/artifact-download')){
+ const hash=path.includes('/acceptance-apks/')?'b'.repeat(64):'a'.repeat(64);
+ return new Response(zip,{status:200,headers:{'Content-Type':'application/zip','X-GDA-Artifact-Bytes':String(zip.length),'X-GDA-Artifact-Sha256':downloadMode==='bad-hash'?'c'.repeat(64):zipHash,'X-GDA-APK-Sha256':hash,'X-GDA-APK-Bytes':downloadMode==='bad-size'?'9':'1048576','X-GDA-Run-Attempt':'1','Content-Disposition':'attachment; filename="gda-verified-123.zip"'}});
+ }if(path.endsWith('/cancel')&&opts.method==='POST'){const job=jobs.find(j=>path.includes(j.id));job.status='cancel_requested';job.cancel_requested_at=1;return Response.json({status:'cancel_requested'},{status:202});}if(path==='/api/jobs'&&opts.method==='POST'){createCalls++;return createCalls===1?Response.json({error:'uncertain dispatch'},{status:502}):Response.json({dispatched:true,id:'new-fixture-id',existing:true});}if(path==='/api/jobs?view=panel'){const archived=j=>['failed','cancelled','cancel_requested'].includes(j.status);return Response.json({jobs:jobs.filter(j=>!archived(j)),archive:jobs.filter(archived)});}if(path==='/api/summary?view=panel')return Response.json({counts:jobs.map(j=>({status:j.status,count:1}))});return Response.json(replies[path]||{dispatched:true,id:'new-fixture-id'});}});
  new vm.Script(script).runInContext(ctx);
  // Let remembered-session lookup and initial refresh settle.
  await new Promise(resolve=>setTimeout(resolve,30));
@@ -43,6 +52,42 @@ test('console renders actual progress/version and sends only explicit repair and
  await ids.refresh.onclick();
  assert.deepEqual(ids.qualityMetrics.children.map(x=>x.children[0].textContent),['33.33%','1','0.67']);
  assert.equal(ids.rememberedBox.hidden,false);assert.equal(ids.loginBox.hidden,true);
+ assert.match(ids.summary.textContent,/aktif.*bekliyor.*hazır/);
+ const hash='a'.repeat(64);
+ assert.match(ids.latestApkRows.children[0].textContent,/bulunamadı/);
+ // Explicit gated job proof and actual hash copy; no raw hash in product card.
+ const verifiedJob=jobs.find(j=>j.id===verified);
+ Object.assign(verifiedJob,{gate_verified:true,gate_apk_sha256:hash,gate_apk_bytes:1048576,gate_run_attempt:1,gate_verified_at:'2026-12-24T10:00:00Z'});
+ await ids.refresh.onclick();
+ const flatten=node=>[node,...node.children.flatMap(flatten)];
+ assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='Doğrulandı'));
+ assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
+ assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent.includes(hash)));
+ await flatten(ids.latestApkRows).find(n=>n.textContent==='Hash Kopyala').onclick();
+ assert.equal(copies.at(-1),hash);
+ await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ assert.equal(downloads.at(-1),'gda-verified-123.zip');
+ assert.match(ids.message.textContent,/Doğrulanmış ZIP indirildi/);
+ const downloadCount=downloads.length;
+ downloadMode='bad-size';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/APK doğrulama kaydı değişti/);
+ downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();
+ assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/Arşiv SHA-256 özeti eşleşmiyor/);
+ downloadMode='ok';
+ assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
+ // Proof withdrawn: no APK controls even though job is verified as a source.
+ verifiedJob.gate_verified=false;await ids.refresh.onclick();
+ assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
+ replies['/api/acceptance-apks']={acceptances:[{scope:'isolated_acceptance',status:'verified',run_id:'123',run_url:run,title:'NEON ÇEKİRDEK',verified_at:'2026-12-24T12:00:00Z',apk_sha256:'b'.repeat(64),apk_bytes:1048576,archive_sha256:zipHash,archive_bytes:zip.length}]};
+ await ids.acceptanceRefresh.onclick();
+ assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='NEON ÇEKİRDEK'));
+ await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();assert.equal(downloads.length,downloadCount+1);
+ downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.textContent==='İndir').onclick();assert.equal(downloads.length,downloadCount+1);
+ downloadMode='ok';replies['/api/acceptance-apks']={acceptances:[]};await ids.acceptanceRefresh.onclick();
+ assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
+ assert.ok(flatten(ids.activeStage).some(n=>n.tag==='progress'));
+ ids.newTask.onclick();assert.equal(ids.createTask.open,true);assert.equal(ids.createTask.hidden,false);
+ ids.newTask.onclick();assert.equal(ids.createTask.hidden,true);
  const all=node=>[node,...node.children.flatMap(all)];
  const progress=all(ids.jobs).find(n=>n.tag==='progress');assert.equal(progress.value,2);assert.equal(progress.max,5);
  assert.ok(all(ids.jobs).some(n=>n.textContent==='1 / 4 kod adımı statik kontrolden geçti (oynanış değil)'));
