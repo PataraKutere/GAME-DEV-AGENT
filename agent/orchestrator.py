@@ -250,8 +250,19 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     prefer_compact=True
                     prepared=compact_edits.prepare(root,task,idea,error,limit=6500 if attempt<2 else 4000)
                     context=prepared["context"]
-                    reply=provider.ask("code",compact_edits.SYSTEM+(" "+GODOT4_GUIDE if creator else ""),compact_edits.prompt(prepared,task,idea,error,inventory(root,40),source_symbols(root,task["acceptance"],task["files"],900)),schema=compact_edits.SCHEMA)
-                    edits=compact_edits.resolve_ranges(decode(reply),prepared)
+                    resources=inventory(root,40)
+                    symbols=source_symbols(root,task["acceptance"],task["files"],900)
+                    # A real 7B run exhausted all three retries selecting
+                    # nonexistent line numbers. Change the representation
+                    # after the first addressing failure, not the scope.
+                    anchored=creator and any(term in " ".join(f["error"] for f in failures).lower() for term in ("compact range","compact line range","anchor id","overlapping compact","block missing or ambiguous"))
+                    if anchored:
+                        options=compact_edits.anchor_options(prepared)
+                        reply=provider.ask("code",compact_edits.ANCHOR_SYSTEM+" "+GODOT4_GUIDE,compact_edits.anchor_prompt(prepared,options,task,idea,error,resources,symbols),schema=compact_edits.anchor_schema(options))
+                        edits=compact_edits.resolve_anchors(decode(reply),prepared,options)
+                    else:
+                        reply=provider.ask("code",compact_edits.SYSTEM+(" "+GODOT4_GUIDE if creator else ""),compact_edits.prompt(prepared,task,idea,error,resources,symbols),schema=compact_edits.range_schema(prepared) if creator else compact_edits.SCHEMA)
+                        edits=compact_edits.resolve_ranges(decode(reply),prepared)
                 else:
                     context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
                     context["tree"]=list(task["files"])

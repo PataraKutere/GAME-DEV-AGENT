@@ -11,7 +11,7 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Validate model-author patches with actual isolated Godot compiler before commit'
+    if: github.event.head_commit.message == 'Constrain visible source edits and recover invalid model addresses'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event.repository.visibility == 'public' && 360 || 20 }}
     steps:

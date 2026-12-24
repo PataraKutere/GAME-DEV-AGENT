@@ -1,7 +1,7 @@
 import json,tempfile,unittest
 from pathlib import Path
 from unittest.mock import Mock,patch
-from agent.compact_edits import prepare,resolve_ranges,SCHEMA
+from agent.compact_edits import prepare,resolve_ranges,SCHEMA,range_schema,anchor_options,anchor_schema,resolve_anchors,anchor_prompt
 from agent.orchestrator import develop,git
 from agent.providers import QuotaDeferred
 
@@ -64,3 +64,18 @@ class CompactTests(unittest.TestCase):
         # Reject even a range whose individual lines are visible in different windows.
         p["bounds"]=[(1,2),(3,4)]
         with self.assertRaisesRegex(ValueError,"visible"):resolve_ranges({"edits":[{"start":2,"end":3,"new":"var score=1"}]},p)
+
+    def test_number_grammar_and_anchors_never_expand_visible_scope(self):
+        p=prepare(self.root,TASK,"Double score","")
+        self.assertEqual(range_schema(p)["properties"]["edits"]["items"]["properties"]["start"]["enum"],[1,2,3,4])
+        self.assertNotIn("enum",SCHEMA["properties"]["edits"]["items"]["properties"]["start"])
+        options=anchor_options(p)
+        self.assertIn("L4",options)
+        self.assertIn("F3",options)
+        self.assertEqual(anchor_schema(options)["properties"]["edits"]["items"]["properties"]["anchor"]["enum"],list(options))
+        self.assertEqual(resolve_anchors({"edits":[{"anchor":"L4","new":"score+=2"}]},p,options)[0]["new"],"\tscore+=2\n")
+        for ids in (["L99"],["L4","F3"],["L4","L4"]):
+            with self.assertRaises(ValueError):
+                resolve_anchors({"edits":[{"anchor":i,"new":"score+=2"} for i in ids]},p,options)
+        with self.assertRaisesRegex(ValueError,"requested 4-9"):
+            resolve_ranges({"edits":[{"start":4,"end":9,"new":"score+=2"}]},p)

@@ -175,6 +175,34 @@ class Creator3DTests(unittest.TestCase):
         rows=json.loads(report.read_text())
         self.assertEqual([x["edit_mode"] for x in rows],["creator_new_module","compact_ranges"])
         self.assertEqual(rows[0]["attempt"],2)
+    def test_invalid_visible_address_retries_using_anchored_source(self):
+        from unittest.mock import patch
+        from agent.orchestrator import develop,git
+        import json
+        root=self.root
+        self.set_source(FIXTURE)
+        for args in (("init","-q"),("config","user.name","Fixture"),("config","user.email","fixture@localhost"),("add","."),("commit","-qm","base")):git(root,*args)
+        task={"title":"Movement speed","acceptance":"Increase speed","files":["src/main.gd"]}
+        line=next(i for i,t in enumerate(FIXTURE.splitlines(),1) if "actor.velocity =" in t)
+        replacement=FIXTURE.splitlines()[line-1].replace("4.0","5.0")
+        calls=[]
+        class Provider:
+            response_metadata=[]
+            def ask(self,role,system,prompt,**kw):
+                data=json.loads(prompt)
+                calls.append((data,kw["schema"]))
+                if len(calls)==1:
+                    return json.dumps({"edits":[{"start":900,"end":900,"new":"not a real line"}]})
+                assert any(x["id"]==f"L{line}" for x in data["allowed_anchors"])
+                return json.dumps({"edits":[{"anchor":f"L{line}","new":replacement}]})
+        report=root.parent/"report.json"
+        with patch("agent.orchestrator.plan",return_value=[task]):
+            self.assertTrue(develop(Provider(),root,"Develop original game","godot",report))
+        self.assertEqual(len(calls),2)
+        self.assertIn("requested 900-900",calls[1][0]["previous_error"])
+        self.assertIn("* 5.0",(root/"src/main.gd").read_text())
+        self.assertEqual(json.loads(report.read_text())[0]["attempt"],2)
+
     def test_patch_allows_creator_gdscript_not_locked_config_only(self):
         subprocess.run(["git","init","-q",str(self.root)],check=True)
         original=(self.root/"src/main.gd").read_text()
