@@ -10,12 +10,15 @@ sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 emu="$ANDROID_HOME/emulator/emulator"
 adb="$ANDROID_HOME/platform-tools/adb"
-test -x "$sdkmanager" && test -x "$avdmanager" && test -x "$emu" && test -x "$adb"
+test -x "$sdkmanager"
+test -x "$avdmanager"
 test -e /dev/kvm
 sudo chmod 666 /dev/kvm
-"$emu" -accel-check
 image='system-images;android-36;google_apis;x86_64'
-timeout 300 "$sdkmanager" --install "$image" >"$logdir/sdkmanager.log" 2>&1
+timeout 300 "$sdkmanager" --install emulator platform-tools "$image" >"$logdir/sdkmanager.log" 2>&1
+test -x "$emu"
+test -x "$adb"
+"$emu" -accel-check
 printf 'no\n' | "$avdmanager" create avd -n gda_api36 -k "$image" --force
 "$emu" -avd gda_api36 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$logdir/emulator.log" 2>&1 &
 pid=$!

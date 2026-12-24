@@ -4,6 +4,12 @@ from .context import resolve
 def apply_blocks(root, edits, scope):
     """Exact, unique block replacement; git apply validates the resulting unified diff."""
     if not isinstance(edits,list) or not 1<=len(edits)<=12: raise ValueError("Invalid edits")
+    # git apply from a nested working directory can silently skip all hunks.
+    from pathlib import Path
+    root=Path(root).resolve()
+    top=subprocess.run(["git","rev-parse","--show-toplevel"],cwd=root,capture_output=True,text=True)
+    if top.returncode==0 and Path(top.stdout.strip()).resolve()!=root:
+        raise ValueError("Game source must be isolated from its parent Git workspace")
     originals, updates = {}, {}
     for edit in edits:
         if not isinstance(edit, dict) or set(edit) != {"path","old","new"}: raise ValueError("Invalid edit schema")
@@ -41,6 +47,10 @@ def apply_blocks(root, edits, scope):
     for args in (["--check"],[]):
         r=subprocess.run(["git","apply",*args,"-"],cwd=root,input=patch,capture_output=True)
         if r.returncode: raise ValueError(r.stderr.decode(errors="replace"))
+    for name,expected in updates.items():
+        actual=resolve(root,name)
+        if not actual.is_file() or actual.read_text()!=expected:
+            raise ValueError("Git reported success but exact source postcondition failed")
     return patch.decode(errors="replace")
 
 def resolve_indexed_edits(edits, blocks):

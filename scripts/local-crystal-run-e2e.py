@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import subprocess
 from pathlib import Path
 from agent.local_cpu import LocalCpuProvider, MODEL
 from agent.planner import plan, decode
@@ -20,6 +21,7 @@ def main():
     a=p.parse_args()
     root=a.root.resolve()
     verify_receipt(root,"godot")
+    subprocess.run(["git","init","-q",str(root)],check=True)
     before=snapshot(root)
     original=(root/FILE).read_text()
     if 'score_label.text = "Score: 0"' not in original or 'score_label.text = "Finished! Score: %d" % score' not in original:
