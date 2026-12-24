@@ -253,6 +253,24 @@ async function resumeQuotaJob(env,row,b){
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Devam isteği zaten kaydedildi'},409);}
  return dispatch(env,id,inputs);
 }
+// One explicit, durable request per existing user job; never scan arbitrary quota jobs.
+async function processResumeRequest(env){
+ if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return;
+ const entry=await env.DB.prepare("SELECT job_id,request_id FROM job_resume_requests WHERE state='pending' ORDER BY created LIMIT 1").first();
+ if(!entry)return;
+ const claimed=await env.DB.prepare("UPDATE job_resume_requests SET state='claimed' WHERE job_id=? AND state='pending'").bind(entry.job_id).run();
+ if(!claimed.meta.changes)return;
+ try{
+  const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(entry.job_id).first();
+  const result=await resumeQuotaJob(env,row,{request_id:entry.request_id});
+  const body=await result.json();
+  const sent=result.ok&&body.dispatched===true;
+  await env.DB.prepare("UPDATE job_resume_requests SET state=?,detail=? WHERE job_id=? AND state='claimed'").bind(sent?'sent':'blocked',sent?'Doğrulanmış kaynak devamı GitHub’a gönderildi':short(body.error||'Başlatma doğrulanamadı',300),entry.job_id).run();
+ }catch{
+  // A crash after dispatch is ambiguous: never resend automatically.
+  await env.DB.prepare("UPDATE job_resume_requests SET state='blocked',detail=? WHERE job_id=? AND state='claimed'").bind('Devam durumu belirsiz; çalışma eşitlemesi gerekli',entry.job_id).run();
+ }
+}
 async function jobArtifactDownload(env,id){
  const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(!row)return json({error:'Görev bulunamadı'},404);
@@ -336,11 +354,11 @@ async function authorized(request,secret){
  const b=await crypto.subtle.digest('SHA-256',enc.encode('Bearer '+secret));
  let n=0;const aa=new Uint8Array(a),bb=new Uint8Array(b);for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;
 }
-export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(requestBindings(env)));},async fetch(request,bindings){
+export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil(Promise.allSettled([syncPending(config),processResumeRequest(config)]));},async fetch(request,bindings){
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.8',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.9',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);

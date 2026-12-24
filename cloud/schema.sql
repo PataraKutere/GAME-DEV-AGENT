@@ -56,3 +56,11 @@ CREATE TABLE IF NOT EXISTS panel_sessions (
  expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS panel_sessions_expiry ON panel_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS job_resume_requests (
+ job_id TEXT PRIMARY KEY,
+ request_id TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','claimed','sent','blocked')),
+ created TEXT NOT NULL DEFAULT (datetime('now')),
+ detail TEXT
+);

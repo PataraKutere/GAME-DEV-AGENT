@@ -443,3 +443,23 @@ test('legacy Android bearer login remains working; a WebView cannot create a coo
  assert.equal(login.status,409);assert.equal(sql.prepare('SELECT COUNT(*) n FROM panel_sessions').get().n,0);
  assert.equal((await worker.fetch(req('/api/jobs'),env)).status,200);
 });
+test('explicit durable resume request is processed by cron just once without spending on unrelated jobs',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),other=crypto.randomUUID(),next=crypto.randomUUID(),rid='9968';
+ for(const key of [id,other])sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json) VALUES(?,?,'godot','waiting_quota',?,?)").run(key,'A real user game request',uiRun+rid,JSON.stringify({idea:'A real user game request',engine:'godot'}));
+ sql.prepare('INSERT INTO job_resume_requests(job_id,request_id) VALUES(?,?)').run(id,next);
+ let dispatches=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  // Cron may also sync the new child, but cannot dispatch a different job.
+  if(url.endsWith('/dispatches')){dispatches++;const body=JSON.parse(o.body);assert.equal(body.inputs.job_id,next);assert.equal(body.inputs.resume_mode,'resume_tasks');assert.equal(body.inputs.publish_apk,'false');return new Response(null,{status:204});}
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure',steps:[{name:'Record quota deferred',conclusion:'success'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{id:123,name:'generated-source',expired:false,size_in_bytes:50,workflow_run:{id:Number(rid)}}]});
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:[]});
+  throw Error('unexpected '+url);
+ });
+ const run=()=>{let pending;worker.scheduled({},env,{waitUntil(p){pending=p}});return pending;};
+ await Promise.all([run(),run()]);await run();
+ assert.equal(dispatches,1);assert.equal(sql.prepare('SELECT state FROM job_resume_requests WHERE job_id=?').get(id).state,'sent');
+ assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(id).recovered_by,next);
+ assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(other).recovered_by,null);
+});
