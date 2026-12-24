@@ -51,8 +51,17 @@ if [ -n "${GDA_LEGACY_APK:-}" ]; then
   "$adb" install -t "$GDA_LEGACY_APK" | tee "$logdir/legacy-install.txt" | grep -qx Success
   "$adb" shell pm path com.patarakutere.gamedevagent | tee "$logdir/legacy-before.txt" | grep -q '^package:'
 fi
+install_args=(-t)
+if [ -n "${GDA_PREVIOUS_APK:-}" ]; then
+  "$adb" install -t "$GDA_PREVIOUS_APK" | tee "$logdir/previous-install.txt" | grep -qx Success
+  "$adb" shell dumpsys package "$package" > "$logdir/previous-metadata.txt"
+  grep -F "versionName=${GDA_PREVIOUS_VERSION:?}" "$logdir/previous-metadata.txt"
+  grep -E '^[[:space:]]+firstInstallTime=' "$logdir/previous-metadata.txt" | head -1 > "$logdir/previous-install-time.txt"
+  test -s "$logdir/previous-install-time.txt"
+  install_args=(-r -t)
+fi
 set +e
-"$adb" install -t "$apk" 2>&1 | tee "$logdir/install.txt"
+"$adb" install "${install_args[@]}" "$apk" 2>&1 | tee "$logdir/install.txt"
 status=${PIPESTATUS[0]}
 set -e
 if [ "$status" -ne 0 ]; then
@@ -69,6 +78,12 @@ if [ -n "${GDA_LEGACY_APK:-}" ]; then
   cmp "$logdir/legacy-before.txt" "$logdir/legacy-after.txt"
   echo 'PASS old package remains installed alongside the new package'
 fi
+if [ -n "${GDA_PREVIOUS_APK:-}" ]; then
+  "$adb" shell dumpsys package "$package" > "$logdir/upgraded-metadata.txt"
+  grep -E '^[[:space:]]+firstInstallTime=' "$logdir/upgraded-metadata.txt" | head -1 > "$logdir/upgraded-install-time.txt"
+  cmp "$logdir/previous-install-time.txt" "$logdir/upgraded-install-time.txt"
+  echo 'PASS previous stable package updated in place with same fixture certificate'
+fi
 if [ "${GDA_CHECK_REINSTALL:-0}" = 1 ]; then
   "$adb" install -r -t "$apk" | tee "$logdir/reinstall.txt" | grep -qx Success
   echo 'PASS reinstall with identical package and certificate'
@@ -82,13 +97,31 @@ if grep -Fq "Process: $package," "$logdir/runtime-logcat.txt"; then echo "Game r
 if [ -n "$expected_version" ]; then
   "$adb" shell dumpsys package "$package" > "$logdir/package-metadata.txt"
   grep -F "versionName=$expected_version" "$logdir/package-metadata.txt"
-  # Agent version header and signed-out entry are actual native UI evidence;
+  # Agent version footer and signed-out entry are actual native UI evidence;
   # never enter a real panel access key or touch user jobs in smoke testing.
   "$adb" shell uiautomator dump /sdcard/gda-smoke.xml
   "$adb" pull /sdcard/gda-smoke.xml "$logdir/ui.xml" >/dev/null
   grep -F "APK $expected_version" "$logdir/ui.xml" >/dev/null
   grep -F "Güvenli giriş" "$logdir/ui.xml" >/dev/null
   if [[ -n "$expected_label" ]]; then grep -F "$expected_label" "$logdir/ui.xml" >/dev/null; fi
-  echo "PASS native APK version header and signed-out UI verified on API 36 emulator."
+  if [ "$expected_version" = 0.2.2 ]; then
+    "$adb" shell wm density > "$logdir/density.txt"
+    python3 - "$logdir/ui.xml" "$logdir/density.txt" <<'PYUI'
+import re,sys,xml.etree.ElementTree as E
+root=E.parse(sys.argv[1])
+density=int(re.findall(r"\d+",open(sys.argv[2]).read())[-1])
+def box(node):return list(map(int,re.findall(r"\d+",node.get("bounds",""))))
+footer=next(n for n in root.iter("node") if n.get("content-desc","").startswith("Uygulama alt bilgisi:"))
+login=next(n for n in root.iter("node") if n.get("text")=="Güvenli giriş")
+assert "Pages / Worker" in footer.get("text","") or "Pages / Worker" in footer.get("content-desc","")
+assert box(footer)[1]>=box(login)[3], "Version must be in footer, below primary login"
+for node in root.iter("node"):
+    if node.get("class")=="android.widget.Button" and node.get("clickable")=="true":
+        x1,y1,x2,y2=box(node)
+        assert y2-y1+1>=48*density/160, ("Touch control shorter than 48dp",node.get("text"),box(node),density)
+print("PASS footer position and visible native minimum touch heights")
+PYUI
+  fi
+  echo "PASS native APK version footer and signed-out UI verified on API 36 emulator."
 fi
 echo "PASS exact existing APK was installed and launched on Android API 36 emulator (not a physical phone)."

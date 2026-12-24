@@ -17,6 +17,29 @@ final class NativePolicy {
   String projectName=compact(project,35),date=compact(created,20);
   return title+"\n"+(projectName.isEmpty()?"":projectName+" · ")+kind+(date.isEmpty()?"":" · "+date);
  }
+ static String apkTitle(String idea,String id){
+  String title=compact(idea==null?"":idea.replaceAll("(?i)[a-f0-9]{64}","…"),90);
+  return title.isEmpty()?(isJobId(id)?"Görev "+id.substring(0,8):"APK"):title;
+ }
+ // Use server timestamps for ordering, not a fabricated local date. Accept only canonical
+ // date/time shapes; do not display arbitrary user-controlled strings from a timestamp.
+ static String apkDateKey(String value){
+  if(value==null)return "";
+  java.util.regex.Matcher m=java.util.regex.Pattern.compile("([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))(?:[ T]([01][0-9]|2[0-3]):([0-5][0-9])(?::([0-5][0-9])(?:[.]([0-9]{1,9}))?)?Z?)?").matcher(value);
+  if(!m.matches())return "";
+  String fractional=m.group(5)==null?"":m.group(5);
+  return m.group(1)+"T"+(m.group(2)==null?"00":m.group(2))+":"+(m.group(3)==null?"00":m.group(3))+":"+(m.group(4)==null?"00":m.group(4))+"."+(fractional+"000000000").substring(0,9);
+ }
+ static String apkDate(String value){
+  String key=apkDateKey(value);if(key.isEmpty())return "Tarih belirtilmedi";
+  return key.substring(8,10)+"."+key.substring(5,7)+"."+key.substring(0,4);
+ }
+ static String apkSize(long bytes){
+  if(bytes<=0)return "Boyut belirtilmedi";
+  if(bytes<1000)return bytes+" B";
+  if(bytes<1000000)return String.format(java.util.Locale.forLanguageTag("tr-TR"),"%.1f KB",bytes/1000.0);
+  return String.format(java.util.Locale.forLanguageTag("tr-TR"),"%.1f MB",bytes/1000000.0);
+ }
  static boolean isAcceptanceRun(String run){return "51589728319".equals(run);}
  static boolean isAcceptanceArtifact(String run,String url){return isAcceptanceRun(run)&&("https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+run+"/artifacts/17768779260").equals(url);}
  static boolean isJobId(String s){return s!=null&&s.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}

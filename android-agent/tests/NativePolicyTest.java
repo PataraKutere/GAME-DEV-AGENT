@@ -40,6 +40,13 @@ public class NativePolicyTest {
   check(NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.apk"));check(!NativePolicy.isCacheName("../evil.apk"));check(!NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.part"));
   String acceptedRun="51589728319",acceptedUrl=prefix+"/actions/runs/"+acceptedRun+"/artifacts/17768779260";
   check(NativePolicy.isAcceptanceRun(acceptedRun));check(NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl));check(!NativePolicy.isAcceptanceArtifact("12",acceptedUrl));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl+"?x=1"));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("17768779260","99")));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("github.com","github.com.evil.test")));
+  check(NativePolicy.apkTitle("Oyun "+hash,"").equals("Oyun …"));
+  check(!NativePolicy.apkTitle("APK "+hash.toUpperCase(),"").contains(hash.toUpperCase()));check(NativePolicy.apkTitle("","00000000-0000-0000-0000-000000000000").equals("Görev 00000000"));
+  check(NativePolicy.apkDate("2026-12-24T10:30:00Z").equals("24.12.2026"));check(NativePolicy.apkDate("2026-12-24 10:30:00").equals("24.12.2026"));
+  check(NativePolicy.apkDate("2026-12-24T10:30:00.125Z").equals("24.12.2026"));check(NativePolicy.apkDate("bad "+hash).equals("Tarih belirtilmedi"));check(NativePolicy.apkDate("2026-99-00").equals("Tarih belirtilmedi"));check(NativePolicy.apkDate(null).equals("Tarih belirtilmedi"));
+  check(NativePolicy.apkDateKey("2026-12-24T10:30:00.5Z").compareTo(NativePolicy.apkDateKey("2026-12-24T10:30:00Z"))>0);
+  check(NativePolicy.apkDateKey("2026-12-24 10:31:00").compareTo(NativePolicy.apkDateKey("2026-12-24T10:30:59Z"))>0);
+  check(NativePolicy.apkSize(27632972).equals("27,6 MB"));check(NativePolicy.apkSize(1234).equals("1,2 KB"));check(NativePolicy.apkSize(123).equals("123 B"));check(NativePolicy.apkSize(0).equals("Boyut belirtilmedi"));
   System.out.println("NativePolicy "+passes+" assertions passed.");
  }
 }

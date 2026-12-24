@@ -54,10 +54,9 @@ public class MainActivity extends Activity {
   TextView title=new TextView(this);title.setText("DemirGame");title.setTextColor(TEXT);title.setTextSize(19);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
   bar.addView(title,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
   resultsButton=toolButton("APK'lar",true);resultsButton.setContentDescription("Doğrulanmış APK sonuçları");resultsButton.setOnClickListener(v->{if(pendingApk!=null&&pendingApk.file.isFile())offerInstall(pendingApk);else showResults();});
-  settingsButton=toolButton("⋮",false);settingsButton.setContentDescription("Uygulama ayarları ve çıkış");settingsButton.setOnClickListener(v->showSettings());settingsButton.setTextSize(24);settingsButton.setMinWidth(dp(48));
+  settingsButton=toolButton("Ayarlar",false);settingsButton.setContentDescription("Uygulama ayarları ve çıkış");settingsButton.setOnClickListener(v->showSettings());
   bar.addView(resultsButton,new LinearLayout.LayoutParams(-2,dp(48)));LinearLayout.LayoutParams settingsLayout=new LinearLayout.LayoutParams(-2,dp(48));settingsLayout.setMarginStart(dp(6));bar.addView(settingsButton,settingsLayout);
   header.addView(bar);
-  versions=new TextView(this);versions.setTextSize(12);versions.setTextColor(MUTED);header.addView(versions);renderVersions();
   status=new TextView(this);status.setTextSize(13);status.setTextColor(ACCENT);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
   LinearLayout.LayoutParams stateLayout=new LinearLayout.LayoutParams(-1,-2);stateLayout.topMargin=dp(4);header.addView(status,stateLayout);
   frame.addView(header);
@@ -68,6 +67,9 @@ public class MainActivity extends Activity {
   TextView hint=new TextView(this);hint.setText("Görevlerini, projelerini ve doğrulanmış APK'larını görmek için güvenli giriş yap.");hint.setTextColor(MUTED);hint.setTextSize(15);hint.setPadding(0,dp(10),0,dp(18));signedOut.addView(hint);
   loginButton=toolButton("Güvenli giriş",true);loginButton.setOnClickListener(v->login());signedOut.addView(loginButton,new LinearLayout.LayoutParams(-1,-2));
   content.addView(signedOut,new android.widget.FrameLayout.LayoutParams(-1,-1));
+  // Live version is a quiet native footer rather than a duplicate dashboard heading.
+  versions=new TextView(this);versions.setTextSize(12);versions.setTextColor(MUTED);versions.setGravity(Gravity.CENTER);versions.setBackgroundColor(SURFACE);versions.setPadding(dp(10),dp(7),dp(10),dp(7));
+  versions.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);frame.addView(versions,new LinearLayout.LayoutParams(-1,-2));renderVersions();
   setContentView(frame);setStatus("Giriş bekleniyor");refreshAgentVersion();
   // Explicit edge-to-edge insets for Android 15/16, including gesture navigation, cutouts and IME.
   if(Build.VERSION.SDK_INT>=30){frame.setOnApplyWindowInsetsListener((view,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout()|android.view.WindowInsets.Type.ime());view.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;});frame.requestApplyInsets();}
@@ -100,7 +102,7 @@ public class MainActivity extends Activity {
   Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(14);b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(dp(48));b.setMinimumWidth(dp(48));b.setPadding(dp(10),0,dp(10),0);
   int fill=primary?ACCENT:0xff26364a,ink=primary?0xff072622:TEXT;b.setTextColor(ink);GradientDrawable bg=new GradientDrawable();bg.setColor(fill);bg.setCornerRadius(dp(10));b.setBackground(new RippleDrawable(ColorStateList.valueOf(primary?0x40000000:0x40ffffff),bg,null));return b;
  }
- private void renderVersions(){versions.setText("APK "+apkVersion+"  ·  Ajan "+agentVersion);}
+ private void renderVersions(){versions.setText("APK "+apkVersion+"  ·  Ajan "+agentVersion+"  ·  Pages / Worker");versions.setContentDescription("Uygulama alt bilgisi: "+versions.getText());}
  private void refreshAgentVersion(){
   agentVersion="kontrol ediliyor";renderVersions();
   healthNetwork.execute(()->{String label;try{label=AgentSession.healthVersion();}catch(Exception e){label="doğrulanamadı";}final String actual=label;runOnUiThread(()->{if(!destroyed){agentVersion=actual;renderVersions();}});});
@@ -111,6 +113,7 @@ public class MainActivity extends Activity {
   web.setVisibility(signedIn?View.VISIBLE:View.GONE);signedOut.setVisibility(signedIn?View.GONE:View.VISIBLE);
   resultsButton.setVisibility(signedIn?View.VISIBLE:View.GONE);settingsButton.setVisibility(signedIn?View.VISIBLE:View.GONE);
   loginButton.setEnabled(!authenticating);loginButton.setText(authenticating?"Giriş doğrulanıyor…":"Güvenli giriş");
+  String message=status.getText().toString();status.setVisibility(signedIn&&("Giriş doğrulandı".equals(message)||"Doğrulanmış sonuçlar hazır".equals(message))?View.GONE:View.VISIBLE);
   if(signedIn&&pendingApk!=null&&pendingApk.file.isFile())resultsButton.setText("Kurulum");else resultsButton.setText("APK'lar");
  }
  private void showSettings(){
@@ -155,29 +158,71 @@ public class MainActivity extends Activity {
  }
  private void logout(){cancelDownload();generation++;notificationGeneration++;notificationEnabling=false;authenticating=false;showResultsOnLogin=false;session=null;AgentSession.clear(this);setStatus("Çıkış yapıldı");web.stopLoading();web.clearHistory();logoutNavigation=true;web.loadUrl(AgentSession.BASE+"/");}
  private void openExternal(String url){if(!NativePolicy.isAllowedExternal(url))return;try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(android.content.ActivityNotFoundException ignored){setStatus("Bağlantıyı açacak tarayıcı bulunamadı.");}}
+ // No hashes or internal URLs are rendered as card text. Each button retains the
+ // exact server proof and the same session generation as the original secure flow.
+ private static final class ApkCard {
+  final String title,date,url,jobId,hash;final long bytes;final JSONObject acceptance,proof;
+  ApkCard(String title,String date,String url,String jobId,String hash,long bytes,JSONObject acceptance,JSONObject proof){
+   this.title=title;this.date=date;this.url=url;this.jobId=jobId;this.hash=hash;this.bytes=bytes;this.acceptance=acceptance;this.proof=proof;
+  }
+ }
+ private TextView cardText(String text,int size,int color,boolean bold){
+  TextView t=new TextView(this);t.setText(text);t.setTextColor(color);t.setTextSize(size);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;
+ }
+ private GradientDrawable shape(int fill,int radius){GradientDrawable bg=new GradientDrawable();bg.setColor(fill);bg.setCornerRadius(dp(radius));return bg;}
+ private void copyHash(String hash,int attempt){
+  if(destroyed||generation!=attempt||session==null||!NativePolicy.isFingerprint(hash))return;
+  android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+  if(clipboard==null)return;clipboard.setPrimaryClip(android.content.ClipData.newPlainText("APK SHA-256",hash));Toast.makeText(this,"Hash kopyalandı",Toast.LENGTH_SHORT).show();
+ }
+ private View resultCard(ApkCard item,int attempt,AlertDialog[] dialog){
+  LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(14),dp(14),dp(14),dp(14));card.setBackground(shape(SURFACE,12));
+  card.addView(cardText(item.title,18,TEXT,true));
+  TextView badge=cardText("Doğrulandı",13,ACCENT,true);badge.setPadding(dp(10),dp(5),dp(10),dp(5));badge.setBackground(shape(0xff17352e,8));
+  LinearLayout.LayoutParams badgeParams=new LinearLayout.LayoutParams(-2,-2);badgeParams.topMargin=dp(8);card.addView(badge,badgeParams);
+  TextView meta=cardText(NativePolicy.apkSize(item.bytes)+"  ·  "+NativePolicy.apkDate(item.date),13,MUTED,false);
+  LinearLayout.LayoutParams metaParams=new LinearLayout.LayoutParams(-1,-2);metaParams.topMargin=dp(10);metaParams.bottomMargin=dp(12);card.addView(meta,metaParams);
+  LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.VERTICAL);
+  Button download=toolButton("İndir",true);download.setOnClickListener(v->{if(destroyed||attempt!=generation||session==null)return;if(dialog[0]!=null)dialog[0].dismiss();confirmDownload(item.url,item.jobId,item.acceptance,item.proof);});
+  Button copy=toolButton("Hash Kopyala",false);copy.setOnClickListener(v->copyHash(item.hash,attempt));
+  actions.addView(download,new LinearLayout.LayoutParams(-1,-2));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(8);actions.addView(copy,cp);card.addView(actions);
+  return card;
+ }
+ private void showResultCards(java.util.ArrayList<ApkCard> cards,int attempt){
+  if(cards.isEmpty())return;
+  java.util.Collections.sort(cards,(a,b)->NativePolicy.apkDateKey(b.date).compareTo(NativePolicy.apkDateKey(a.date)));
+  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);scroll.setBackgroundColor(BASE_COLOR);
+  LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(16),dp(10),dp(16),dp(16));scroll.addView(body);
+  final AlertDialog[] dialog={null};body.addView(resultCard(cards.get(0),attempt,dialog));
+  if(cards.size()>1){
+   LinearLayout previous=new LinearLayout(this);previous.setOrientation(LinearLayout.VERTICAL);previous.setVisibility(View.GONE);
+   Button toggle=toolButton("Önceki APK'lar ("+(cards.size()-1)+")",false);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.topMargin=dp(12);body.addView(toggle,params);
+   for(int i=1;i<cards.size();i++){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(10);previous.addView(resultCard(cards.get(i),attempt,dialog),lp);}
+   toggle.setOnClickListener(v->{boolean show=previous.getVisibility()!=View.VISIBLE;previous.setVisibility(show?View.VISIBLE:View.GONE);toggle.setText(show?"Önceki APK'ları gizle":"Önceki APK'lar ("+(cards.size()-1)+")");});body.addView(previous);
+  }
+  dialog[0]=new AlertDialog.Builder(this).setTitle("Son doğrulanmış APK").setView(scroll).setNegativeButton("Kapat",null).create();dialog[0].show();dialog[0].getButton(AlertDialog.BUTTON_NEGATIVE).setMinHeight(dp(48));
+ }
  private void showResults(){
-  final String token=session;if(token==null){setStatus("Sonuçları görmek için giriş yapın.");return;}final int attempt=generation;setStatus("Görev ve kabul APK sonuçları alınıyor…");
+  final String token=session;if(token==null){setStatus("Sonuçları görmek için giriş yapın.");return;}final int attempt=generation;setStatus("Doğrulanmış APK'lar alınıyor…");
   network.execute(()->{try{
    org.json.JSONArray data=AgentSession.jobs(token),accepted;boolean acceptanceUnavailable=false;
    try{accepted=AgentSession.acceptanceApks(token);}catch(AgentSession.AuthException e){throw e;}catch(Exception e){accepted=new org.json.JSONArray();acceptanceUnavailable=true;}
    final org.json.JSONArray acceptanceData=accepted;final boolean acceptanceError=acceptanceUnavailable;
    runOnUiThread(()->{
     if(destroyed||attempt!=generation)return;
-    java.util.ArrayList<String> labels=new java.util.ArrayList<>(),urls=new java.util.ArrayList<>(),jobIds=new java.util.ArrayList<>();
-    java.util.ArrayList<JSONObject> acceptances=new java.util.ArrayList<>(),jobProofs=new java.util.ArrayList<>();
+    java.util.ArrayList<ApkCard> cards=new java.util.ArrayList<>();
     for(int i=0;i<acceptanceData.length();i++){
      JSONObject result=acceptanceData.optJSONObject(i);if(result==null||!"isolated_acceptance".equals(result.optString("scope"))||!"verified".equals(result.optString("status"))||!NativePolicy.isAcceptanceArtifact(result.optString("run_id"),result.optString("artifact_url"))||!NativePolicy.isFingerprint(result.optString("apk_sha256"))||!NativePolicy.isFingerprint(result.optString("archive_sha256"))||result.optLong("apk_bytes")<=0||result.optLong("archive_bytes")<=0)continue;
-     labels.add(NativePolicy.compact(result.optString("title"),90)+"\nDoğrulanmış kabul APK'sı · test imzası");urls.add(result.optString("artifact_url"));jobIds.add(null);acceptances.add(result);jobProofs.add(null);
+     cards.add(new ApkCard(NativePolicy.apkTitle(result.optString("title"),""),result.optString("verified_at"),result.optString("artifact_url"),null,result.optString("apk_sha256"),result.optLong("apk_bytes"),result,null));
     }
     for(int i=0;i<data.length();i++){
      JSONObject j=data.optJSONObject(i);if(j==null||!AgentSession.gateReady(j))continue;
      String id=j.optString("id"),url=j.optString("artifact_url");if(!NativePolicy.isJobId(id))continue;
-     labels.add(NativePolicy.resultLabel(j.optString("idea"),j.optString("project_id"),j.optString("created"),"D1 SHA256 doğrulandı · özel APK",id));urls.add(url);jobIds.add(id);acceptances.add(null);jobProofs.add(j);
+     String date=j.optString("gate_verified_at");if(NativePolicy.apkDateKey(date).isEmpty())date=j.optString("created");
+     cards.add(new ApkCard(NativePolicy.apkTitle(j.optString("idea"),id),date,url,id,j.optString("gate_apk_sha256"),j.optLong("gate_apk_bytes"),null,j));
     }
-    setStatus(labels.isEmpty()?(acceptanceError?"Kabul APK listesi alınamadı; tekrar deneyin.":"Henüz doğrulanmış indirilebilir sonuç yok."):(acceptanceError?"Görev sonuçları hazır; kabul listesi şu an okunamadı.":"Doğrulanmış sonuçlar hazır"));
-    if(!labels.isEmpty())new AlertDialog.Builder(this).setTitle("Doğrulanmış sonuçlar").setItems(labels.toArray(new String[0]),(d,i)->{
-     if(!destroyed&&attempt==generation){String selected=urls.get(i);JSONObject acceptance=acceptances.get(i);if(acceptance!=null)confirmDownload(selected,null,acceptance,null);else if(jobIds.get(i)!=null)confirmDownload(selected,jobIds.get(i),null,jobProofs.get(i));}
-    }).setNegativeButton("Kapat",null).show();
+    setStatus(cards.isEmpty()?(acceptanceError?"Kabul APK listesi alınamadı; tekrar deneyin.":"Henüz doğrulanmış indirilebilir sonuç yok."):(acceptanceError?"Görev sonuçları hazır; kabul listesi şu an okunamadı.":"Doğrulanmış sonuçlar hazır"));
+    if(!cards.isEmpty())showResultCards(cards,attempt);
    });
   }catch(AgentSession.AuthException e){runOnUiThread(()->{if(!destroyed&&attempt==generation)logout();});}catch(Exception e){runOnUiThread(()->{if(!destroyed&&attempt==generation)setStatus("Sonuçlar alınamadı; tekrar deneyin.");});}});
  }
@@ -197,7 +242,10 @@ public class MainActivity extends Activity {
  private void offerInstall(ApkDelivery.Result result){
   if(session==null||pendingApk!=result||!result.file.isFile())return;
   String label="configured-stable-key".equals(result.signing)?"Yapılandırılmış imza":"Test imzası; sonraki sürümün üzerine kurulması garanti değil";
-  new AlertDialog.Builder(this).setTitle("APK doğrulandı").setMessage("Paket: "+result.packageName+"\nSürüm kodu: "+result.version+"\nİmza: "+label+"\nSHA256 sertifika: "+result.certificate+"\n"+result.diagnostic+"\nFiziksel kurulum henüz doğrulanmadı. Uygulama Android kurulum ekranını açacaktır.").setNegativeButton("Sonra",null).setPositiveButton("Kurulumu aç",(d,w)->openInstaller(result)).setNeutralButton("İndirilen dosyayı sil",(d,w)->{cancelDownload();setStatus("APK dosyası silindi");}).show();
+  LinearLayout details=new LinearLayout(this);details.setOrientation(LinearLayout.VERTICAL);details.setPadding(dp(20),dp(8),dp(20),dp(8));
+  details.addView(cardText("Paket: "+result.packageName+"\nSürüm kodu: "+result.version+"\nİmza: "+label+"\n"+result.diagnostic.replaceAll("(?i)[a-f0-9]{64}","[hash]")+"\nAndroid kurulum ekranı ayrıca onayınızı isteyecektir.",14,TEXT,false));
+  int attempt=generation;Button copy=toolButton("Sertifika Hash Kopyala",false);copy.setOnClickListener(v->copyHash(result.certificate,attempt));LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(10);details.addView(copy,cp);
+  AlertDialog install=new AlertDialog.Builder(this).setTitle("APK doğrulandı").setView(details).setNegativeButton("Sonra",null).setPositiveButton("Kurulumu aç",(d,w)->openInstaller(result)).setNeutralButton("Dosyayı sil",(d,w)->{cancelDownload();setStatus("APK dosyası silindi");}).create();install.show();for(int id:new int[]{AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEUTRAL})install.getButton(id).setMinHeight(dp(48));
  }
  private void openInstaller(ApkDelivery.Result result){
   if(session==null||pendingApk!=result||!result.file.isFile())return;
