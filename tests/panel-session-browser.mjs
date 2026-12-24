@@ -42,9 +42,17 @@ try{
  await page.getByRole('heading',{name:'DemirGame',exact:true}).waitFor();
  await page.waitForFunction(()=>document.getElementById('qualitySample').textContent==='Henüz yeterli doğrulanmış görev ölçümü yok.');
  if(await page.locator('#qualityMetrics').isVisible()||await page.locator('#technicalDetails').evaluate(d=>d.open)||await page.locator('#createTask').isVisible())throw Error('Main view exposed diagnostics or composer by default');
- await page.locator('#latestApkRows').getByText('İndirilebilir doğrulanmış APK bulunamadı.').waitFor();
- if(await page.locator('#latestApkRows').getByRole('button',{name:'İndir',exact:true}).count())throw Error('Ungated job offered an APK');
+ await page.locator('#completedTab').click();
+ await page.locator('#jobs').getByText('Kaynak doğrulandı · APK henüz doğrulanmadı').waitFor();
+ if(await page.locator('#jobs').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).count())throw Error('Ungated job offered an APK');
  await page.locator('#newTask').click();await page.locator('#idea').waitFor({state:'visible'});
+ const countBeforeMode=sql.prepare('SELECT COUNT(*) n FROM jobs').get().n;
+ await page.locator('#engine').selectOption('creator3d');
+ await page.waitForFunction(()=>document.getElementById('engineHint').textContent.includes('Özgün 3D (deneysel):'));
+ if(await page.locator('#projectField').isVisible()||sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==countBeforeMode)throw Error('Creator mode must be explicitly started, not a demo or old project conversion');
+ await page.locator('#engine').selectOption('godot');
+ if(!await page.locator('#projectField').isVisible())throw Error('Locked mode lost existing project selection');
+ console.log('PASS explicit creator option, no demo dispatch, existing locked mode preserved');
  await page.locator('#newTask').click();if(await page.locator('#idea').isVisible())throw Error('New Task composer failed to collapse');
  await page.locator('#technicalDetails>summary').click();
  await page.locator('#qualityDetails>summary').click();
@@ -58,12 +66,14 @@ try{
  await page.waitForFunction(()=>document.getElementById('qualitySample').textContent.startsWith('1 ölçülmüş gerçek görev'));
  if(await page.locator('#qualityMetrics strong').allTextContents().then(x=>x.join(',')!=='100%,0,0'))throw Error('Verified quality sample did not render exact metrics');
  console.log('PASS Chromium quality metrics hidden by default, missing sample, exact verified sample');
- await page.locator('#latestApkRows').getByText('Doğrulandı',{exact:true}).waitFor();
- await page.locator('#latestApkRows').getByRole('button',{name:'Hash Kopyala'}).click();
+ await page.locator('#jobs').getByText('Son doğrulanmış APK',{exact:true}).waitFor();
+ if(await page.locator('#jobs article').count()!==1)throw Error('Duplicate completed card');
+ await page.locator('#jobs').getByRole('button',{name:'Hash Kopyala'}).click();
  if(await page.evaluate(()=>navigator.clipboard.readText())!==gateHash)throw Error('One-click hash copy did not copy exact D1 hash');
- if((await page.locator('#latestApkRows').innerText()).includes(gateHash))throw Error('Raw SHA exposed in APK card');
- if(!await page.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).isVisible())throw Error('Verified APK missing its download button');
- console.log('PASS Chromium gated APK size/date and one-click exact hash copy, no visible full SHA');
+ if((await page.locator('#jobs').innerText()).includes(gateHash))throw Error('Raw SHA exposed in APK card');
+ if(!await page.locator('#jobs').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).isVisible())throw Error('Verified APK missing its download button');
+ console.log('PASS Chromium gated APK size/date and one-click exact hash copy, no visible full SHA, no duplicate card');
+ await page.locator('#activeTab').click();
  await page.locator('#acceptanceCard').getByText('NEON ÇEKİRDEK',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Plan ve kod · Çalışıyor',{exact:true}).waitFor();
@@ -84,7 +94,7 @@ try{
  if(await page.locator('#jobs').getByRole('heading',{name:'Fixture: queued cancellable task'}).count())throw Error('Active task leaked into completed');
  await page.locator('#refresh').click();
  await page.waitForFunction(()=>document.getElementById('completedTab').getAttribute('aria-pressed')==='true');
- if(!await page.locator('#jobs').getByRole('button',{name:'APK indir'}).isVisible())throw Error('Completed game lost direct APK action');
+ if(!await page.locator('#jobs').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).isVisible())throw Error('Completed game lost direct APK action');
  await page.locator('#activeTab').click();
  await page.locator('#jobs').getByRole('heading',{name:'Fixture: queued cancellable task'}).waitFor({state:'visible'});
  await page.locator('#archiveLink').click();
@@ -104,8 +114,6 @@ try{
  const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
  console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
- await page.locator('#sourceLibrary>summary').click();await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
- await page.locator('#completedRows').getByText('Mekanik: 1 başarılı · 0 başarısız · 1 belirsiz').waitFor();
  await page.locator('#completedTab').click();
  const verified=page.locator('#jobs article').filter({hasText:'Fixture: completed game source'});
  await verified.getByText('Ayrıntılar ve görev araçları',{exact:true}).click();
@@ -121,7 +129,7 @@ try{
  await page.getByText('Kaynak ve yayın seçenekleri',{exact:true}).click();
  await page.locator('#publish').check();
  const beforeJobs=sql.prepare('SELECT COUNT(*) n FROM jobs').get().n;
- await page.locator('#completedRows').getByRole('button',{name:'Geliştirmeye devam et'}).click();
+ await page.locator('#jobs').getByRole('button',{name:'Bu kaynaktan geliştir'}).click();
  if(!await page.locator('#resumeBox').isVisible()||!await page.locator('#engine').isDisabled()||!await page.locator('#project').isDisabled()||await page.locator('#idea').inputValue()!=='Keep draft, improve menu and controls'||!await page.locator('#publish').isChecked()||await page.locator('#autoResume').isChecked())throw Error('Exact source selection or draft preservation failed');
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Selecting a completed project created a job');
  await page.locator('#cancelResume').click();
@@ -159,9 +167,9 @@ try{
  if(await page.locator('#qualityMetrics').isVisible()||!await page.locator('#jobs').isVisible())throw Error('Technical accordion hid the primary task list or exposed diagnostics');
  mkdirSync('out/panel-screens',{recursive:true});
  for(const width of [320,390,1280]){
-  await page.setViewportSize({width,height:900});
-  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,buttons:[...document.querySelectorAll('button')].filter(el=>el.getBoundingClientRect().height>0).map(el=>Math.round(el.getBoundingClientRect().height)),order:['overview','productWork','taskList','technicalDetails'].map(id=>document.getElementById(id).getBoundingClientRect().top)}));
-  if(geometry.overflow||geometry.buttons.some(h=>h<48)||geometry.order.some((v,i)=>i&&v<=geometry.order[i-1]))throw Error('Product layout overflow, tiny control or invalid block order at '+width+': '+JSON.stringify(geometry));
+  await page.setViewportSize({width,height:900});await page.evaluate(()=>window.scrollTo(0,0));
+  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,buttons:[...document.querySelectorAll('button')].filter(el=>el.getBoundingClientRect().height>0).map(el=>Math.round(el.getBoundingClientRect().height)),order:['overview','taskList','technicalDetails'].map(id=>document.getElementById(id).getBoundingClientRect().top),tabTop:document.querySelector('.taskTabs').getBoundingClientRect().top,firstRow:document.querySelector('#jobs article')?.getBoundingClientRect().top}));
+  if(geometry.overflow||geometry.buttons.some(h=>h<48)||geometry.order.some((v,i)=>i&&v<=geometry.order[i-1])||(width<=390&&(geometry.tabTop>200||geometry.firstRow>290)))throw Error('Product layout overflow, tiny control or invalid block order at '+width+': '+JSON.stringify(geometry));
   if(width!==320)await page.screenshot({path:'out/panel-screens/panel-'+width+'.png',fullPage:true});
   for(const tab of ['activeTab','archiveLink']){
    await page.locator('#'+tab).click();
@@ -172,13 +180,13 @@ try{
  }
  await page.evaluate(()=>document.documentElement.classList.add('gda-native'));
  if(await page.locator('header').isVisible()||await page.locator('footer').isVisible()||await page.locator('#loginBox').isVisible()||await page.locator('#rememberedBox').isVisible()||!await page.locator('#refresh').isVisible()||!await page.locator('#newTask').isVisible())throw Error('Embedded UI duplicates chrome or hides useful refresh');
- await page.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click();
- await page.locator('#latestApkRows').getByText('Üstteki APK’lar menüsünü aç',{exact:true}).waitFor();
+ await page.locator('#jobs').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click();
+ await page.locator('#jobs').getByText('Üstteki APK’lar menüsünü aç',{exact:true}).waitFor();
  console.log('PASS old embedded WebView gives a visible native APK menu fallback, no blob download');
- const nativePage=await browser.newPage();await nativePage.goto(base);await nativePage.locator('#token').fill('fixture-test-key');await nativePage.locator('#refresh').click();await nativePage.locator('#latestApkRows').getByText('Doğrulandı',{exact:true}).waitFor();
+ const nativePage=await browser.newPage();await nativePage.goto(base);await nativePage.locator('#token').fill('fixture-test-key');await nativePage.locator('#refresh').click();await nativePage.locator('#jobs').getByText('Son doğrulanmış APK',{exact:true}).waitFor();
  await nativePage.evaluate(()=>{document.documentElement.classList.add('gda-native');document.documentElement.dataset.gdaNativeDownload='1';});
  let navigated='';await nativePage.route('**/native/apk/job/**',route=>{navigated=new URL(route.request().url()).pathname;return route.fulfill({status:200,contentType:'text/plain',body:'fixture native handoff'});});
- await Promise.all([nativePage.waitForURL('**/native/apk/job/'+verifiedId),nativePage.locator('#latestApkRows').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click()]);
+ await Promise.all([nativePage.waitForURL('**/native/apk/job/'+verifiedId),nativePage.locator('#jobs').getByRole('button',{name:'Doğrulanmış APK arşivini indir'}).click()]);
  if(navigated!=='/native/apk/job/'+verifiedId)throw Error('Native handoff did not target the exact verified job');await nativePage.close();
  console.log('PASS new embedded WebView routes exact job to native consent path');
  await page.evaluate(()=>document.documentElement.classList.remove('gda-native'));

@@ -6,13 +6,14 @@ import {panel} from '../cloud/panel.mjs';
 const script=panel.split('<script type="module">')[1].split('</script>')[0];
 test('console preserves native controls and valid embedded JS',()=>{
  assert.doesNotThrow(()=>new vm.Script(script));
- for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','activeTab','completedTab','activeCount','doneCount','archiveTabCount','taskCurrent','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion','newTask','createTask','overview','productWork','activeStage','latestApkRows','technicalDetails','qualityDetails']){
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','activeTab','completedTab','activeCount','doneCount','archiveTabCount','taskCurrent','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion','newTask','createTask','overview','taskList','technicalDetails','qualityDetails']){
   assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
  }
  assert.match(panel,/name="viewport"/);
  assert.match(panel,/<details class="card" id="technicalDetails">/);
  assert.match(panel,/<details class="separator" id="qualityDetails">/);
  assert.match(panel,/<details id="createTask" hidden>/);
+ assert.doesNotMatch(panel,/id="(?:productWork|activeStage|latestApkRows|completedRows|sourceLibrary)"/);
  assert.match(panel,/<footer><span id="liveVersion"/);
  assert.match(panel,/button,\.compact,a\.control\{min-height:48px\}/);
  assert.doesNotMatch(script,/\.innerHTML\s*=/);
@@ -54,38 +55,39 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.equal(ids.rememberedBox.hidden,false);assert.equal(ids.loginBox.hidden,true);
  assert.match(ids.summary.textContent,/aktif.*bekliyor.*hazır/);
  const hash='a'.repeat(64);
- assert.match(ids.latestApkRows.children[0].textContent,/bulunamadı/);
+ ids.completedTab.onclick();
+ assert.equal(ids.jobs.children.length,1);assert.ok(!ids.jobs.children[0].children.some(n=>n.textContent==='APK indir'));
  // Explicit gated job proof and actual hash copy; no raw hash in product card.
  const verifiedJob=jobs.find(j=>j.id===verified);
  Object.assign(verifiedJob,{gate_verified:true,gate_apk_sha256:hash,gate_apk_bytes:1048576,gate_run_attempt:1,gate_verified_at:'2026-12-24T10:00:00Z'});
  await ids.refresh.onclick();
  const flatten=node=>[node,...node.children.flatMap(flatten)];
- assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='Doğrulandı'));
- assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
- assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent.includes(hash)));
- await flatten(ids.latestApkRows).find(n=>n.textContent==='Hash Kopyala').onclick();
+ assert.equal(flatten(ids.jobs).filter(n=>n.textContent==='Son doğrulanmış APK').length,1);assert.equal(ids.jobs.children.length,1);
+ assert.ok(flatten(ids.jobs).some(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir'));
+ assert.ok(!flatten(ids.jobs).some(n=>n.textContent.includes(hash)));
+ await flatten(ids.jobs).find(n=>n.textContent==='Hash').onclick();
  assert.equal(copies.at(-1),hash);
- await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
+ await flatten(ids.jobs).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.at(-1),'gda-verified-123.zip');
  assert.match(ids.message.textContent,/Doğrulanmış ZIP indirildi/);
  const downloadCount=downloads.length;
- downloadMode='bad-size';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
+ downloadMode='bad-size';await flatten(ids.jobs).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/APK doğrulama kaydı değişti/);
- downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
+ downloadMode='bad-hash';await flatten(ids.jobs).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();
  assert.equal(downloads.length,downloadCount);assert.match(ids.message.textContent,/Arşiv SHA-256 özeti eşleşmiyor/);
  downloadMode='ok';
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
  // Proof withdrawn: no APK controls even though job is verified as a source.
  verifiedJob.gate_verified=false;await ids.refresh.onclick();
- assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
+ assert.ok(!flatten(ids.jobs).some(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir'));
  replies['/api/acceptance-apks']={acceptances:[{scope:'isolated_acceptance',status:'verified',run_id:'123',run_url:run,title:'NEON ÇEKİRDEK',verified_at:'2026-12-24T12:00:00Z',apk_sha256:'b'.repeat(64),apk_bytes:1048576,archive_sha256:zipHash,archive_bytes:zip.length}]};
  await ids.acceptanceRefresh.onclick();
- assert.ok(flatten(ids.latestApkRows).some(n=>n.textContent==='NEON ÇEKİRDEK'));
- await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
- downloadMode='bad-hash';await flatten(ids.latestApkRows).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
+ assert.equal(ids.jobs.children.length,2);assert.ok(flatten(ids.jobs).some(n=>n.textContent==='NEON ÇEKİRDEK'));assert.equal(flatten(ids.jobs).filter(n=>n.textContent==='Son doğrulanmış APK').length,1);assert.equal(flatten(ids.jobs).filter(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').length,1);
+ await flatten(ids.jobs).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
+ downloadMode='bad-hash';await flatten(ids.jobs).find(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir').onclick();assert.equal(downloads.length,downloadCount+1);
  downloadMode='ok';replies['/api/acceptance-apks']={acceptances:[]};await ids.acceptanceRefresh.onclick();
- assert.ok(!flatten(ids.latestApkRows).some(n=>n.textContent==='İndir'));
- assert.ok(flatten(ids.activeStage).some(n=>n.tag==='progress'));
+ assert.ok(!flatten(ids.jobs).some(n=>n.attributes['aria-label']==='Doğrulanmış APK arşivini indir'));
+ ids.activeTab.onclick();assert.ok(flatten(ids.jobs).some(n=>n.tag==='progress'));
  ids.newTask.onclick();assert.equal(ids.createTask.open,true);assert.equal(ids.createTask.hidden,false);
  ids.newTask.onclick();assert.equal(ids.createTask.hidden,true);
  const all=node=>[node,...node.children.flatMap(all)];
@@ -94,7 +96,6 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.ok(all(ids.jobs).some(n=>n.textContent==='Real code edit · Deneme 2'));
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
  assert.equal(ids.jobs.children.length,2);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Repair task'));assert.equal(ids.archiveCount.textContent,'1 kayıt');
- assert.equal(ids.completedCount.textContent,'1 doğrulanmış kaynak');
  assert.equal(ids.activeCount.textContent,'2');assert.equal(ids.doneCount.textContent,'1');assert.equal(ids.archiveTabCount.textContent,'1');
  assert.equal(ids.jobArchive.hidden,true);assert.equal(ids.activeTab.attributes['aria-pressed'],'true');
  ids.completedTab.onclick();assert.equal(ids.completedTab.attributes['aria-pressed'],'true');assert.equal(ids.jobs.children.length,1);assert.ok(all(ids.jobs).some(n=>n.textContent==='Verified standalone game'));assert.equal(ids.activeFilters.hidden,true);
@@ -103,14 +104,14 @@ test('console renders actual progress/version and sends only explicit repair and
  await ids.refresh.onclick();assert.ok(all(ids.jobs).some(n=>n.textContent==='APK indir'));verifiedJob.gate_verified=false;
  ids.activeTab.onclick();assert.equal(ids.jobs.children.length,2);
 
- ids.publish.checked=true;ids.autoResume.checked=true;ids.idea.value='Preserve unsent draft';
- const pick=all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et');assert.ok(pick);pick.onclick();
+ ids.completedTab.onclick();ids.publish.checked=true;ids.autoResume.checked=true;ids.idea.value='Preserve unsent draft';
+ const pick=all(ids.jobs).find(n=>n.attributes['aria-label']==='Bu kaynaktan geliştir');assert.ok(pick);pick.onclick();
  assert.equal(ids.idea.value,'Preserve unsent draft');assert.equal(ids.publish.checked,true);assert.equal(ids.project.disabled,true);assert.equal(ids.projectField.hidden,true);
  assert.match(ids.resumeInfo.textContent,/Kayıtlı proje gerekmiyor/);assert.match(ids.resumeInfo.textContent,/567/);
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
  ids.cancelResume.onclick();assert.equal(ids.resumeBox.hidden,true);assert.equal(ids.projectField.hidden,false);assert.equal(ids.publish.checked,true);
  // Re-select exact verified source and submit a new instruction deliberately.
- all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et').onclick();ids.idea.value='Refine the existing game HUD';await ids.submit.onclick();
+ all(ids.jobs).find(n=>n.attributes['aria-label']==='Bu kaynaktan geliştir').onclick();ids.idea.value='Refine the existing game HUD';await ids.submit.onclick();
  const continuation=requests.find(r=>r.path==='/api/jobs/'+verified+'/continue');assert.equal(continuation.opts.method,'POST');
  const continuationBody=JSON.parse(continuation.opts.body);assert.equal(continuationBody.idea,'Refine the existing game HUD');assert.equal(continuationBody.publish_apk,true);assert.equal(continuationBody.auto_resume,true);assert.match(continuationBody.request_id,/^[a-f0-9-]{36}$/);
  assert.equal(requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST').length,0);
@@ -125,12 +126,12 @@ test('console renders actual progress/version and sends only explicit repair and
  ids.jobFilter.value='running';ids.jobFilter.onchange();const cancel=all(ids.jobs).find(n=>n.textContent==='Görevi iptal et');assert.ok(cancel);await cancel.onclick();
  assert.ok(requests.find(r=>r.path.endsWith('/cancel')&&r.opts.method==='POST'));assert.match(ids.message.textContent,/GitHub sonucu bekleniyor/);
  ids.jobFilter.value='';ids.jobFilter.onchange();ids.archiveFilter.value='cancel_requested';ids.archiveFilter.onchange();assert.equal(ids.jobs.children.length,1);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Actual task'));assert.ok(all(ids.archiveJobs).some(n=>n.textContent==='Actual task'));assert.ok(!all(ids.archiveJobs).some(n=>n.textContent==='Görevi iptal et'));
- ids.engine.value='godot';ids.project.value='';ids.idea.value='A new bounded task';await ids.submit.onclick();
+ ids.engine.value='creator3d';ids.engine.onchange();assert.equal(ids.project.disabled,true);assert.equal(ids.projectField.hidden,true);assert.match(ids.engineHint.textContent,/Özgün 3D/);ids.idea.value='A new bounded task';await ids.submit.onclick();
  assert.match(ids.message.textContent,/uncertain dispatch/);await ids.submit.onclick();
  const creations=requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST');
  assert.equal(creations.length,2);
  const first=JSON.parse(creations[0].opts.body),second=JSON.parse(creations[1].opts.body);
- assert.match(first.request_id,/^[a-f0-9-]{36}$/);assert.equal(first.request_id,second.request_id);
+ assert.match(first.request_id,/^[a-f0-9-]{36}$/);assert.equal(first.request_id,second.request_id);assert.equal(first.engine,'godot');assert.equal(first.template_profile,'creator3d');assert.equal(second.template_profile,'creator3d');
  await ids.panelLogout.onclick();
  assert.equal(ids.qualityMetrics.children.length,0);
  assert.equal(ids.qualitySample.textContent,'Giriş gerekli.');

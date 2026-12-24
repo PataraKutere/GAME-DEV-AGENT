@@ -47,12 +47,12 @@ on:
         type: string
         default: '[]'
       template_profile:
-        description: Locked Godot starter profile (new or inherited)
+        description: Explicit Godot profile (new or inherited; creator is model-authored)
         type: choice
-        options: [green2d, 3d_starter]
+        options: [green2d, 3d_starter, creator3d]
         default: green2d
       template_version:
-        description: Exact published locked template revision (optional for historical callers)
+        description: Exact published template revision (required for creator3d)
         type: string
         required: false
       engine:
@@ -115,6 +115,9 @@ jobs:
           PUBLISH_APK: ${{ inputs.publish_apk }}
         run: |
           set -eu
+          if [ "$GDA_TEMPLATE_PROFILE" = creator3d ]; then
+            [[ "$ENGINE" = godot && -z "$TARGET_REPO" && "$GDA_TEMPLATE_VERSION" = "d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83" ]]
+          fi
           if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_failed ] || [ -z "$RESUME_RUN" ]; then
             [[ -n "${IDEA//[[:space:]]/}" ]]
           fi
@@ -306,7 +309,7 @@ jobs:
         if: steps.local_decision.outputs.prepare == 'true'
         continue-on-error: true
         env:
-          GDA_LOCAL_MODEL_VARIANT: ${{ (inputs.engine == 'godot' && inputs.resume_run == '' && inputs.repository == '') && '1.5b' || vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
+          GDA_LOCAL_MODEL_VARIANT: ${{ inputs.template_profile == 'creator3d' && '7b' || (inputs.engine == 'godot' && inputs.resume_run == '' && inputs.repository == '') && '1.5b' || vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
         run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
@@ -391,6 +394,7 @@ jobs:
             echo "No source tree to publish."
             exit 1
           fi
+          python3 -m agent.creator3d expect out/game
           if [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; then
             python3 -m agent.diff_scope_guard capture out/scope-baseline.json out/game --legacy-authorized
           fi
@@ -487,7 +491,7 @@ jobs:
         if: steps.repair_local_decision.outputs.prepare == 'true'
         continue-on-error: true
         env:
-          GDA_LOCAL_MODEL_VARIANT: '1.5b'
+          GDA_LOCAL_MODEL_VARIANT: ${{ inputs.template_profile == 'creator3d' && '7b' || '1.5b' }}
         run: bash scripts/local-cpu-prepare.sh
       - name: Verify syntax and build
         id: verify_build
@@ -514,6 +518,7 @@ jobs:
             exit 1
           fi
           if [ "$ENGINE" = godot ]; then
+            python3 -m agent.creator3d expect out/game
             if [ "$GDA_TEMPLATE_PROFILE" = 3d_starter ]; then python -c 'import os;from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"),"3d_starter",os.getenv("GDA_TEMPLATE_VERSION") or None)'; fi
             set -o pipefail
             mkdir -p diagnostics
@@ -556,7 +561,7 @@ jobs:
             }
             attempts=(0 1 2 3)
             locked=0
-            if [ -f out/game/demirgame-profile.json ]; then
+            if [ "$GDA_TEMPLATE_PROFILE" != creator3d ] && [ -f out/game/demirgame-profile.json ]; then
               locked=1
               python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"))'
             fi

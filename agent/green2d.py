@@ -26,6 +26,21 @@ SYSTEM=("Choose only the six JSON parameters of the fixed offline 2D energy coll
  "health 3–5, difficulty easy/normal/hard, accent cyan/violet/amber. "
  "Return ONLY a JSON object matching this schema. The user's request may exceed the fixed game; "
  "do not claim unsupported features or invent files.")
+def explicit_game_title(idea):
+ # Only explicit labels/named games from the first instruction paragraph.
+ # Do not mistake camera/theme parameters or context diagnostics for names.
+ first=str(idea).split("\n\n",1)[0][:600]
+ patterns=(
+  r"(?i)\b(?:oyunu|oyun adı|oyunun adı|başlık|title)\s*:\s*([^.;\n,]{1,40})",
+  r"(?m)\b([A-ZÇĞİÖŞÜ0-9][A-ZÇĞİÖŞÜ0-9 \-]{1,29})\s+(?:isimli|adlı)\b",
+ )
+ for pattern in patterns:
+  match=re.search(pattern,first)
+  if match:
+   name=match.group(1).strip().strip('“”"\'').replace("–","-").replace("—","-")
+   if 1<=len(name)<=30 and re.fullmatch(r"[\w\s\-!?]+",name,re.UNICODE) and not any(ord(c)<32 for c in name):return name
+ return None
+
 def validate_config(d,camera=False,combat=False,waves=False,theme=False):
  base=set(SCHEMA["required"])
  allowed=base|({"camera_mode"} if camera else set())|({"combat_mode"} if combat else set())|({"wave_count"} if waves else set())|({"arena_theme"} if theme else set())
@@ -125,6 +140,8 @@ def configure(provider,root,idea,report,progress=None,repair=False):
    current=json.loads((root/CONFIG).read_text())
    reply=provider.ask("plan",prompt,json.dumps({"instruction":idea,"current":current,"previous_error":error},ensure_ascii=False),schema=SCHEMA_3D_THEME if theme else SCHEMA_3D_WAVE if waves else SCHEMA_3D_COMBAT if combat else SCHEMA_3D if camera else SCHEMA)
    value=validate_config(decode(reply),camera=camera,combat=combat,waves=waves,theme=theme)
+   requested_name=explicit_game_title(idea)
+   if requested_name:value["title"]=requested_name
    write_json_atomic(root/CONFIG,value)
    validate_locked(root)
    git(root,"add",CONFIG)

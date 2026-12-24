@@ -1,0 +1,57 @@
+name: Pro v1 creator contract regression
+# One explicit engineering acceptance, never a demo or a user's game task.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/creator3d-contract-ci.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    if: github.event.head_commit.message == 'DemirGame Pro v1 compact workspace and bounded creator'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      GDA_TEMPLATE_PROFILE: creator3d
+      GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare bounded source-contract test fixture only
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from agent import creator3d
+          from agent.diff_scope_guard import capture,check
+          from tests.test_creator3d import FIXTURE
+          root=Path('out/creator-contract')
+          root.parent.mkdir(parents=True)
+          creator3d.initialize(root,os.environ['GDA_TEMPLATE_VERSION'])
+          baseline=capture(root,False)
+          (root/'src/main.gd').write_text(FIXTURE)
+          assert check(root,baseline)==['src/main.gd']
+          creator3d.validate(root,creator3d.VERSION,require_changed=True)
+          PY
+      - name: Verify real isolated Android source contract
+        run: |
+          set -eu
+          python scripts/apk-identity.py prepare out/creator-contract/export_presets.cfg new "$GITHUB_RUN_ID" > out/apk-identity.json
+          bash scripts/godot-isolated.sh out/creator-contract out/apk-identity.json
+          python -m agent.provenance receipt out/creator-contract godot
+          python -m agent.provenance check out/creator-contract godot
+          PYTHONPATH=. python scripts/green-gate-report.py out/creator-contract develop.yml --receipt-only
+          python - <<'PY'
+          import json
+          p=json.load(open('green-gate-receipt.json'))['proof']
+          assert p['schema']==3 and p['profile']=='creator3d' and p['source_changed'] and p['input_observed']
+          print('PASS creator fixture source, real 3D input, Android signing and independent APK hash. Test only; no D1 job or release.')
+          PY

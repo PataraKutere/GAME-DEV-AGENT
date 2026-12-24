@@ -1,4 +1,4 @@
-import {profileOf,profileVersion,TEMPLATE_3D,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
+import {profileOf,profileVersion,TEMPLATE_3D,TEMPLATE_CREATOR_3D,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
 import {handleVerifiedReport} from './verified-report.mjs';
 import {reconcileQualityMetrics,getQualityMetrics} from './quality-metrics.mjs';
 import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
@@ -46,12 +46,13 @@ async function dispatch(env,id,inputs){
   // checkpoint into a 3D one or mix their error scopes.
   if(inputs.resume_run){
    const child=await env.DB.prepare('SELECT parent_job_id FROM jobs WHERE id=?').bind(id).first();
-   if(child?.parent_job_id){const parent=await env.DB.prepare('SELECT dispatch_inputs_json,error_template_version FROM jobs WHERE id=?').bind(child.parent_job_id).first();if(profileOf(parent)==='3d_starter')inputs={...inputs,template_profile:'3d_starter',template_version:profileVersion(parent)};}
+   if(child?.parent_job_id){const parent=await env.DB.prepare('SELECT dispatch_inputs_json,error_template_version FROM jobs WHERE id=?').bind(child.parent_job_id).first();const inherited=profileOf(parent);if(inherited!=='green2d')inputs={...inputs,template_profile:inherited,template_version:profileVersion(parent)};}
   }
   if(inputs.template_profile==='3d_starter'&&!inputs.template_version)inputs={...inputs,template_version:TEMPLATE_3D};
+  if(inputs.template_profile==='creator3d')inputs={...inputs,template_version:TEMPLATE_CREATOR_3D};
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
   const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source','template_profile','template_version'].includes(key)));
-  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=CASE WHEN ?=1 THEN json_set(COALESCE(dispatch_inputs_json,?), '$.template_profile','3d_starter','$.template_version',?) ELSE COALESCE(dispatch_inputs_json,?) END,green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(inputs.template_profile==='3d_starter'?1:0,JSON.stringify(snapshot),inputs.template_version||null,JSON.stringify(snapshot),id).run();
+  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=CASE WHEN ?=1 THEN json_set(COALESCE(dispatch_inputs_json,?), '$.template_profile',?,'$.template_version',?) ELSE COALESCE(dispatch_inputs_json,?) END,green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(['3d_starter','creator3d'].includes(inputs.template_profile)?1:0,JSON.stringify(snapshot),inputs.template_profile||null,inputs.template_version||null,JSON.stringify(snapshot),id).run();
   if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
   const known=await prepareErrorContext(env,id);
   const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs,...(known?.schema===2?{known_error_fingerprints:JSON.stringify(known)}:{})}})});
@@ -189,9 +190,39 @@ async function runnerCancelIntent(request,env){
  if(!fresh||fresh.run_url&&decodeRun(fresh.run_url)!==b.run_id)return json({error:'Görev kimliği değişti'},409);
  return json({cancel_requested:fresh.cancel_requested_at!=null||fresh.status==='cancelled'});
 }
+const CANCEL_ARCHIVE='İptal doğrulanamadı (arşiv)';
+const oldUnlinkedCancellation=(row,now)=>{
+ const created=Date.parse(String(row.created||'').replace(' ','T')+'Z');
+ return row.status==='cancel_requested'&&row.run_url===null&&Number.isFinite(created)&&created<=now-7200000;
+};
+const exactCancellationRun=(run,row)=>runId.test(String(run?.id))&&run.event==='workflow_dispatch'&&run.display_title==='GDA | '+row.id&&run.path==='.github/workflows/develop.yml'&&run.repository?.full_name===repo;
+// An old row without a dispatch claim or run identifier is not proof of any
+// GitHub outcome. Search its original bounded creation/cancel window as well
+// as the recent history; do not infer cancellation from an absent match.
+async function historicalCancellationRuns(env,row,now,recent){
+ const created=Date.parse(String(row.created||'').replace(' ','T')+'Z'),cancelledAt=Number(row.cancel_requested_at);
+ const bound=Number.isSafeInteger(cancelledAt)&&cancelledAt>=created?cancelledAt:created;
+ const from=new Date(created-300000).toISOString(),to=new Date(Math.min(now,created+48*3600000,bound+300000)).toISOString();
+ const path='/actions/workflows/develop.yml/runs?event=workflow_dispatch&per_page=100&created='+encodeURIComponent(from+'..'+to);
+ const r=await gh(env,path);
+ if(!r.ok)return {matches:[],complete:false};
+ const result=await r.json(),historical=result.workflow_runs;
+ if(!Array.isArray(historical))return {matches:[],complete:false};
+ const combined=new Map();
+ for(const run of [...recent,...historical])if(run?.display_title==='GDA | '+row.id)combined.set(String(run.id),run);
+ // GitHub page limits/uncertain listings cannot establish uniqueness.
+ return {matches:[...combined.values()],complete:Number.isSafeInteger(result.total_count)&&result.total_count<=historical.length&&historical.length<=100};
+}
+async function archiveUnresolvedCancellation(env,row,reason){
+ const detail=CANCEL_ARCHIVE+' · '+reason+' · GitHub sonucu kesinleşmedi. Yeni çalışma gönderilmedi. Elle eşitleme veya kesin çalışma kimliğiyle bağlama açık.';
+ const changed=await env.DB.prepare("UPDATE jobs SET detail=? WHERE id=? AND run_url IS NULL AND status='cancel_requested' AND diagnostic=0 AND (detail IS NULL OR detail<>?)").bind(detail,row.id,detail).run();
+ if(changed.meta.changes)await recordEvent(env,row.id,'cancel_requested',detail,null);
+ const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
+ return json({job:(await decorateGateJobs(env,[updated]))[0],found:false,ambiguous:true,cancellation_unresolved:true});
+}
 async function reconcileCancellation(env,row,run,rid){
  const id=row.id;
- if(run.display_title!=='GDA | '+id||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)return syncFailure(env,row,'İptal için kesin GitHub çalışma kimliği gerekli',409);
+ if(!exactCancellationRun(run,row)||String(run.id)!==rid)return syncFailure(env,row,'İptal için kesin GitHub çalışma kimliği gerekli',409);
  if(run.status==='completed'&&run.conclusion==='cancelled'){
   const detail='GitHub çalışma iptali doğrulandı.';
   await env.DB.prepare("UPDATE jobs SET status='cancelled',detail=? WHERE id=? AND status='cancel_requested' AND run_url=?").bind(detail,id,runBase+rid).run();
@@ -212,6 +243,14 @@ async function syncJob(env,id,candidateId=null){
  const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(!row)return json({error:'Görev bulunamadı'},404);
  if(row.status==='cancelled')return json({job:(await decorateGateJobs(env,[row]))[0],found:!!row.run_url});
+ // A durable ready claim proves this specific dispatch never began; the
+ // cancellation intent also prevents any future claim. NULL is never proof.
+ if(row.status==='cancel_requested'&&row.cancel_requested_at!=null&&row.dispatch_phase==='ready'&&row.run_url===null&&row.cancel_sent_at===null&&!row.diagnostic){
+  const detail='Görev yerel olarak iptal edildi; GitHub gönderim talebi hiç alınmamış.';
+  const result=await env.DB.prepare("UPDATE jobs SET status='cancelled',detail=? WHERE id=? AND status='cancel_requested' AND cancel_requested_at IS NOT NULL AND dispatch_phase='ready' AND run_url IS NULL AND cancel_sent_at IS NULL AND diagnostic=0").bind(detail,id).run();
+  if(result.meta.changes){await recordEvent(env,id,'cancelled',detail,null);return json({job:(await decorateGateJobs(env,[await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first()]))[0],found:false});}
+  return json({error:'Görev durumu değişti; yenileyin'},409);
+ }
  if(!githubConfigured(env))return syncFailure(env,row,'GitHub bağlantısı yok',503);
  if(candidateId!==null&&(!runId.test(candidateId)||row.run_url&&decodeRun(row.run_url)!==candidateId))return json({error:'Göreve farklı veya geçersiz çalışma bağlanamaz'},409);
  const now=Date.now();
@@ -225,7 +264,20 @@ async function syncJob(env,id,candidateId=null){
  else {
   const r=await gh(env,'/actions/workflows/develop.yml/runs?event=workflow_dispatch&per_page=50');if(!r.ok)return syncFailure(env,row,'GitHub HTTP '+r.status+' (çalışma listesi)');
   const runs=(await r.json()).workflow_runs||[];
-  const matches=runs.filter(x=>x.display_title==='GDA | '+id);
+  let matches=runs.filter(x=>x.display_title==='GDA | '+id);
+  if(oldUnlinkedCancellation(row,now)){
+   const historical=await historicalCancellationRuns(env,row,now,runs);
+   matches=historical.matches;
+   if(!historical.complete||matches.length!==1)return archiveUnresolvedCancellation(env,row,!historical.complete?'Tarihsel çalışma listesi tam doğrulanamadı':matches.length>1?'Birden fazla kesin başlık bulundu':'Kesin görev kimliği bulunamadı');
+   // A canonical exact title alone is not enough: independently fetch the
+   // individual run and match its path, repository, event and numeric ID.
+   if(!exactCancellationRun(matches[0],row))return archiveUnresolvedCancellation(env,row,'Çalışma kimliği doğrulanamadı');
+   const verified=await gh(env,'/actions/runs/'+matches[0].id);
+   if(!verified.ok)return archiveUnresolvedCancellation(env,row,'Çalışma ayrıntısı doğrulanamadı');
+   const exact=await verified.json();
+   if(!exactCancellationRun(exact,row)||String(exact.id)!==String(matches[0].id))return archiveUnresolvedCancellation(env,row,'Çalışma kimliği doğrulanamadı');
+   matches=[exact];
+  }
   if(matches.length!==1){
    const note=matches.length>1?'GitHub çalışma eşleşmesi birden fazla; güvenli eşitleme bekliyor.':'GitHub çalışma kimliği henüz kesin eşleşmedi; otomatik yeniden gönderilmedi.';
    const detail=(row.detail&&!row.detail.includes(note)?row.detail+' · '+note:row.detail||note).slice(-1000);
@@ -241,6 +293,7 @@ async function syncJob(env,id,candidateId=null){
  // may retain historical non-canonical titles, but never overwrite another job.
  const expected=existing||candidateId;
  const canonical=run.display_title==='GDA | '+id;
+ if(row.status==='cancel_requested'&&!exactCancellationRun(run,row))return json({error:'İptal için kesin GitHub çalışma kimliği gerekli'},409);
  const legacy=existing===rid&&!String(run.display_title||'').startsWith('GDA | ');
  if(!runId.test(rid)||expected&&expected!==rid||run.event!=='workflow_dispatch'||(!canonical&&!legacy)||run.path&&run.path!=='.github/workflows/develop.yml'||run.repository?.full_name&&run.repository.full_name!==repo)return json({error:'Çalışma kimliği eşleşmedi; yalnızca kesin GitHub kanıtı kabul edilir'},409);
  if(!existing){
@@ -312,7 +365,7 @@ async function syncPending(env){
  if(!githubConfigured(env))return {checked:0,failed:0,matched:0,unmatched:0};
  const cutoff=Date.now()-60000;
  // Ignore indefinitely old queued or completed artifact-less tasks. No dispatch or AI spend.
- const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status='cancel_requested' OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL) OR (status='partial_blocked' AND green_gate_required=1 AND (detail LIKE 'Yeşil APK kapısı doğrulanmadı:%' OR (first_error_fingerprint IS NULL AND (progress_json LIKE '%Record first build error receipt%' OR progress_json LIKE '%Record first generation error receipt%' OR progress_json LIKE '%Record first gate error receipt%'))))) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=CASE WHEN status='cancel_requested' AND run_url IS NULL AND created<datetime('now','-2 hours') THEN ? ELSE ? END) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(Date.now()-3600000,cutoff).all();
+ const r=await env.DB.prepare("SELECT id FROM jobs WHERE ((status='cancel_requested' AND (run_url IS NOT NULL OR COALESCE(detail,'') NOT LIKE 'İptal doğrulanamadı (arşiv)%')) OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL) OR (status='partial_blocked' AND green_gate_required=1 AND (detail LIKE 'Yeşil APK kapısı doğrulanmadı:%' OR (first_error_fingerprint IS NULL AND (progress_json LIKE '%Record first build error receipt%' OR progress_json LIKE '%Record first generation error receipt%' OR progress_json LIKE '%Record first gate error receipt%'))))) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=CASE WHEN status='cancel_requested' AND run_url IS NULL AND created<datetime('now','-2 hours') THEN ? ELSE ? END) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(Date.now()-3600000,cutoff).all();
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
 }
@@ -368,7 +421,7 @@ function projectContext(idea,project,previous){
  return context;
 }
 async function jobFingerprint(b){
- const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true,...(b.template_profile==='3d_starter'?{template_profile:'3d_starter'}:{}),...(b.auto_resume===true?{auto_resume:true}:{})});
+ const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true,...(['3d_starter','creator3d'].includes(b.template_profile)?{template_profile:b.template_profile}:{}),...(b.auto_resume===true?{auto_resume:true}:{})});
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),x=>x.toString(16).padStart(2,'0')).join('');
 }
 function sameCreatedJob(row,fingerprint){
@@ -663,7 +716,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.5',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
    if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){
@@ -805,14 +858,14 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
      if(!b||!engines.has(b.engine)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Motor ve 10–4000 karakter talimat gerekli'},400);
      if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantıları yapılandırılmalı; görev başlatılmadı.'},503);
-     if(b.template_profile!==undefined&&(!['green2d','3d_starter'].includes(b.template_profile)||b.engine!=='godot'||(b.template_profile==='3d_starter'&&b.project_id)))return json({error:'3D Starter yalnız yeni Godot görevi için seçilebilir; mevcut projeler kendi şablonunu korur.'},400);
+     if(b.template_profile!==undefined&&(!['green2d','3d_starter','creator3d'].includes(b.template_profile)||b.engine!=='godot'||(['3d_starter','creator3d'].includes(b.template_profile)&&b.project_id)))return json({error:'3D modlar yalnız yeni Godot görevi için seçilebilir; mevcut projeler kendi kaynağını korur.'},400);
      if(b.project_id!==undefined&&(typeof b.project_id!=='string'||!projectId.test(b.project_id)))return json({error:'Proje kimliği geçersiz'},400);
      if(b.request_id!==undefined&&(typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id)))return json({error:'Geçerli istek kimliği gerekli'},400);
      if(b.use_repository_base!==undefined&&(typeof b.use_repository_base!=='boolean'||!b.project_id))return json({error:'Kaynak seçimi kayıtlı proje gerektirir'},400);
      if(b.auto_resume!==undefined&&typeof b.auto_resume!=='boolean')return json({error:'Otomatik devam tercihi geçersiz'},400);
      const id=b.request_id||crypto.randomUUID(),fingerprint=b.request_id?await jobFingerprint(b):null;
      if(b.request_id){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();if(existing)return sameCreatedJob(existing,fingerprint);}
-     const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false',...(b.template_profile==='3d_starter'?{template_profile:'3d_starter'}:{})};
+     const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false',...(['3d_starter','creator3d'].includes(b.template_profile)?{template_profile:b.template_profile}:{})};
      let project=null,previous=null,parent=null;
      if(b.project_id){
       project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();if(!project)return json({error:'Proje bulunamadı'},404);if(!validSource(project.repository,project.branch))return json({error:'Proje kaynağı geçersiz'},400);

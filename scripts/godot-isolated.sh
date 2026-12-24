@@ -19,7 +19,7 @@ mkdir "$tmp/project" "$tmp/home" "$tmp/tools" "$tmp/downloads"
 # No source symlink may lead outside the isolated input snapshot.
 if find "$original" -type l -print -quit | grep -q .; then echo "Isolation rejected symbolic link in input"; exit 1; fi
 cp -a "$original/." "$tmp/project/"
-cp -a "$repo/scripts" "$repo/agent" "$tmp/tools/"
+cp -a "$repo/scripts" "$repo/agent" "$repo/templates" "$tmp/tools/"
 # Tool-owned executable code and downloaded archives are read-only to the
 # isolated UID; only the candidate and scratch home are writable.
 chmod -R go-w,a+rX "$tmp/tools"
@@ -45,7 +45,8 @@ runner=(sudo -n unshare --net --pid --fork --kill-child --mount-proc --
     "PYTHONPATH=$tmp/tools" "LANG=C.UTF-8" "XDG_DATA_HOME=$tmp/home/.local/share"
     "XDG_CONFIG_HOME=$tmp/home/.config" "XDG_CACHE_HOME=$tmp/home/.cache"
     "GDA_ENGINE_ARCHIVE=$tmp/downloads/godot.zip" "GDA_TEMPLATES_ARCHIVE=$tmp/downloads/templates.zip"
-    "GDA_CRYSTAL_ACCEPTANCE=${GDA_CRYSTAL_ACCEPTANCE:-0}" "GDA_GAMEPLAY_CONTRACT=$tmp/gameplay-contract.json")
+    "GDA_CRYSTAL_ACCEPTANCE=${GDA_CRYSTAL_ACCEPTANCE:-0}" "GDA_GAMEPLAY_CONTRACT=$tmp/gameplay-contract.json"
+    "GDA_TEMPLATE_PROFILE=${GDA_TEMPLATE_PROFILE:-green2d}" "GDA_TEMPLATE_VERSION=${GDA_TEMPLATE_VERSION:-}")
 "${runner[@]}" bash -c 'set -eu; test "$(id -u)" = 65534; test "$(id -g)" = 65534; command -v ip >/dev/null; route="$(ip route show default)"; route6="$(ip -6 route show default)"; test -z "$route$route6"; test "$(ip -o link show | wc -l)" -eq 1; test -z "${OPENROUTER_API_KEY:-}${GITHUB_TOKEN:-}${RUNNER_TOKEN:-}"; grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status; echo "PASS restricted UID, no default network route, no provider credentials, no new privileges"'
 (
  cd "$tmp/tools"

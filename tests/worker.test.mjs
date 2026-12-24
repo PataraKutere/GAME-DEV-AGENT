@@ -824,17 +824,59 @@ test('panel separates terminal archive from working tasks with independent limit
  assert.equal((await worker.fetch(req('/api/jobs?view=panel','GET',null,'wrong'),env)).status,401);
  const legacy=await(await worker.fetch(req('/api/jobs'),env)).json();assert.equal(legacy.jobs.length,50);assert.equal(legacy.archive,undefined);
 });
-test('old unlinked cancellation stays pending without starving fresh tasks, and manual sync remains available',async(t)=>{
+test('old unlinked cancellation gets an honest archive marker, stops polling and keeps manual sync',async(t)=>{
  const {env,sql}=realistic();
  const id=crypto.randomUUID(),fresh=crypto.randomUUID();
  sql.prepare("INSERT INTO jobs(id,idea,engine,status,created,synced_at,cancel_requested_at) VALUES(?,?,'godot','cancel_requested',datetime('now','-5 hours'),?,?)").run(id,'Legacy unlinked',Date.now()-120000,Date.now()-14400000);
  sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,'godot','running')").run(fresh,'Current active');
  let calls=0;
- t.mock.method(globalThis,'fetch',async(url,o)=>{assert.ok(!o?.method||o.method==='GET');calls++;return Response.json({workflow_runs:[]});});
+ t.mock.method(globalThis,'fetch',async(url,o)=>{assert.ok(!o?.method||o.method==='GET');calls++;return Response.json({total_count:0,workflow_runs:[]});});
  const r=await worker.fetch(req('/api/sync','POST'),env);assert.equal(r.status,200);assert.equal((await r.json()).checked,1);assert.equal(calls,1);
  assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'cancel_requested');
- const manual=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(manual.status,200);assert.equal((await manual.json()).found,false);assert.equal(calls,2);
- assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'cancel_requested');
+ const manual=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(manual.status,200);const body=await manual.json();assert.equal(body.found,false);assert.equal(body.cancellation_unresolved,true);assert.equal(calls,3);
+ const old=sql.prepare('SELECT status,detail,run_url FROM jobs WHERE id=?').get(id);assert.equal(old.status,'cancel_requested');assert.equal(old.run_url,null);assert.match(old.detail,/İptal doğrulanamadı \(arşiv\)/);
+ sql.prepare('UPDATE jobs SET synced_at=0 WHERE id=?').run(id);
+ assert.equal((await(await worker.fetch(req('/api/sync','POST'),env)).json()).checked,0);assert.equal(calls,3);
+});
+test('old cancellation finds historical exact terminal run independent of recent page, never posts cancellation',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='912395';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,created,cancel_requested_at) VALUES(?,?,'godot','cancel_requested',datetime('now','-5 hours'),?)").run(id,'Legacy exact proof',Date.now()-14400000);
+ const run={id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'completed',conclusion:'cancelled'};
+ let exact=0;let query='';
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  assert.ok(!o?.method||o.method==='GET');
+  if(url.includes('per_page=100&created=')){query=decodeURIComponent(url);return Response.json({total_count:1,workflow_runs:[run]});}
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:[]});
+  if(url.endsWith('/actions/runs/'+rid)){exact++;return Response.json(run);}
+  throw Error('unexpected '+url);
+ });
+ const reply=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(reply.status,200);assert.equal((await reply.json()).job.status,'cancelled');assert.equal(exact,1);assert.match(query,/created=.*Z\.\.\d{4}-/);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,uiRun+rid);
+});
+test('old cancellation never links legacy title or incomplete historical evidence',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='912396';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,created,cancel_requested_at) VALUES(?,?,'godot','cancel_requested',datetime('now','-5 hours'),?)").run(id,'Legacy ambiguous title',Date.now()-14400000);
+ const run={id:Number(rid),event:'workflow_dispatch',display_title:'Oyun geliştir',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'completed',conclusion:'cancelled'};
+ let historyComplete=true;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  assert.ok(!o?.method||o.method==='GET');
+  if(url.includes('per_page=100&created='))return Response.json({total_count:historyComplete?1:101,workflow_runs:[historyComplete?run:{...run,display_title:'GDA | '+id}]});
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:[]});
+  if(url.endsWith('/actions/runs/'+rid))return Response.json(run);
+  throw Error('unexpected '+url);
+ });
+ const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);};
+ assert.equal((await(await sync()).json()).cancellation_unresolved,true);historyComplete=false;
+ assert.equal((await(await sync()).json()).cancellation_unresolved,true);
+ sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/link','POST',{run_id:rid}),env)).status,409);
+ const row=sql.prepare('SELECT status,run_url FROM jobs WHERE id=?').get(id);assert.equal(row.status,'cancel_requested');assert.equal(row.run_url,null);
+});
+test('cancel_requested with durable ready and no dispatch claim can resolve locally; NULL never can',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID();
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase,cancel_requested_at) VALUES(?,?,'godot','cancel_requested','ready',?)").run(id,'Never dispatched before cancellation',Date.now());
+ t.mock.method(globalThis,'fetch',async()=>{throw Error('never query GitHub for proved never claimed');});
+ const r=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal(r.status,200);
+ const body=await r.json();assert.equal(body.job.status,'cancelled');assert.equal(body.found,false);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,null);
 });
 test('superseded quota history is archived and excluded from active quota summary',async()=>{
  const {env,sql}=realistic();
@@ -1013,4 +1055,28 @@ test('historical 3D source recovery remains pinned to original manifest, scope a
  sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,error_template_version,error_scope) VALUES(?,?,'godot','verified',?,?,?,?)").run(id,'verified historical 3D',uiRun+rid,JSON.stringify({template_profile:'3d_starter'}),TEMPLATE_3D_V1,scope);
  t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',status:'completed',display_title:'GDA | '+id});if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'verified-game-build',size_in_bytes:50,expired:false}]});if(url.endsWith('/dispatches')){actual=JSON.parse(o.body).inputs;return new Response(null,{status:204});}throw Error(url);});
  const r=await worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id:child}),env);assert.equal(r.status,201);assert.equal(actual.template_profile,'3d_starter');assert.equal(actual.template_version,TEMPLATE_3D_V1);assert.equal(JSON.parse(actual.known_error_fingerprints).scope,scope);const entry=sql.prepare('SELECT * FROM jobs WHERE id=?').get(child);assert.equal(entry.error_template_version,TEMPLATE_3D_V1);assert.equal(entry.error_scope,scope);assert.equal(JSON.parse(entry.dispatch_inputs_json).template_version,TEMPLATE_3D_V1);
+});
+
+
+test('explicit creator3d dispatch is opt-in, exact-version and idempotent; locked modes unchanged',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_CREATOR_3D,TEMPLATE_3D}=await import('../cloud/template-profile.mjs');let sent=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/dispatches')){sent.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}throw Error(url);});
+ const id=crypto.randomUUID(),body={request_id:id,engine:'godot',idea:'Build a distinct 3D obstacle course',template_profile:'creator3d'};
+ const r=await worker.fetch(req('/api/jobs','POST',body),env);assert.equal(r.status,201);
+ assert.equal(sent.length,1);assert.equal(sent[0].template_profile,'creator3d');assert.equal(sent[0].template_version,TEMPLATE_CREATOR_3D);
+ const row=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),snapshot=JSON.parse(row.dispatch_inputs_json);
+ assert.equal(snapshot.template_profile,'creator3d');assert.equal(snapshot.template_version,TEMPLATE_CREATOR_3D);assert.equal(row.error_template_version,TEMPLATE_CREATOR_3D);assert.equal(row.green_gate_required,1);
+ assert.equal(JSON.parse(sent[0].known_error_fingerprints).template_version,TEMPLATE_CREATOR_3D);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,200);assert.equal(sent.length,1);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{...body,template_profile:'3d_starter'}),env)).status,409);assert.equal(sent.length,1);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{engine:'three',idea:'Invalid mode pairing',template_profile:'creator3d'}),env)).status,400);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Invalid creator project pairing',project_id:'existing',template_profile:'creator3d'}),env)).status,400);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Locked 3D unchanged',template_profile:'3d_starter'}),env)).status,201);assert.equal(sent[1].template_version,TEMPLATE_3D);
+});
+test('creator3d continuation preserves exact source and version scope',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_CREATOR_3D}=await import('../cloud/template-profile.mjs'),id=crypto.randomUUID(),child=crypto.randomUUID(),rid='87214',scope='b'.repeat(64);let actual;
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,error_template_version,error_scope) VALUES(?,?,'godot','verified',?,?,?,?)").run(id,'verified creator 3D',uiRun+rid,JSON.stringify({template_profile:'creator3d',template_version:TEMPLATE_CREATOR_3D}),TEMPLATE_CREATOR_3D,scope);
+ t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',status:'completed',display_title:'GDA | '+id});if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'verified-game-build',size_in_bytes:50,expired:false}]});if(url.endsWith('/dispatches')){actual=JSON.parse(o.body).inputs;return new Response(null,{status:204});}throw Error(url);});
+ const r=await worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id:child}),env);assert.equal(r.status,201);assert.equal(actual.template_profile,'creator3d');assert.equal(actual.template_version,TEMPLATE_CREATOR_3D);assert.equal(JSON.parse(actual.known_error_fingerprints).scope,scope);
+ const entry=sql.prepare('SELECT * FROM jobs WHERE id=?').get(child);assert.equal(entry.error_template_version,TEMPLATE_CREATOR_3D);assert.equal(entry.error_scope,scope);assert.equal(JSON.parse(entry.dispatch_inputs_json).template_profile,'creator3d');
 });

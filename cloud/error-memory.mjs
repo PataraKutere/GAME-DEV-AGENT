@@ -28,15 +28,15 @@ async function currentScope(env,job){
   const p=await env.DB.prepare('SELECT engine,project_id,error_scope,error_template_version,dispatch_inputs_json,diagnostic FROM jobs WHERE id=?').bind(job.parent_job_id).first();
   if(p&&!p.diagnostic&&p.engine===job.engine&&p.project_id===job.project_id&&profileVersion(p)===profileVersion(job)&&scopeKey(p.error_scope))return p.error_scope;
   // Missing historical scope: do not guess that distinct legacy game trees are related.
-  return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
+  return digest(JSON.stringify([profileOf(job)==='creator3d'?'gda-creator3d-lineage-v1':profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
  }
  let snapshot={};try{snapshot=JSON.parse(job.dispatch_inputs_json||'{}')||{};}catch{}
  if(job.project_id){
   const project=await env.DB.prepare('SELECT repository,branch FROM projects WHERE id=?').bind(job.project_id).first();
   // A different repository or branch is a different failure domain.
-  if(project)return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-project-v2':'gda-project-v2',job.project_id,snapshot.project_repository||snapshot.repository||project.repository,snapshot.project_branch||snapshot.branch||project.branch,snapshot.repository?'repository':'locked']));
+  if(project)return digest(JSON.stringify([profileOf(job)==='creator3d'?'gda-creator3d-project-v1':profileOf(job)==='3d_starter'?'gda-3d-project-v2':'gda-project-v2',job.project_id,snapshot.project_repository||snapshot.repository||project.repository,snapshot.project_branch||snapshot.branch||project.branch,snapshot.repository?'repository':'locked']));
  }
- return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
+ return digest(JSON.stringify([profileOf(job)==='creator3d'?'gda-creator3d-lineage-v1':profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
 }
 // Scope is set by the Worker using durable job/project identity immediately before
 // dispatch, never taken from model output or a runner receipt.

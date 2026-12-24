@@ -8,6 +8,7 @@ from pathlib import Path
 from .context import allowed
 from .green2d import CONFIG, MARKER, initialize, validate_locked, profile
 from .provenance import BUILD_FILES, MAX_FILES, MAX_BYTES
+from . import creator3d
 
 MAX_LEGACY_FILES = 12
 MAX_LEGACY_BYTES = 512 * 1024
@@ -51,6 +52,9 @@ def inventory(root, allow_build_outputs=False):
 
 def capture(root, locked, legacy_authorized=False):
     root=Path(root)
+    if creator3d.is_creator(root):
+        creator3d.validate(root,creator3d.VERSION)
+        return {"schema":1,"policy":"creator3d","files":inventory(root)}
     if locked:
         validate_locked(root)
     elif not legacy_authorized:
@@ -66,13 +70,20 @@ def fresh_locked(name="green2d"):
         return capture(root,True)
 
 def check(root, receipt, allow_build_outputs=False):
-    if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("policy") not in ("locked2d","locked3d","legacy") or not isinstance(receipt.get("files"),dict):
+    if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("policy") not in ("locked2d","locked3d","legacy","creator3d") or not isinstance(receipt.get("files"),dict):
         raise ValueError("Invalid trusted scope receipt")
     root=Path(root)
     original=receipt["files"]
     current=inventory(root,allow_build_outputs)
     changed=sorted(k for k in set(original)|set(current) if original.get(k)!=current.get(k))
-    if receipt["policy"] in ("locked2d","locked3d"):
+    if receipt["policy"]=="creator3d":
+        creator3d.validate(root,creator3d.VERSION,allow_build_outputs=allow_build_outputs)
+        if any(not creator3d.permitted_source(k) for k in changed):
+            raise ValueError("Creator3D patch escaped source scope")
+        size=sum(original.get(k,{}).get("size",0)+current.get(k,{}).get("size",0) for k in changed)
+        if len(changed)>MAX_LEGACY_FILES or size>MAX_LEGACY_BYTES:
+            raise ValueError("Creator3D cumulative patch exceeds changed-file or byte limit")
+    elif receipt["policy"] in ("locked2d","locked3d"):
         validate_locked(root,"3d_starter" if receipt["policy"]=="locked3d" else "green2d")
         if any(k!=CONFIG for k in changed):
             raise ValueError("Locked patch escaped src/level.json: "+", ".join(changed[:12]))

@@ -53,3 +53,25 @@ class Green3DTest(unittest.TestCase):
             config.pop('arena_theme');config['wave_count']=3
             self.assertNotIn('arena_theme',validate_config(config,camera=True,combat=True,waves=True))
             self.assertEqual(validate_config(config,camera=True,combat=True,waves=True,theme=True)['arena_theme'],'default')
+
+    def test_explicit_title_from_real_instruction(self):
+        from agent.green2d import explicit_game_title
+        self.assertEqual(explicit_game_title("3D arena oyunu: NEON KORİDOR. camera_mode: follow, combat_mode: arena"),"NEON KORİDOR")
+        self.assertEqual(explicit_game_title("CRYSTAL RUN isimli basit oyun geliştir"),"CRYSTAL RUN")
+        self.assertIsNone(explicit_game_title("camera_mode: follow; wave_count: 3"))
+        self.assertIsNone(explicit_game_title("oyunu: <script>alert(1)</script>"))
+
+    def test_locked_configuration_keeps_user_named_game_when_model_returns_default(self):
+        from unittest.mock import Mock
+        from agent.orchestrator import git
+        from agent.green2d import configure
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)/'game';initialize(root,'3d_starter')
+            for args in (('init','-q'),('config','user.name','Fixture'),('config','user.email','fixture@localhost'),('add','.'),('commit','-qm','base')):git(root,*args)
+            candidate=json.loads((root/CONFIG).read_text())
+            candidate.update(title='3D STARTER',camera_mode='follow',combat_mode='arena',wave_count=3,arena_theme='neon')
+            provider=Mock();provider.ask.return_value=json.dumps(candidate)
+            self.assertTrue(configure(provider,root,'3D arena oyunu: NEON KORİDOR. camera_mode: follow, combat_mode: arena, wave_count: 3',Path(tmp)/'report.json'))
+            self.assertEqual(json.loads((root/CONFIG).read_text()),{**candidate,'title':'NEON KORİDOR'})
+            self.assertTrue(validate_locked(root,'3d_starter'))
+            self.assertEqual(git(root,'diff','HEAD~1','--name-only').strip(),CONFIG)

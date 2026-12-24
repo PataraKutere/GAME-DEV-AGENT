@@ -11,7 +11,12 @@ def apply_blocks(root, edits, scope):
     if top.returncode==0 and Path(top.stdout.strip()).resolve()!=root:
         raise ValueError("Game source must be isolated from its parent Git workspace")
     from .green2d import is_locked, CONFIG
-    if is_locked(root) and any(not isinstance(edit,dict) or edit.get("path")!=CONFIG for edit in edits):
+    from . import creator3d
+    if creator3d.is_creator(root):
+        creator3d.validate(root,creator3d.VERSION)
+        if any(not isinstance(edit,dict) or not isinstance(edit.get("path"),str) or not creator3d.permitted_source(edit["path"]) for edit in edits):
+            raise ValueError("SCOPE_BLOCKED: Creator3D permits only approved src/ code/resources")
+    elif is_locked(root) and any(not isinstance(edit,dict) or edit.get("path")!=CONFIG for edit in edits):
         raise ValueError("SCOPE_BLOCKED: locked source permits only "+CONFIG)
     originals, updates = {}, {}
     for edit in edits:

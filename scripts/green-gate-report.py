@@ -49,12 +49,19 @@ def main():
     actual=sha(apk)
     expected={"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True}
     from agent.green2d import is_locked,profile,validate_locked,version_for_root
-    is3d=is_locked(root) and profile(root)=="3d_starter"
+    from agent.creator3d import PROFILE,VERSION,expected_profile,verify_observation
+    active_profile=expected_profile(root,os.getenv("GDA_TEMPLATE_PROFILE","green2d"),os.getenv("GDA_TEMPLATE_VERSION") or None,build=True)
+    iscreator=active_profile==PROFILE
+    is3d=not iscreator and is_locked(root) and profile(root)=="3d_starter"
     if workflow=="green3d-acceptance.yml" and not is3d:raise ValueError("3D acceptance requires the locked 3D source")
     if os.environ.get("GDA_TEMPLATE_PROFILE")=="3d_starter" and not is3d:raise ValueError("3D task requires its own locked source")
     if is3d:
         validate_locked(root,"3d_starter",os.getenv("GDA_TEMPLATE_VERSION") or None)
         expected.update(schema=2,profile="3d_starter",scene_3d=True,template_version=version_for_root(root))
+    if iscreator:
+        if workflow!="develop.yml":raise ValueError("Creator3D proof restricted to explicit develop workflow")
+        verify_observation(root)
+        expected.update(schema=3,profile=PROFILE,scene_3d=True,template_version=VERSION,source_changed=True,input_observed=True)
     if p != expected or actual!=(root/"game-arm64-debug.apk.sha256").read_text().split()[0]:
         raise ValueError("APK actual SHA-256 does not match trusted build proof")
     verify_downloaded_apk(root)

@@ -87,6 +87,9 @@ def error_signature(path,default_stage="build"):
 _EARLY_KINDS={"gdscript_parse","missing_resource","build_export","signature","scope","runtime","toolchain"}
 
 def template_version(profile="green2d"):
+    if profile=="creator3d":
+        from .creator3d import VERSION
+        return VERSION
     from .green2d import version_for
     return version_for(profile)
 

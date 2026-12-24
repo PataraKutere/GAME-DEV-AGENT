@@ -1,4 +1,4 @@
-import {is3dVersion,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
+import {is3dVersion,validCreator3d,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
 import {verifyGreenGateOidc} from './github-auth.mjs';
 const repo='PataraKutere/GAME-DEV-AGENT',base='https://github.com/'+repo+'/actions/runs/';
 const id=s=>typeof s==='string'&&/^[1-9][0-9]{0,19}$/.test(s);
@@ -11,7 +11,7 @@ const proofFields=['schema','apk_sha256','apk_bytes','syntax','smoke','arm64_sig
 export function validateGreenProof(b){
  if(!exact(b,['run_id','run_attempt','job_id','workflow','proof'])||!id(b.run_id)||!Number.isSafeInteger(b.run_attempt)||b.run_attempt<1||b.run_attempt>10000||!workflows.includes(b.workflow)||(b.workflow==='develop.yml'?!uuid(b.job_id):b.job_id!==null))return null;
  const p=b.proof;
- if(!(exact(p,proofFields)&&p.schema===1||exact(p,[...proofFields,'profile','scene_3d','template_version'])&&p.schema===2&&p.profile==='3d_starter'&&p.scene_3d===true&&is3dVersion(p.template_version))||!hash(p.apk_sha256)||!Number.isSafeInteger(p.apk_bytes)||p.apk_bytes<=0||p.apk_bytes>512*1024*1024||p.syntax!==true||p.smoke!==true||p.arm64_sign!==true||!proofMatchesWorkflow(p,b.workflow))return null;
+ if(!(exact(p,proofFields)&&p.schema===1||exact(p,[...proofFields,'profile','scene_3d','template_version'])&&p.schema===2&&p.profile==='3d_starter'&&p.scene_3d===true&&is3dVersion(p.template_version)||exact(p,[...proofFields,'profile','scene_3d','template_version','source_changed','input_observed'])&&validCreator3d(p)&&b.workflow==='develop.yml')||!hash(p.apk_sha256)||!Number.isSafeInteger(p.apk_bytes)||p.apk_bytes<=0||p.apk_bytes>512*1024*1024||p.syntax!==true||p.smoke!==true||p.arm64_sign!==true||!proofMatchesWorkflow(p,b.workflow))return null;
  return b;
 }
 function savedProof(g){try{return JSON.parse(g.proof_json)}catch{return null;}}

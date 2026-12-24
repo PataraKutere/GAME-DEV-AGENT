@@ -1,0 +1,176 @@
+"""Local fixtures only: real headless engine observations, no claim of AI generation."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent import creator3d as c
+from agent.diff_scope_guard import capture, check
+from agent.patch import apply_blocks
+from agent.runtime_evidence import from_log
+
+REPO=Path(__file__).resolve().parents[1]
+FIXTURE='''extends Node3D
+var actor: CharacterBody3D
+
+func _ready() -> void:
+	if not InputMap.has_action("move_right"):
+		InputMap.add_action("move_right")
+	var key := InputEventKey.new()
+	key.physical_keycode = KEY_D
+	InputMap.action_add_event("move_right", key)
+	actor = CharacterBody3D.new()
+	add_child(actor)
+	var shape := CollisionShape3D.new()
+	shape.shape = BoxShape3D.new()
+	actor.add_child(shape)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = BoxMesh.new()
+	actor.add_child(mesh)
+	var camera := Camera3D.new()
+	add_child(camera)
+	camera.position = Vector3(0, 4, 7)
+	camera.look_at(Vector3.ZERO)
+	camera.current = true
+	var sun := DirectionalLight3D.new()
+	add_child(sun)
+
+func _physics_process(_delta: float) -> void:
+	actor.velocity = Vector3(Input.get_action_strength("move_right") * 4.0, 0, 0)
+	actor.move_and_slide()
+'''
+def write_fixture(root):
+    """CI test-only hand-written source; never a user game or AI result."""
+    root=Path(root)
+    c.initialize(root,c.VERSION)
+    (root/"src/main.gd").write_text(FIXTURE)
+    return root
+
+class Creator3DTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)/"game"
+        c.initialize(self.root,c.VERSION)
+
+    def set_source(self, code=FIXTURE):
+        (self.root/"src/main.gd").write_text(code)
+
+    def test_explicit_bootstrap_no_unlock(self):
+        self.assertEqual(c.manifest_hash(c.manifest()), c.VERSION)
+        self.assertTrue(c.is_creator(self.root))
+        self.assertEqual(c.expected_profile(self.root,"creator3d",c.VERSION),"creator3d")
+        with self.assertRaises(ValueError):c.expected_profile(self.root,"green2d",None)
+        with self.assertRaises(ValueError):c.expected_profile(self.root,"creator3d","0"*64)
+        with self.assertRaises(ValueError):c.validate(self.root,c.VERSION,require_changed=True)
+        receipt=capture(self.root,True)
+        self.assertEqual(receipt["policy"],"creator3d")
+        self.set_source()
+        self.assertEqual(check(self.root,receipt),["src/main.gd"])
+        self.assertEqual(c.expected_profile(self.root,"creator3d",c.VERSION),"creator3d")
+        (self.root/c.MARKER).unlink()
+        with self.assertRaises(ValueError):check(self.root,receipt)
+        with self.assertRaises(ValueError):c.expected_profile(self.root,"creator3d",c.VERSION)
+
+    def test_forged_marker_and_scope(self):
+        receipt=capture(self.root,True)
+        self.set_source()
+        preset=self.root/"export_presets.cfg"
+        original=preset.read_text()
+        # Only exact identity options are modified by the trusted tooling.
+        preset.write_text(original.replace("org.gamedevagent.game", "org.gamedevagent.game.g123")+"version/code=2\nversion/name=\"1.0.0\"\n")
+        c.validate(self.root,c.VERSION,require_changed=True)
+        with self.assertRaises(ValueError): check(self.root,receipt) # not model-editable
+        preset.write_text(original.replace("permissions/internet=false","permissions/internet=true"))
+        with self.assertRaises(ValueError):c.validate(self.root,c.VERSION,require_changed=True)
+        preset.write_text(original)
+        for i in range(12):
+            (self.root/"src"/f"extra{i}.gd").write_text("extends Node3D\n")
+        with self.assertRaises(ValueError): check(self.root,receipt)
+
+    def test_forged_proof_and_file_scope(self):
+        receipt=capture(self.root,True)
+        self.set_source(FIXTURE+'\n# GDA_CREATOR3D_PROBE fake\n')
+        with self.assertRaises(ValueError):check(self.root,receipt)
+        for dangerous in ("OS.execute(\"cmd\", [])","HTTPRequest.new()","GDExtensionManager.load_extension(\"res://bad.gdextension\")"):
+            self.set_source(FIXTURE+'\n# '+dangerous+'\n')
+            with self.assertRaises(ValueError):check(self.root,receipt)
+        self.set_source(FIXTURE+'\n# user://slot.json is permitted\n')
+        check(self.root,receipt)
+        (self.root/"out.sh").write_text("echo test")
+        with self.assertRaises(ValueError):check(self.root,receipt)
+        (self.root/"out.sh").unlink()
+        self.set_source("extends Node3D\n#"+"x"*(512*1024))
+        with self.assertRaises(ValueError):check(self.root,receipt)
+
+    def test_orchestrator_selects_real_patch_pipeline_not_parameter_mode(self):
+        # Explicit fake provider: tests routing to real Git-backed plan/code
+        # stage, NOT evidence of an actual model creating this fixture.
+        import sys
+        from unittest.mock import patch
+        from agent import orchestrator
+        destination=Path(self.tmp.name)/"created-by-pipeline"
+        scope=Path(self.tmp.name)/"scope.json"
+        calls=[]
+        class FixtureProvider:
+            response_metadata=[]
+            def ask(self, role, system, prompt, **kwargs):
+                calls.append(role)
+                if role=="plan":
+                    return json.dumps([{"title":"World movement","acceptance":"Create working 3D world and movement","files":["src/main.gd"]}])
+                return json.dumps([{"old":(c.TEMPLATE/"src/main.gd").read_text(),"new":FIXTURE}])
+        env={"GDA_TEMPLATE_PROFILE":"creator3d","GDA_TEMPLATE_VERSION":c.VERSION,"GDA_GREEN_TEMPLATE":"1","GDA_SCOPE_RECEIPT":str(scope),"GDA_CANCEL_ENFORCE":"0","GDA_PROGRESS_TOKEN":""}
+        argv=["orchestrator","--engine","godot","--idea","Build a playable original scene.","--provider","auto","--planner","","--coder","","--output",str(destination)]
+        with patch.dict(os.environ,env),patch.object(sys,"argv",argv),patch.object(orchestrator,"select_provider",return_value=FixtureProvider()):
+            orchestrator.main()
+        self.assertEqual(calls,["plan","code"])
+        self.assertEqual((destination/"src/main.gd").read_text(),FIXTURE)
+        self.assertEqual(check(destination,json.loads(scope.read_text())),["src/main.gd"])
+        self.assertEqual(json.loads((destination.parent/(destination.name+"-report.json")).read_text())[0]["status"],"static_pass")
+
+    def test_patch_allows_creator_gdscript_not_locked_config_only(self):
+        subprocess.run(["git","init","-q",str(self.root)],check=True)
+        original=(self.root/"src/main.gd").read_text()
+        receipt=capture(self.root,True)
+        apply_blocks(self.root,[{"path":"src/main.gd","old":original,"new":FIXTURE}],["src/main.gd"])
+        self.assertEqual(check(self.root,receipt),["src/main.gd"])
+        with self.assertRaises(ValueError):
+            apply_blocks(self.root,[{"path":"project.godot","old":"x","new":"y"}],["project.godot"])
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
+    def test_real_godot_positive_and_negative(self):
+        runtime=Path(self.tmp.name)/"runtime"
+        runtime.mkdir()
+        env={**os.environ,"HOME":str(runtime),"XDG_CACHE_HOME":str(runtime),"XDG_CONFIG_HOME":str(runtime),"XDG_DATA_HOME":str(runtime)}
+        def run(*args):
+            return subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),*args],env=env,capture_output=True,text=True,timeout=30)
+        self.set_source()
+        imported=run("--editor","--import","--quit")
+        self.assertEqual(imported.returncode,0,imported.stdout+imported.stderr)
+        probe=run("--script",str(REPO/"scripts/runtime-probe.gd"))
+        self.assertEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        report=self.root/"game-runtime-probe.json"
+        report.write_text(json.dumps(from_log(probe.stdout+probe.stderr)))
+        probe=run("--script",str(REPO/"scripts/creator3d-smoke.gd"))
+        self.assertEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        log=Path(self.tmp.name)/"creator.log";log.write_text(probe.stdout+probe.stderr)
+        c.attach_observation(self.root,log,report)
+        self.assertGreaterEqual(c.verify_observation(self.root)["new_moving"],1)
+        # Source changes after proof are rejected, even if a plausible prior
+        # runtime receipt is present. Real no-input world movement must fail.
+        self.set_source(FIXTURE.replace('Input.get_action_strength("move_right") * 4.0','0.0'))
+        with self.assertRaises(ValueError): c.verify_observation(self.root)
+        probe=run("--script",str(REPO/"scripts/creator3d-smoke.gd"))
+        self.assertNotEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        self.assertIn("no new collision-bearing world movement",probe.stdout+probe.stderr)
+        self.set_source((c.TEMPLATE/"src/main.gd").read_text())
+        with self.assertRaises(ValueError): c.validate(self.root,c.VERSION,require_changed=True,allow_build_outputs=True)
+        probe=run("--script",str(REPO/"scripts/creator3d-smoke.gd"))
+        self.assertNotEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        self.assertIn("camera, visible mesh or enabled 3D collision shape absent",probe.stdout+probe.stderr)
+
+if __name__=="__main__":
+    unittest.main()

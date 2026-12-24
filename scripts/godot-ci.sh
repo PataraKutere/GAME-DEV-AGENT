@@ -15,6 +15,10 @@ else
 fi
 unzip -q "$tmp/godot.zip" -d "$tmp"
 godot="$tmp/Godot_v${version}_linux.x86_64"
+profile="$(python3 -m agent.creator3d expect "$project")"
+if [[ "$profile" == creator3d ]]; then
+    python3 -m agent.creator3d validate "$project"
+fi
 timeout 180 "$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
 if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/import.log"; then exit 1; fi
 timeout 180 "$godot" --headless --path "$project" --quit-after 30 2>&1 | tee "$tmp/run.log"
@@ -44,9 +48,11 @@ if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     grep -q '^PASS Crystal Run:' "$tmp/crystal.log"
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/crystal.log"; then exit 1; fi
 fi
-profile="legacy"
-if [[ -f "$project/demirgame-profile.json" ]]; then
-    profile=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["profile"]; assert p in ("green2d","3d_starter"); print(p)' "$project/demirgame-profile.json")
+if [[ "$profile" == creator3d ]]; then
+    timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/creator3d-smoke.gd" 2>&1 | tee "$tmp/creator3d.log"
+    python3 -m agent.creator3d observe "$project" "$tmp/creator3d.log" "$project/game-runtime-probe.json"
+elif [[ -f "$project/demirgame-profile.json" ]]; then
+    [[ "$profile" == green2d || "$profile" == 3d_starter ]]
     if [[ "$profile" == '3d_starter' ]]; then
         timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/green3d-smoke.gd" 2>&1 | tee "$tmp/green3d.log"
         grep -q '^PASS GREEN3D scene camera movement interaction HUD and no crash$' "$tmp/green3d.log"
@@ -197,7 +203,7 @@ PYMANIFEST
 cert="$(python3 "$script_dir/apk-signing-cert.py" "$tmp/signing.txt")"
 mv "$tmp/signed.apk" "$apk"
 # The model-selected level must actually ship, not only exist in source.
-if [[ -f "$project/demirgame-profile.json" ]]; then
+if [[ "$profile" == green2d || "$profile" == 3d_starter ]]; then
     unzip -p "$apk" assets/src/level.json > "$tmp/exported-level.json"
     cmp "$project/src/level.json" "$tmp/exported-level.json"
     echo "PASS locked level parameters included byte-for-byte in signed Android APK"
@@ -223,6 +229,10 @@ proof={"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":Tr
 if sys.argv[3]=="3d_starter":
     manifest=json.loads((apk.parent/"demirgame-profile.json").read_text())["locked_files"]
     proof.update(schema=2,profile="3d_starter",scene_3d=True,template_version=hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+elif sys.argv[3]=="creator3d":
+    from agent.creator3d import VERSION,verify_observation
+    verify_observation(apk.parent)
+    proof.update(schema=3,profile="creator3d",scene_3d=True,template_version=VERSION,source_changed=True,input_observed=True)
 Path(sys.argv[2]).write_text(json.dumps(proof,sort_keys=True))
 print("PASS green APK local SHA-256 and build checks; D1 confirmation pending")
 PYGREEN
