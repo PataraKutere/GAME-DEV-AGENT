@@ -994,3 +994,15 @@ test('verified report reconciles completed gate during active workflow; exact re
  const still=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(still.status,'verified');assert.equal(still.apk_sha256,sha);assert.equal(still.artifact_url,artifact);
  sql.prepare('UPDATE jobs SET cancel_requested_at=123 WHERE id=?').run(id);assert.equal((await post()).status,409);
 });
+
+test('explicit new 3D starter dispatch selects separate template and immutable scope, while 2D is unchanged',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_3D,TEMPLATE_2D}=await import('../cloud/template-profile.mjs');let inputs=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/dispatches')){inputs.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}throw Error(url);});
+ const id=crypto.randomUUID(),body={request_id:id,engine:'godot',idea:'Build a 3D starter',template_profile:'3d_starter'};
+ assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,201);assert.equal(inputs[0].template_profile,'3d_starter');assert.equal(JSON.parse(inputs[0].known_error_fingerprints).template_version,TEMPLATE_3D);
+ const row=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(JSON.parse(row.dispatch_inputs_json).template_profile,'3d_starter');assert.equal(row.error_template_version,TEMPLATE_3D);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,200);assert.equal(inputs.length,1);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{...body,template_profile:'green2d'}),env)).status,409);
+ const two=await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Build a normal 2D starter'}),env);assert.equal(two.status,201);assert.equal(inputs[1].template_profile,undefined);assert.equal(JSON.parse(inputs[1].known_error_fingerprints).template_version,TEMPLATE_2D);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{engine:'three',idea:'Invalid pairing',template_profile:'3d_starter'}),env)).status,400);
+});

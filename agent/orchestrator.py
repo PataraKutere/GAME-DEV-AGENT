@@ -354,10 +354,11 @@ def main():
             raise SystemExit("Resume requires a clean workspace")
     else:
         if root.exists(): raise SystemExit("Output already exists")
-        if locked_new:green2d.initialize(root)
+        if locked_new:green2d.initialize(root,os.getenv("GDA_TEMPLATE_PROFILE") or "green2d")
         else:shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
         git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","DemirGame")
         git(root,"add",".");git(root,"commit","-m","Initial engine template")
+    if os.getenv("GDA_TEMPLATE_PROFILE")=="3d_starter":green2d.validate_locked(root,"3d_starter")
     from .diff_scope_guard import capture as capture_scope,check as check_scope
     scope_path=os.getenv("GDA_SCOPE_RECEIPT")
     scope=None

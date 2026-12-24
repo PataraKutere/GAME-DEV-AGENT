@@ -44,10 +44,18 @@ if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     grep -q '^PASS Crystal Run:' "$tmp/crystal.log"
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/crystal.log"; then exit 1; fi
 fi
+profile="legacy"
 if [[ -f "$project/demirgame-profile.json" ]]; then
-    timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/green2d-smoke.gd" 2>&1 | tee "$tmp/green2d.log"
-    grep -q '^PASS GREEN2D mechanics and no crash$' "$tmp/green2d.log"
-    if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/green2d.log"; then exit 1; fi
+    profile=$(python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["profile"]; assert p in ("green2d","3d_starter"); print(p)' "$project/demirgame-profile.json")
+    if [[ "$profile" == '3d_starter' ]]; then
+        timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/green3d-smoke.gd" 2>&1 | tee "$tmp/green3d.log"
+        grep -q '^PASS GREEN3D scene camera movement interaction HUD and no crash$' "$tmp/green3d.log"
+        if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/green3d.log"; then exit 1; fi
+    else
+        timeout 60 "$godot" --headless --fixed-fps 60 --path "$project" --script "$script_dir/green2d-smoke.gd" 2>&1 | tee "$tmp/green2d.log"
+        grep -q '^PASS GREEN2D mechanics and no crash$' "$tmp/green2d.log"
+        if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/green2d.log"; then exit 1; fi
+    fi
 fi
 # Export debug APK using matching official templates and runner SDK.
 if [ -n "${GDA_TEMPLATES_ARCHIVE:-}" ]; then
@@ -206,11 +214,15 @@ PYSIGN
 
 # Trusted proof is written only after real syntax, smoke, ARM64 export,
 # zipalign, signer verification and actual local SHA checks have passed.
-python3 - "$apk" "$project/green-apk-proof.json" <<'PYGREEN'
+python3 - "$apk" "$project/green-apk-proof.json" "$profile" <<'PYGREEN'
 import hashlib,json,sys
 from pathlib import Path
 apk=Path(sys.argv[1]);actual=hashlib.sha256(apk.read_bytes()).hexdigest()
 assert actual==Path(str(apk)+".sha256").read_text().split()[0]
-Path(sys.argv[2]).write_text(json.dumps({"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True},sort_keys=True))
+proof={"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True}
+if sys.argv[3]=="3d_starter":
+    manifest=json.loads((apk.parent/"demirgame-profile.json").read_text())["locked_files"]
+    proof.update(schema=2,profile="3d_starter",scene_3d=True,template_version=hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+Path(sys.argv[2]).write_text(json.dumps(proof,sort_keys=True))
 print("PASS green APK local SHA-256 and build checks; D1 confirmation pending")
 PYGREEN

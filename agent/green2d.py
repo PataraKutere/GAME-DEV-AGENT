@@ -5,6 +5,8 @@ from .planner import decode
 from .providers import QuotaDeferred
 
 TEMPLATE=Path(__file__).resolve().parents[1]/"templates"/"godot2d"
+TEMPLATE_3D=TEMPLATE.with_name("godot3d")
+PROFILES={"green2d":TEMPLATE,"3d_starter":TEMPLATE_3D}
 MARKER="demirgame-profile.json"
 CONFIG="src/level.json"
 SCHEMA={"type":"object","additionalProperties":False,"required":["title","goal","time_limit","health","difficulty","accent"],"properties":{
@@ -32,18 +34,30 @@ def validate_config(d):
 def locked_files(template=TEMPLATE):
  return {p.relative_to(template).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(template.rglob("*")) if p.is_file() and p.relative_to(template).as_posix() not in (CONFIG,"export_presets.cfg") and not any(x.startswith(".") for x in p.relative_to(template).parts)}
 
-def initialize(root):
- shutil.copytree(TEMPLATE,root)
- (root/MARKER).write_text(json.dumps({"schema":1,"profile":"green2d","locked_files":locked_files()},sort_keys=True))
- validate_locked(root)
+def profile(root):
+ marker=json.loads((Path(root)/MARKER).read_text())
+ value=marker.get("profile") if isinstance(marker,dict) else None
+ if value not in PROFILES:raise ValueError("Unknown locked template profile")
+ return value
+
+def version_for(name):
+ return hashlib.sha256(json.dumps(locked_files(PROFILES[name]),sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+def initialize(root,name="green2d"):
+ if name not in PROFILES:raise ValueError("Unknown locked template profile")
+ shutil.copytree(PROFILES[name],root)
+ (root/MARKER).write_text(json.dumps({"schema":1,"profile":name,"locked_files":locked_files(PROFILES[name])},sort_keys=True))
+ validate_locked(root,name)
 
 def is_locked(root):
  return (root/MARKER).is_file()
 
-def validate_locked(root):
- expected=locked_files()
+def validate_locked(root,expected_profile=None):
+ name=profile(root)
+ if expected_profile and name!=expected_profile:raise ValueError("Locked template profile mismatch")
+ expected=locked_files(PROFILES[name])
  marker=json.loads((root/MARKER).read_text())
- if marker!={"schema":1,"profile":"green2d","locked_files":expected}:raise ValueError("Locked template marker mismatch")
+ if marker!={"schema":1,"profile":name,"locked_files":expected}:raise ValueError("Locked template marker mismatch")
  for path,digest in expected.items():
   p=root/path
   if not p.is_file() or p.is_symlink() or hashlib.sha256(p.read_bytes()).hexdigest()!=digest:raise ValueError("Locked game source changed: "+path)
@@ -61,18 +75,21 @@ def configure(provider,root,idea,report,progress=None,repair=False):
  from .orchestrator import git,write_json_atomic,receipts,receipt_count
  validate_locked(root)
  start=receipt_count(provider)
- if progress:progress.emit("coding",1,0,"Kilitli 2D oyun ayarları",1)
+ template=profile(root)
+ prompt=SYSTEM if template=="green2d" else SYSTEM.replace("2D energy collection game","3D starter with camera and interaction")
+ label="Kilitli 3D Starter ayarları" if template=="3d_starter" else "Kilitli 2D ayarları"
+ if progress:progress.emit("coding",1,0,label,1)
  error=""
  for attempt in range(1 if repair else 2):
   try:
    current=json.loads((root/CONFIG).read_text())
-   reply=provider.ask("plan",SYSTEM,json.dumps({"instruction":idea,"current":current,"previous_error":error},ensure_ascii=False),schema=SCHEMA)
+   reply=provider.ask("plan",prompt,json.dumps({"instruction":idea,"current":current,"previous_error":error},ensure_ascii=False),schema=SCHEMA)
    value=validate_config(decode(reply))
    write_json_atomic(root/CONFIG,value)
    validate_locked(root)
    git(root,"add",CONFIG)
-   if git(root,"diff","--cached","--name-only").strip():git(root,"commit","-m","Validated locked 2D parameters")
-   write_json_atomic(report,[{"status":"static_pass","stage":"locked_parameters","task":{"title":"Kilitli 2D ayarları","acceptance":"Validated six bounded parameters; no new mechanics claimed","files":[CONFIG]},"model_responses":receipts(provider,start),"configuration":value,"verification":"Locked template source unchanged; actual Godot and APK gate pending."}])
+   if git(root,"diff","--cached","--name-only").strip():git(root,"commit","-m","Validated locked template parameters")
+   write_json_atomic(report,[{"status":"static_pass","stage":"locked_parameters","task":{"title":label,"acceptance":"Validated six bounded parameters; no new mechanics claimed","files":[CONFIG]},"model_responses":receipts(provider,start),"configuration":value,"verification":"Locked template source unchanged; actual Godot and APK gate pending."}])
    if progress:progress.emit("generation_done",1,1)
    return True
   except QuotaDeferred as e:

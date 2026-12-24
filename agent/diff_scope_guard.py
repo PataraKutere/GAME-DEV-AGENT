@@ -6,7 +6,7 @@ Hash only regular files; reject symlinks, hardlinks and unknown output files.
 import argparse, hashlib, json, os, re, stat, tempfile
 from pathlib import Path
 from .context import allowed
-from .green2d import CONFIG, MARKER, initialize, validate_locked
+from .green2d import CONFIG, MARKER, initialize, validate_locked, profile
 from .provenance import BUILD_FILES, MAX_FILES, MAX_BYTES
 
 MAX_LEGACY_FILES = 12
@@ -57,23 +57,23 @@ def capture(root, locked, legacy_authorized=False):
         raise ValueError("Unlocked legacy patch not explicitly authorized")
     elif (root/MARKER).exists():
         raise ValueError("Locked profile cannot be downgraded")
-    return {"schema":1,"policy":"locked2d" if locked else "legacy","files":inventory(root)}
+    return {"schema":1,"policy":("locked3d" if profile(root)=="3d_starter" else "locked2d") if locked else "legacy","files":inventory(root)}
 
-def fresh_locked():
+def fresh_locked(name="green2d"):
     with tempfile.TemporaryDirectory() as temp:
         root=Path(temp)/"game"
-        initialize(root)
+        initialize(root,name)
         return capture(root,True)
 
 def check(root, receipt, allow_build_outputs=False):
-    if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("policy") not in ("locked2d","legacy") or not isinstance(receipt.get("files"),dict):
+    if not isinstance(receipt,dict) or receipt.get("schema")!=1 or receipt.get("policy") not in ("locked2d","locked3d","legacy") or not isinstance(receipt.get("files"),dict):
         raise ValueError("Invalid trusted scope receipt")
     root=Path(root)
     original=receipt["files"]
     current=inventory(root,allow_build_outputs)
     changed=sorted(k for k in set(original)|set(current) if original.get(k)!=current.get(k))
-    if receipt["policy"]=="locked2d":
-        validate_locked(root)
+    if receipt["policy"] in ("locked2d","locked3d"):
+        validate_locked(root,"3d_starter" if receipt["policy"]=="locked3d" else "green2d")
         if any(k!=CONFIG for k in changed):
             raise ValueError("Locked patch escaped src/level.json: "+", ".join(changed[:12]))
     else:

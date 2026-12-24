@@ -1,3 +1,4 @@
+import {profileVersion,profileOf,TEMPLATE_2D} from './template-profile.mjs';
 import {streamVerifiedArtifact} from './artifact-delivery.mjs';
 const REPO='PataraKutere/GAME-DEV-AGENT',BASE='https://github.com/'+REPO+'/actions/runs/';
 const hash=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
@@ -8,7 +9,7 @@ const allowedKinds=new Set(['gdscript_parse','missing_resource','build_export','
 const eligibleKinds=new Set(['gdscript_parse','missing_resource','build_export','signature','scope','runtime','toolchain']);
 const scopeKey=s=>hash(s);
 const templateKey=s=>hash(s);
-export const ERROR_TEMPLATE_VERSION='26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1'; // SHA-256 of canonical locked_files() manifest
+export const ERROR_TEMPLATE_VERSION=TEMPLATE_2D; // SHA-256 of canonical locked_files() manifest
 const TTL_MS=30*24*60*60*1000;
 const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const keys=['schema','job_id','run_id','run_attempt','fingerprint','stopped_step','repeat','error_kind'];
@@ -24,18 +25,18 @@ const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('
 async function currentScope(env,job){
  // Continuations inherit a durable scope only from a same-engine, same-project parent.
  if(job.parent_job_id){
-  const p=await env.DB.prepare('SELECT engine,project_id,error_scope,diagnostic FROM jobs WHERE id=?').bind(job.parent_job_id).first();
-  if(p&&!p.diagnostic&&p.engine===job.engine&&p.project_id===job.project_id&&scopeKey(p.error_scope))return p.error_scope;
+  const p=await env.DB.prepare('SELECT engine,project_id,error_scope,error_template_version,dispatch_inputs_json,diagnostic FROM jobs WHERE id=?').bind(job.parent_job_id).first();
+  if(p&&!p.diagnostic&&p.engine===job.engine&&p.project_id===job.project_id&&profileVersion(p)===profileVersion(job)&&scopeKey(p.error_scope))return p.error_scope;
   // Missing historical scope: do not guess that distinct legacy game trees are related.
-  return digest(JSON.stringify(['gda-lineage-v2',job.id]));
+  return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
  }
  let snapshot={};try{snapshot=JSON.parse(job.dispatch_inputs_json||'{}')||{};}catch{}
  if(job.project_id){
   const project=await env.DB.prepare('SELECT repository,branch FROM projects WHERE id=?').bind(job.project_id).first();
   // A different repository or branch is a different failure domain.
-  if(project)return digest(JSON.stringify(['gda-project-v2',job.project_id,snapshot.project_repository||snapshot.repository||project.repository,snapshot.project_branch||snapshot.branch||project.branch,snapshot.repository?'repository':'locked']));
+  if(project)return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-project-v2':'gda-project-v2',job.project_id,snapshot.project_repository||snapshot.repository||project.repository,snapshot.project_branch||snapshot.branch||project.branch,snapshot.repository?'repository':'locked']));
  }
- return digest(JSON.stringify(['gda-lineage-v2',job.id]));
+ return digest(JSON.stringify([profileOf(job)==='3d_starter'?'gda-3d-lineage-v2':'gda-lineage-v2',job.id]));
 }
 // Scope is set by the Worker using durable job/project identity immediately before
 // dispatch, never taken from model output or a runner receipt.
@@ -44,10 +45,10 @@ export async function prepareErrorContext(env,jobId){
  if(!job||job.diagnostic||!allowedEngines.has(job.engine))return [];
  if(job.error_template_version!=null||job.error_scope!=null){if(!scoped(job))return [];}
  else {
-  const scope=await currentScope(env,job);
-  const claimed=await env.DB.prepare('UPDATE jobs SET error_template_version=?,error_scope=? WHERE id=? AND error_template_version IS NULL AND error_scope IS NULL AND cancel_requested_at IS NULL').bind(ERROR_TEMPLATE_VERSION,scope,jobId).run();
+  const scope=await currentScope(env,job),version=profileVersion(job);
+  const claimed=await env.DB.prepare('UPDATE jobs SET error_template_version=?,error_scope=? WHERE id=? AND error_template_version IS NULL AND error_scope IS NULL AND cancel_requested_at IS NULL').bind(version,scope,jobId).run();
   if(!claimed.meta.changes)return [];
-  job.error_template_version=ERROR_TEMPLATE_VERSION;job.error_scope=scope;
+  job.error_template_version=version;job.error_scope=scope;
  }
  const entries=await knownErrorFingerprints(env,job);
  return {schema:2,template_version:job.error_template_version,scope:job.error_scope,entries};

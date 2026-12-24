@@ -1,3 +1,4 @@
+import {proofMatchesJob} from './template-profile.mjs';
 import {validateGreenProof} from './green-gate.mjs';
 const BASE='https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/';
 const id=v=>typeof v==='string'&&/^[1-9][0-9]{0,19}$/.test(v);
@@ -8,7 +9,7 @@ export function jobGateProof(row, gate, attempt=null){
  const n=Number(gate.run_attempt),bytes=Number(gate.apk_bytes);
  if(!id(rid)||String(gate.run_id)!==rid||!id(gate.artifact_id)||row.artifact_url!==BASE+rid+'/artifacts/'+gate.artifact_id||!hash(gate.apk_sha256)||!Number.isSafeInteger(n)||n<1||(attempt!==null&&n!==Number(attempt)))return null;
  let proof;try{proof=JSON.parse(gate.proof_json);}catch{return null;}
- if(!validateGreenProof({run_id:rid,run_attempt:n,job_id:row.id,workflow:'develop.yml',proof})||proof.apk_sha256!==gate.apk_sha256||proof.apk_bytes!==bytes)return null;
+ if(!validateGreenProof({run_id:rid,run_attempt:n,job_id:row.id,workflow:'develop.yml',proof})||!proofMatchesJob(proof,row)||proof.apk_sha256!==gate.apk_sha256||proof.apk_bytes!==bytes)return null;
  return {gate_verified:true,gate_apk_sha256:gate.apk_sha256,gate_apk_bytes:bytes,gate_run_attempt:n};
 }
 export async function decorateGateJobs(env,rows){

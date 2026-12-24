@@ -107,6 +107,6 @@ export function verifyProviderReadinessOidc(token,run,fetcher=fetch,now=Math.flo
 
 export const greenGateAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/green-gate';
 export function verifyGreenGateOidc(token,run,attempt,workflow,fetcher=fetch,now=Math.floor(Date.now()/1000)){
- if(!['develop.yml','green2d-acceptance.yml'].includes(workflow))return false;
+ if(!['develop.yml','green2d-acceptance.yml','green3d-acceptance.yml'].includes(workflow))return false;
  return verifyActionsOidc(token,run,{audience:greenGateAudience,events:workflow==='develop.yml'?['workflow_dispatch']:['push'],workflow,attempt},fetcher,now);
 }

@@ -1,0 +1,85 @@
+name: DemirGame one-shot 3D Starter APK
+# Explicitly requested template validation; not an automatic game/demo generator.
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/green3d-acceptance.yml']
+permissions:
+  contents: read
+jobs:
+  generate:
+    if: github.event.head_commit.message == 'Add locked 3D Starter and run one-shot acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare exact locked 3D template (no AI or game task)
+        run: python -c 'from agent.green2d import initialize,validate_locked;from pathlib import Path;Path("out").mkdir();initialize(Path("out/game"),"3d_starter");validate_locked(Path("out/game"),"3d_starter")'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green3d-source
+          path: out/game
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: green3d-source
+          path: out/game
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Green APK actual isolated build
+        run: |
+          set -eu
+          python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"),"3d_starter")'
+          python scripts/apk-identity.py prepare out/game/export_presets.cfg new "$GITHUB_RUN_ID" > out/apk-identity.json
+          bash scripts/godot-isolated.sh out/game out/apk-identity.json
+          python -m agent.provenance receipt out/game godot
+          python -m agent.provenance check out/game godot
+          python -c 'import json; p=json.load(open("out/game/green-apk-proof.json")); assert p["profile"]=="3d_starter" and p["scene_3d"] is True and p["schema"]==2'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green3d-verified-build
+          path: out/game
+          if-no-files-found: error
+          retention-days: 30
+  gate:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: green3d-verified-build
+          path: build
+      - name: Independently hash actual APK
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build green3d-acceptance.yml --receipt-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: green-gate-receipt
+          path: green-gate-receipt.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Match actual APK SHA-256 to D1
+        continue-on-error: true
+        run: PYTHONPATH=. python3 scripts/green-gate-report.py build green3d-acceptance.yml

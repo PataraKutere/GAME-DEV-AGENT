@@ -1,3 +1,4 @@
+import {profileOf,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
 import {handleVerifiedReport} from './verified-report.mjs';
 import {reconcileQualityMetrics,getQualityMetrics} from './quality-metrics.mjs';
 import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
@@ -41,9 +42,15 @@ const validSource=(repository,branch)=>typeof repository==='string'&&/^PataraKut
 async function dispatch(env,id,inputs){
  if(!await schemaReady(env))return json(SCHEMA_ERROR,503);
  try{
+  // Inherit the exact source profile for every continuation; never convert a 2D
+  // checkpoint into a 3D one or mix their error scopes.
+  if(inputs.resume_run){
+   const child=await env.DB.prepare('SELECT parent_job_id FROM jobs WHERE id=?').bind(id).first();
+   if(child?.parent_job_id){const parent=await env.DB.prepare('SELECT dispatch_inputs_json,error_template_version FROM jobs WHERE id=?').bind(child.parent_job_id).first();if(profileOf(parent)==='3d_starter')inputs={...inputs,template_profile:'3d_starter'};}
+  }
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
-  const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source'].includes(key)));
-  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=COALESCE(dispatch_inputs_json,?),green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(JSON.stringify(snapshot),id).run();
+  const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source','template_profile'].includes(key)));
+  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=CASE WHEN ?=1 THEN json_set(COALESCE(dispatch_inputs_json,?), '$.template_profile','3d_starter') ELSE COALESCE(dispatch_inputs_json,?) END,green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(inputs.template_profile==='3d_starter'?1:0,JSON.stringify(snapshot),JSON.stringify(snapshot),id).run();
   if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
   const known=await prepareErrorContext(env,id);
   const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs,...(known?.schema===2?{known_error_fingerprints:JSON.stringify(known)}:{})}})});
@@ -90,22 +97,23 @@ async function latestAcceptance(env){
   return json({title:'LOST STATION',status,run_url:runBase+id,artifact_url:artifact,progress_json:JSON.stringify(stageSnapshot(records)),checked_at:new Date().toISOString(),scope:'isolated_acceptance'});
  }catch{return json({error:'Üretim testi bağlantısı geçici olarak okunamadı'},502);}
 }
-async function latestGreenAcceptance(env){
+async function latestGreenAcceptance(env,threeD=false){
+ const workflow=threeD?'green3d-acceptance.yml':'green2d-acceptance.yml',title=threeD?'3D STARTER':'NEON ÇEKİRDEK';
  if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
  try{
-  const reply=await gh(env,'/actions/workflows/green2d-acceptance.yml/runs?event=push&per_page=1');
+  const reply=await gh(env,'/actions/workflows/'+workflow+'/runs?event=push&per_page=1');
   if(!reply.ok)return json({error:'Yeşil APK testi okunamadı'},502);
   const run=(await reply.json()).workflow_runs?.[0];
-  if(!run)return json({title:'NEON ÇEKİRDEK',status:'queued',scope:'isolated_acceptance',checked_at:new Date().toISOString()});
+  if(!run)return json({title,status:'queued',scope:'isolated_acceptance',checked_at:new Date().toISOString()});
   const id=String(run.id);
-  if(!runId.test(id)||run.repository?.full_name!==repo||run.path!=='.github/workflows/green2d-acceptance.yml'||run.event!=='push')return json({error:'Test kimliği uyuşmuyor'},409);
+  if(!runId.test(id)||run.repository?.full_name!==repo||run.path!=='.github/workflows/'+workflow||run.event!=='push')return json({error:'Test kimliği uyuşmuyor'},409);
   const jr=await gh(env,'/actions/runs/'+id+'/jobs?per_page=50');
   if(!jr.ok)return json({error:'Test adımları okunamadı'},502);
   const records=(await jr.json()).jobs||[];
-  const receipt=await readGreenGate(env,id,Number(run.run_attempt),null)||await reconcileGreenGate(env,gh,run,records);
-  const verified=run.status==='completed'&&run.conclusion==='success'&&receipt&&records.some(j=>j.name==='gate'&&j.conclusion==='success');
+  const receipt=await readGreenGate(env,id,Number(run.run_attempt),null)||await reconcileGreenGate(env,gh,run,records,null,{acceptanceWorkflow:workflow});
+  const verified=run.status==='completed'&&run.conclusion==='success'&&receipt&&proofMatchesWorkflow(JSON.parse(receipt.proof_json||'null'),workflow)&&records.some(j=>j.name==='gate'&&j.conclusion==='success');
   const status=verified?'verified':run.status==='completed'?'partial_blocked':run.status==='queued'?'queued':'running';
-  return json({title:'NEON ÇEKİRDEK',status,run_url:runBase+id,artifact_url:verified?runBase+id+'/artifacts/'+receipt.artifact_id:null,apk_sha256:verified?receipt.apk_sha256:null,progress_json:JSON.stringify(stageSnapshot(records)),scope:'isolated_acceptance',checked_at:new Date().toISOString()});
+  return json({title,status,run_url:runBase+id,artifact_url:verified?runBase+id+'/artifacts/'+receipt.artifact_id:null,apk_sha256:verified?receipt.apk_sha256:null,progress_json:JSON.stringify(stageSnapshot(records)),scope:'isolated_acceptance',checked_at:new Date().toISOString()});
  }catch{return json({error:'Yeşil APK testi okunamadı'},502);}
 }
 async function recordEvent(env,id,status,detail,progress){
@@ -280,7 +288,7 @@ async function syncJob(env,id,candidateId=null){
  }
  if(row.engine==='godot'&&row.green_gate_required&&state==='verified'){
   const gate=await readGreenGate(env,rid,Number(run.run_attempt),row.id)||await reconcileGreenGate(env,gh,run,records,row.id);
-  if(!gate||!artifact||!artifact.endsWith('/artifacts/'+gate.artifact_id)){state='partial_blocked';stop='green_gate';apk=null;artifact=null;detail='Yeşil APK kapısı doğrulanmadı: D1 SHA-256 veya arşiv eşleşmesi yok.';}
+  if(!gate||!proofMatchesJob(JSON.parse(gate.proof_json||'null'),row)||!artifact||!artifact.endsWith('/artifacts/'+gate.artifact_id)){state='partial_blocked';stop='green_gate';apk=null;artifact=null;detail='Yeşil APK kapısı doğrulanmadı: D1 SHA-256 veya arşiv eşleşmesi yok.';}
   else apkHash=/^[a-f0-9]{64}$/.test(gate.apk_sha256)?gate.apk_sha256:null;
   // A re-signed public release has different bytes; only the matched private artifact is offered.
   apk=null;
@@ -359,7 +367,7 @@ function projectContext(idea,project,previous){
  return context;
 }
 async function jobFingerprint(b){
- const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true,...(b.auto_resume===true?{auto_resume:true}:{})});
+ const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true,...(b.template_profile==='3d_starter'?{template_profile:'3d_starter'}:{}),...(b.auto_resume===true?{auto_resume:true}:{})});
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),x=>x.toString(16).padStart(2,'0')).join('');
 }
 function sameCreatedJob(row,fingerprint){
@@ -645,7 +653,12 @@ async function authorized(request,secret){
  const b=await crypto.subtle.digest('SHA-256',enc.encode('Bearer '+secret));
  let n=0;const aa=new Uint8Array(a),bb=new Uint8Array(b);for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;
 }
-export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
+async function syncStarterAcceptance(env){
+ if(Date.now()>=Date.parse('2026-12-24T19:30:00Z'))return;
+ const prior=await env.DB.prepare("SELECT run_id FROM green_apk_gates WHERE job_id IS NULL AND json_extract(proof_json,'$.profile')='3d_starter' LIMIT 1").first();
+ if(!prior)await latestGreenAcceptance(env,true);
+}
+export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),syncStarterAcceptance(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
@@ -762,6 +775,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    const acceptanceDownload=path.match(/^\/api\/acceptance-apks\/([0-9]+)\/artifact-download$/);
    if(acceptanceDownload&&method==='GET')return downloadAcceptanceApk(env,gh,json,acceptanceDownload[1]);
    if(path==='/api/green/latest'&&method==='GET')return latestGreenAcceptance(env);
+   if(path==='/api/green3d/latest'&&method==='GET')return latestGreenAcceptance(env,true);
    if(path==='/api/acceptance/latest'&&method==='GET')return latestAcceptance(env);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
@@ -790,13 +804,14 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
      if(!b||!engines.has(b.engine)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Motor ve 10–4000 karakter talimat gerekli'},400);
      if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantıları yapılandırılmalı; görev başlatılmadı.'},503);
+     if(b.template_profile!==undefined&&(!['green2d','3d_starter'].includes(b.template_profile)||b.engine!=='godot'||(b.template_profile==='3d_starter'&&b.project_id)))return json({error:'3D Starter yalnız yeni Godot görevi için seçilebilir; mevcut projeler kendi şablonunu korur.'},400);
      if(b.project_id!==undefined&&(typeof b.project_id!=='string'||!projectId.test(b.project_id)))return json({error:'Proje kimliği geçersiz'},400);
      if(b.request_id!==undefined&&(typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id)))return json({error:'Geçerli istek kimliği gerekli'},400);
      if(b.use_repository_base!==undefined&&(typeof b.use_repository_base!=='boolean'||!b.project_id))return json({error:'Kaynak seçimi kayıtlı proje gerektirir'},400);
      if(b.auto_resume!==undefined&&typeof b.auto_resume!=='boolean')return json({error:'Otomatik devam tercihi geçersiz'},400);
      const id=b.request_id||crypto.randomUUID(),fingerprint=b.request_id?await jobFingerprint(b):null;
      if(b.request_id){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();if(existing)return sameCreatedJob(existing,fingerprint);}
-     const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false'};
+     const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false',...(b.template_profile==='3d_starter'?{template_profile:'3d_starter'}:{})};
      let project=null,previous=null,parent=null;
      if(b.project_id){
       project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();if(!project)return json({error:'Proje bulunamadı'},404);if(!validSource(project.repository,project.branch))return json({error:'Proje kaynağı geçersiz'},400);

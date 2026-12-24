@@ -86,10 +86,9 @@ def error_signature(path,default_stage="build"):
 
 _EARLY_KINDS={"gdscript_parse","missing_resource","build_export","signature","scope","runtime","toolchain"}
 
-def template_version():
-    from .green2d import locked_files
-    manifest=json.dumps(locked_files(),sort_keys=True,separators=(",",":")).encode()
-    return hashlib.sha256(manifest).hexdigest()
+def template_version(profile="green2d"):
+    from .green2d import version_for
+    return version_for(profile)
 
 def known_context(raw,now=None):
     """Recognize only the versioned, scoped dispatch object and unexpired hashes."""
@@ -99,7 +98,7 @@ def known_context(raw,now=None):
     try:obj=json.loads(raw)
     except ValueError:return None
     if not isinstance(obj,dict) or set(obj)!={"schema","template_version","scope","entries"} or obj["schema"]!=2:return None
-    if not isinstance(obj["template_version"],str) or obj["template_version"]!=template_version():return None
+    if not isinstance(obj["template_version"],str) or obj["template_version"]!=template_version(os.getenv("GDA_TEMPLATE_PROFILE") or "green2d"):return None
     if not isinstance(obj["scope"],str) or not _KNOWN_HASH.fullmatch(obj["scope"]):return None
     values=obj["entries"]
     if not isinstance(values,list) or len(values)>50:return None

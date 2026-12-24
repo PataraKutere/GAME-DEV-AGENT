@@ -15,5 +15,5 @@ export async function schemaReady(env){
 }
 export function routeMayWrite(path,method){
  if(!path.startsWith('/api/'))return false;
- return !['GET','HEAD','OPTIONS'].includes(method)||['/api/session','/api/green/latest','/api/acceptance/latest'].includes(path);
+ return !['GET','HEAD','OPTIONS'].includes(method)||['/api/session','/api/green/latest','/api/green3d/latest','/api/acceptance/latest'].includes(path);
 }
