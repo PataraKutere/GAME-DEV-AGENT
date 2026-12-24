@@ -278,6 +278,8 @@ def main():
         if free_remaining(provider.key)==0:
             report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted"}]))
             raise SystemExit(1)
+    from .cancel_gate import guard
+    provider=guard(provider)
     for round_number in range(1,a.rounds+1):
         round_report=report if a.rounds==1 else report.with_name(f"{root.name}-round-{round_number}.json")
         instruction=a.idea if round_number==1 else a.idea+"\nReview the current implementation and improve remaining acceptance gaps without undoing working features."

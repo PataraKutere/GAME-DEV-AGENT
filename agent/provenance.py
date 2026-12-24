@@ -10,7 +10,7 @@ from .context import allowed, resolve
 
 RECEIPT = "build-provenance.json"
 BUILD_FILES = {RECEIPT, "game-arm64-debug.apk", "game-arm64-debug.apk.sha256",
-               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json", "game-gameplay-evidence.json", "agent-review.json"}
+               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json", "game-gameplay-evidence.json", "game-gameplay-repair.json", "agent-review.json"}
 IGNORED_DIRS = {".git", ".godot", "node_modules", "dist", "__pycache__"}
 MAX_FILES = 5000
 MAX_BYTES = 256 * 1024 * 1024
@@ -121,6 +121,11 @@ def write_receipt(root, engine, target=None, rebuild=None, ai_acceptance=None):
         from .gameplay_contract import validate_evidence
         validate_evidence(json.loads(gameplay.read_text()),root)
         receipt["gameplay_observation_sha256"]=sha(gameplay)
+    repair=root/"game-gameplay-repair.json"
+    if engine=="godot" and repair.is_file():
+        from .gameplay_repair import validate_receipt
+        validate_receipt(json.loads(repair.read_text()),root)
+        receipt["gameplay_repair_sha256"]=sha(repair)
     review=root/"agent-review.json"
     if review.is_file():
         from .reviewer import validate_report
@@ -161,6 +166,12 @@ def verify_receipt(root, engine):
         if not gameplay.is_file() or sha(gameplay)!=receipt["gameplay_observation_sha256"]:
             raise ValueError("Gameplay observation hash mismatch")
         validate_evidence(json.loads(gameplay.read_text()),root)
+    repair=root/"game-gameplay-repair.json"
+    if repair.exists() and "gameplay_repair_sha256" not in receipt:raise ValueError("Unbound gameplay repair")
+    if "gameplay_repair_sha256" in receipt:
+        from .gameplay_repair import validate_receipt
+        if not repair.is_file() or sha(repair)!=receipt["gameplay_repair_sha256"]:raise ValueError("Gameplay repair receipt hash mismatch")
+        validate_receipt(json.loads(repair.read_text()),root)
     review=root/"agent-review.json"
     if review.exists() and "advisory_review_sha256" not in receipt:
         raise ValueError("Unbound advisory review")

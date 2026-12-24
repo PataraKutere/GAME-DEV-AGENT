@@ -82,6 +82,12 @@ jobs:
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: python3 scripts/runner-report.py --running || echo 'Callback unavailable; GitHub reconciliation remains available'
+      - name: Check cancellation before starting work
+        env:
+          GDA_CANCEL_ENFORCE: "1"
+          GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: python3 -m agent.cancel_gate
       - name: Validate explicit continuation mode
         env:
           RESUME_RUN: ${{ inputs.resume_run }}
@@ -191,7 +197,7 @@ jobs:
         if: inputs.resume_run != ''
         run: |
           test -d out/game/src
-          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/game-gameplay-evidence.json out/game/agent-review.json
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/game-gameplay-evidence.json out/game/game-gameplay-repair.json out/game/agent-review.json
       - name: Restore requested repair checkpoint
         if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
         id: restore_checkpoint
@@ -279,6 +285,8 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
           GDA_PROGRESS_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          GDA_CANCEL_ENFORCE: "1"
+          GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -402,12 +410,16 @@ jobs:
           RESUME_MODE: ${{ inputs.resume_mode }}
           JOB_ID: ${{ inputs.job_id }}
           GDA_ORIGINAL_IDEA: ${{ inputs.idea }}
+          GDA_CANCEL_ENFORCE: "1"
+          GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
           OPENROUTER_API_KEY: ${{ inputs.engine == 'godot' && inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
         run: |
           set -eu
+          python3 -m agent.cancel_gate
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
@@ -446,11 +458,40 @@ jobs:
               echo "Private recovery: no provider credentials, one build attempt, no AI generation."
             fi
             for attempt in "${attempts[@]}"; do
+              python3 -m agent.cancel_gate
               candidate="out/build-$attempt"
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
               if env -u OPENROUTER_API_KEY bash scripts/godot-isolated.sh "$candidate" out/apk-identity.json out/gameplay-contract.json 2>&1 | tee "diagnostics/godot-$attempt.log"; then
-                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" "$candidate/game-runtime-probe.json" "$candidate/game-gameplay-evidence.json" out/game/
+                selected="$candidate"
+                # One optional scoped free repair; a valid baseline APK is never
+                # lost to an uncertain patch, quota exhaustion or weaker test.
+                if [ "$JOB_ID" != 51541173-2920-4000-8000-000000000006 ] && [ "$RESUME_MODE" != rebuild ]; then
+                  repair_base=$(git -C out/game rev-parse HEAD)
+                  receipt=out/gameplay-repair.json
+                  python3 -m agent.cancel_gate
+                  if python3 -m agent.gameplay_repair propose "$candidate" "$receipt" --root out/game --contract out/gameplay-retest.json; then
+                    repair_candidate="out/gameplay-repair-build"
+                    mkdir -p "$repair_candidate"
+                    git -C out/game archive HEAD | tar -x -C "$repair_candidate"
+                    python3 -m agent.cancel_gate
+                    if env -u OPENROUTER_API_KEY bash scripts/godot-isolated.sh "$repair_candidate" out/apk-identity.json out/gameplay-retest.json 2>&1 | tee diagnostics/gameplay-repair.log; then
+                      if python3 -m agent.gameplay_repair evaluate "$candidate" "$receipt" --candidate "$repair_candidate"; then
+                        selected="$repair_candidate"
+                        echo "PASS actual unchanged gameplay expectations after scoped repair"
+                      fi
+                    else
+                      python3 -m agent.gameplay_repair evaluate "$candidate" "$receipt" || true
+                    fi
+                  fi
+                  if [ "$selected" = "$candidate" ]; then
+                    git -C out/game reset --hard "$repair_base"
+                  fi
+                  python3 -m agent.gameplay_repair finalize "$candidate" "$receipt" --candidate "$selected"
+                  cp "$receipt" out/game/game-gameplay-repair.json
+                fi
+                python3 -m agent.cancel_gate
+                cp "$selected/game-arm64-debug.apk" "$selected/game-arm64-debug.apk.sha256" "$selected/game-arm64-debug.apk.signing.json" "$selected/game-runtime-probe.json" "$selected/game-gameplay-evidence.json" out/game/
                 exit 0
               fi
               if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ] || [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
@@ -550,6 +591,13 @@ jobs:
         with:
           name: verified-game-build
           path: verified
+      - name: Check cancellation before source publication
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          GDA_CANCEL_ENFORCE: "1"
+          GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: python3 -m agent.cancel_gate
       - name: Publish verified scoped patch
         env:
           TARGET: ${{ inputs.repository }}
@@ -609,6 +657,13 @@ jobs:
             echo "apk=build/game-arm64-release.apk" >> "$GITHUB_OUTPUT"
             echo "kind=Configured stable signer" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check cancellation before APK publication
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          GDA_CANCEL_ENFORCE: "1"
+          GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
+          PANEL_URL: ${{ vars.PANEL_URL }}
+        run: python3 -m agent.cancel_gate
       - name: Publish verified APK
         env:
           GH_TOKEN: ${{ secrets.GAME_RELEASE_TOKEN || github.token }}

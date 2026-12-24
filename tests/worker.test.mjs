@@ -173,6 +173,8 @@ test('explicit continuation uses verified source, project context and idempotent
  let task=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);assert.equal(task.parent_job_id,id);assert.equal(task.resume_mode,'continue');assert.equal(task.idea,b.idea);assert.equal(task.project_id,'iron');
  assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',b),env)).status,200);assert.equal(calls,1);
  assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',{...b,idea:'Different valid instruction'}),env)).status,409);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',{...b,publish_apk:true}),env)).status,409);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',{...b,request_id:crypto.randomUUID()}),env)).status,409);assert.equal(calls,1);
  const history=await (await worker.fetch(req('/api/projects/iron/jobs'),env)).json();assert.equal(history.jobs.length,2);
  assert.equal((await worker.fetch(req('/api/projects/iron/jobs','GET',null,'bad'),env)).status,401);
 });
@@ -572,4 +574,93 @@ test('agent progress migration is additive and preserves prior user rows',()=>{
  const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT); INSERT INTO jobs VALUES('old','Do not change')");
  sql.exec(readFileSync(new URL('../cloud/migrations/0010-agent-progress.sql',import.meta.url),'utf8'));
  assert.deepEqual({...sql.prepare('SELECT * FROM jobs').get()},{id:'old',idea:'Do not change',agent_progress_json:null,agent_progress_seq:0});
+});
+test('0011 cancellation migration preserves old ambiguous dispatch rows',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT);INSERT INTO jobs VALUES('old','preserved')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0011-job-cancellation.sql',import.meta.url),'utf8'));
+ assert.deepEqual({...sql.prepare("SELECT * FROM jobs").get()},{id:'old',idea:'preserved',cancel_requested_at:null,cancel_sent_at:null,dispatch_phase:null});
+});
+test('real cancellation intent is durable and only matching GitHub cancellation is confirmed',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='91231';sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,'running',?)").run(id,'real test job','godot',uiRun+rid);
+ let completed=false,cancels=0,calls=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  calls++;
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:completed?'completed':'in_progress',conclusion:completed?'cancelled':null});
+  if(url===ghRepo+'/actions/runs/'+rid+'/cancel'){assert.equal(o.method,'POST');cancels++;return new Response(null,{status:202});}
+  throw Error('unexpected '+url);
+ });
+ const cancel=(auth='test')=>worker.fetch(req('/api/jobs/'+id+'/cancel','POST',null,auth),env);
+ assert.equal((await cancel('wrong')).status,401);assert.equal(calls,0);
+ const result=await cancel();assert.equal(result.status,202);assert.equal((await result.json()).status,'cancel_requested');assert.equal(cancels,1);
+ assert.equal((await cancel()).status,202);assert.equal(cancels,1);
+ const report=await worker.fetch(req('/api/report','POST',{id,status:'verified',detail:'late',run_url:uiRun+rid},'runner'),env);assert.equal((await report.json()).updated,0);
+ sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);completed=true;
+ const sync=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);assert.equal((await sync.json()).job.status,'cancelled');assert.equal(cancels,1);
+ const prior=calls;sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);
+ assert.equal((await(await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).json()).job.status,'cancelled');assert.equal(calls,prior);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/recover','POST'),env)).status,409);
+ assert.equal((await(await cancel()).json()).status,'cancelled');
+});
+test('unlinked uncertain cancellation remains pending until a unique exact run is available; forged identity not cancelled',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='91232';sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,?,'dispatched')").run(id,'existing job','godot');
+ let mode='none',calls=0;const run={id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'in_progress'};
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:mode==='none'?[]:[{...run,path:mode==='bad'?'.github/workflows/other.yml':run.path}]});
+  if(url.endsWith('/cancel')){calls++;return new Response(null,{status:202});}
+  throw Error('unexpected '+url);
+ });
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/cancel','POST'),env)).status,202);assert.equal(calls,0);assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'cancel_requested');
+ const sync=async()=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);};
+ mode='bad';assert.equal((await sync()).status,409);assert.equal(calls,0);
+ mode='good';assert.equal((await sync()).status,200);assert.equal(calls,1);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,uiRun+rid);
+});
+test('fresh unsent and locally deferred tasks cancel without GitHub dispatch or automatic resume',async()=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),quota=crypto.randomUUID();
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase) VALUES(?,?,?,'queued','ready')").run(id,'fresh job','godot');
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,?,'waiting_quota')").run(quota,'deferred job','godot');
+ sql.prepare("INSERT INTO job_resume_requests(job_id,request_id,state) VALUES(?,?,'pending')").run(quota,crypto.randomUUID());
+ for(const key of [id,quota])assert.equal((await(await worker.fetch(req('/api/jobs/'+key+'/cancel','POST'),env)).json()).status,'cancelled');
+ assert.equal(sql.prepare('SELECT state FROM job_resume_requests WHERE job_id=?').get(quota).state,'blocked');
+});
+test('cancellation concurrent with dispatch acknowledgment cannot resurrect task',async(t)=>{
+ const {env,sql}=realistic();let id;let unblock,entered;const enteredPromise=new Promise(r=>entered=r),wait=new Promise(r=>unblock=r);
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/dispatches')){id=JSON.parse(o.body).inputs.job_id;entered();await wait;return new Response(null,{status:204});}
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:[]});
+  throw Error('unexpected '+url);
+ });
+ const starting=worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Concurrent dispatch test'}),env);
+ await enteredPromise;assert.equal(sql.prepare('SELECT dispatch_phase FROM jobs WHERE id=?').get(id).dispatch_phase,'sending');
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/cancel','POST'),env)).status,202);
+ unblock();await starting;
+ const row=sql.prepare('SELECT status,dispatch_phase FROM jobs WHERE id=?').get(id);assert.equal(row.status,'cancel_requested');assert.equal(row.dispatch_phase,'sent');
+});
+test('runner preflight is read-only, authenticated and bound to exact job and run',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='91234';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,'running',?)").run(id,'real test job','godot',uiRun+rid);
+ let calls=0,forged=false;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{calls++;assert.equal(o.method,undefined);assert.equal(url,ghRepo+'/actions/runs/'+rid);return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:forged?'.github/workflows/other.yml':'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});});
+ const check=(body={job_id:id,run_id:rid},auth='runner')=>worker.fetch(req('/api/runner/cancel-intent','POST',body,auth),env);
+ assert.equal((await check(undefined,'test')).status,401);assert.equal(calls,0);
+ assert.equal((await check({job_id:crypto.randomUUID(),run_id:rid})).status,404);assert.equal(calls,0);
+ assert.equal((await check({job_id:id,run_id:'987'})).status,409);assert.equal(calls,0);
+ forged=true;assert.equal((await check()).status,409);forged=false;
+ assert.deepEqual(await(await check()).json(),{cancel_requested:false});
+ sql.prepare("UPDATE jobs SET cancel_requested_at=1,status='cancel_requested' WHERE id=?").run(id);
+ assert.deepEqual(await(await check()).json(),{cancel_requested:true});
+ assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'cancel_requested');
+});
+test('already completed GitHub run remains real result rather than invented cancellation',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='91235';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,'running',?)").run(id,'already completed job','godot',uiRun+rid);
+ let posts=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(o.method==='POST')posts++;
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'completed',conclusion:'success'});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'release',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[]});
+  throw Error('unexpected '+url);
+ });
+ const result=await worker.fetch(req('/api/jobs/'+id+'/cancel','POST'),env);assert.equal(result.status,200);assert.equal((await result.json()).status,'verified');assert.equal(posts,0);
+ const row=sql.prepare("SELECT status,detail,cancel_requested_at FROM jobs WHERE id=?").get(id);assert.equal(row.status,'verified');assert.match(row.detail,/İptal talebinden önce/);assert.ok(row.cancel_requested_at>0);
 });

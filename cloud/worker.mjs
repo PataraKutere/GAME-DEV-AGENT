@@ -33,9 +33,13 @@ async function dispatch(env,id,inputs){
  try{
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
   const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source'].includes(key)));
-  await env.DB.prepare('UPDATE jobs SET dispatch_inputs_json=? WHERE id=? AND dispatch_inputs_json IS NULL').bind(JSON.stringify(snapshot),id).run();
+  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=COALESCE(dispatch_inputs_json,?),dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(JSON.stringify(snapshot),id).run();
+  if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
   const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs}})});
-  if(r.ok){await env.DB.prepare("UPDATE jobs SET status='dispatched' WHERE id=? AND status IN ('queued','dispatching')").bind(id).run();return json({id,dispatched:true},201);}
+  if(r.ok){
+   await env.DB.prepare("UPDATE jobs SET dispatch_phase='sent',status=CASE WHEN cancel_requested_at IS NULL AND status IN ('queued','dispatching') THEN 'dispatched' ELSE status END WHERE id=? AND dispatch_phase='sending'").bind(id).run();
+   return json({id,dispatched:true},201);
+  }
   await env.DB.prepare("UPDATE jobs SET detail=? WHERE id=? AND status IN ('queued','dispatching')").bind('GitHub HTTP '+r.status+' — '+(r.status===403?'Actions yazma iznini veya kota durumunu kontrol et.':'Bağlantıyı denetle.'),id).run();
  }catch{await env.DB.prepare("UPDATE jobs SET detail=? WHERE id=? AND status IN ('queued','dispatching')").bind('GitHub bağlantısı belirsiz; yeniden göndermeden önce çalışma durumunu eşitle.',id).run();}
  return json({id,dispatched:false,error:'Görev kaydedildi ancak GitHub başlatılması doğrulanamadı. Yeniden görev oluşturmadan önce eşitleyin.'},502);
@@ -63,9 +67,74 @@ async function syncFailure(env,row,message,status=502){
  await recordEvent(env,row.id,row.status,message,null);
  return json({error:message},status);
 }
+async function cancelJob(env,id){
+ const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(!row||row.diagnostic)return json({error:'Görev bulunamadı'},404);
+ if(row.cancel_requested_at!=null&&row.status!=='cancel_requested')return json({id,status:row.status,existing:true});
+ if(row.status==='cancel_requested')return json({id,status:row.status,existing:true},202);
+ if(!['queued','dispatching','dispatched','running','static_pass','waiting_quota'].includes(row.status))return json({error:'Görev zaten sonuçlandı'},409);
+ if(row.status==='waiting_quota'&&row.recovered_by)return json({error:'Devam eden yeni görevi iptal edin',id:row.recovered_by},409);
+ const now=Date.now();
+ // Only a freshly inserted not-yet-claimed dispatch or an already deferred local
+ // job can be cancelled without GitHub. Legacy NULL dispatch phase is ambiguous.
+ const result=await env.DB.prepare("UPDATE jobs SET cancel_requested_at=?,status=CASE WHEN (dispatch_phase='ready' AND run_url IS NULL AND status='queued') OR (status='waiting_quota' AND recovered_by IS NULL) THEN 'cancelled' ELSE 'cancel_requested' END,detail=CASE WHEN (dispatch_phase='ready' AND run_url IS NULL AND status='queued') OR (status='waiting_quota' AND recovered_by IS NULL) THEN 'Görev yerel olarak iptal edildi; yeni çalışma başlatılmayacak.' ELSE 'İptal talebi kaydedildi; GitHub sonucu bekleniyor.' END,synced_at=NULL WHERE id=? AND diagnostic=0 AND cancel_requested_at IS NULL AND status IN ('queued','dispatching','dispatched','running','static_pass','waiting_quota') AND (status<>'waiting_quota' OR recovered_by IS NULL)").bind(now,id).run();
+ const current=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(!result.meta.changes)return current?.cancel_requested_at!=null?json({id,status:current.status,existing:true},current.status==='cancel_requested'?202:200):json({error:'Görev durumu değişti; yenileyin'},409);
+ // Prevent any separately queued, previously user-authorized deferred resume.
+ await env.DB.prepare("UPDATE job_resume_requests SET state='blocked',detail='Kullanıcı görevi iptal etti' WHERE job_id=? AND state IN ('pending','claimed')").bind(id).run();
+ await recordEvent(env,id,current.status,current.detail,null);
+ if(current.status==='cancelled')return json({id,status:'cancelled'});
+ if(!githubConfigured(env))return json({id,status:'cancel_requested',detail:'GitHub bağlantısı yok; istek saklandı'},202);
+ // Bounded reconciliation claims one normal sync lease; the next cron may complete it.
+ try{await syncJob(env,id);}catch{}
+ const after=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ return json({id,status:after.status},after.status==='cancel_requested'?202:200);
+}
+// Runner preflight, read-only: independently verify precise workflow identity.
+async function runnerCancelIntent(request,env){
+ const raw=request.headers.get('Authorization')||'';
+ const oidc=raw.startsWith('OIDC ')&&isOidcEnabled(env);
+ if(!oidc&&!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
+ let b;try{const body=await request.text();if(body.length>300)return json({error:'İstek çok uzun'},413);b=JSON.parse(body);}catch{return json({error:'Geçersiz istek'},400);}
+ if(!b||Object.keys(b).length!==2||typeof b.job_id!=='string'||!uuid.test(b.job_id)||typeof b.run_id!=='string'||!runId.test(b.run_id))return json({error:'Geçersiz görev veya çalışma kimliği'},400);
+ if(oidc&&!await verifyRunnerOidc(raw.slice(5),b.run_id))return json({error:'OIDC kimliği geçersiz'},401);
+ if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
+ const row=await env.DB.prepare('SELECT id,run_url,status,cancel_requested_at,diagnostic FROM jobs WHERE id=?').bind(b.job_id).first();
+ if(!row)return json({error:'Görev bulunamadı'},404);
+ if(row.diagnostic&&!oidc)return json({error:'Denetim yalnız OIDC kabul eder'},401);
+ if(row.run_url&&decodeRun(row.run_url)!==b.run_id)return json({error:'Çalışma kimliği eşleşmedi'},409);
+ const proof=await gh(env,'/actions/runs/'+b.run_id);
+ if(!proof.ok)return json({error:'Çalışma doğrulanamadı'},502);
+ const run=await proof.json();
+ if(String(run.id)!==b.run_id||run.event!=='workflow_dispatch'||run.display_title!=='GDA | '+b.job_id||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)return json({error:'Çalışma kimliği eşleşmedi'},409);
+ // Re-read after network proof to avoid returning a stale false during cancellation.
+ const fresh=await env.DB.prepare('SELECT run_url,status,cancel_requested_at FROM jobs WHERE id=?').bind(b.job_id).first();
+ if(!fresh||fresh.run_url&&decodeRun(fresh.run_url)!==b.run_id)return json({error:'Görev kimliği değişti'},409);
+ return json({cancel_requested:fresh.cancel_requested_at!=null||fresh.status==='cancelled'});
+}
+async function reconcileCancellation(env,row,run,rid){
+ const id=row.id;
+ if(run.display_title!=='GDA | '+id||run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)return syncFailure(env,row,'İptal için kesin GitHub çalışma kimliği gerekli',409);
+ if(run.status==='completed'&&run.conclusion==='cancelled'){
+  const detail='GitHub çalışma iptali doğrulandı.';
+  await env.DB.prepare("UPDATE jobs SET status='cancelled',detail=? WHERE id=? AND status='cancel_requested' AND run_url=?").bind(detail,id,runBase+rid).run();
+  await recordEvent(env,id,'cancelled',detail,null);
+  return json({job:await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first(),found:true});
+ }
+ if(run.status==='completed')return null; // completed before cancellation: use actual build evidence below
+ const now=Date.now();
+ const lease=await env.DB.prepare("UPDATE jobs SET cancel_sent_at=? WHERE id=? AND status='cancel_requested' AND run_url=? AND (cancel_sent_at IS NULL OR cancel_sent_at<=?)").bind(now,id,runBase+rid,now-120000).run();
+ if(!lease.meta.changes)return json({job:await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first(),found:true,throttled:true});
+ let detail='İptal talebi saklandı; GitHub yanıtı belirsiz. Sonuç doğrulanmadan iptal kabul edilmez.';
+ try{const response=await gh(env,'/actions/runs/'+rid+'/cancel',{method:'POST'});detail=response.status===202?'GitHub iptal talebini kabul etti; çalışma sonlanması bekleniyor.':'GitHub iptal HTTP '+response.status+'; gerçek çalışma sonucu bekleniyor.';}catch{}
+ await env.DB.prepare("UPDATE jobs SET detail=? WHERE id=? AND status='cancel_requested' AND run_url=?").bind(detail,id,runBase+rid).run();
+ await recordEvent(env,id,'cancel_requested',detail,null);
+ return json({job:await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first(),found:true});
+}
 async function syncJob(env,id,candidateId=null){
  const row=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(!row)return json({error:'Görev bulunamadı'},404);
+ if(row.status==='cancelled')return json({job:row,found:!!row.run_url});
  if(!githubConfigured(env))return syncFailure(env,row,'GitHub bağlantısı yok',503);
  if(candidateId!==null&&(!runId.test(candidateId)||row.run_url&&decodeRun(row.run_url)!==candidateId))return json({error:'Göreve farklı veya geçersiz çalışma bağlanamaz'},409);
  const now=Date.now();
@@ -101,6 +170,10 @@ async function syncJob(env,id,candidateId=null){
   const linked=await env.DB.prepare('UPDATE jobs SET run_url=? WHERE id=? AND run_url IS NULL AND NOT EXISTS (SELECT 1 FROM jobs AS other WHERE other.run_url=? AND other.id<>?)').bind(runBase+rid,id,runBase+rid,id).run();
   if(!linked.meta.changes)return json({error:'Çalışma farklı bir göreve bağlı veya görev zaten değişti'},409);
  }
+ const latest=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(latest?.status==='cancelled')return json({job:latest,found:true});
+ const cancelling=latest?.status==='cancel_requested';
+ if(cancelling){const result=await reconcileCancellation(env,latest,run,rid);if(result)return result;}
  // Only fixed-repository canonical links are exposed.
  let state=run.status==='completed'?(run.conclusion==='cancelled'?'cancelled':'failed'):run.status==='in_progress'?'running':'dispatched';
  let detail='GitHub: '+run.status+(run.conclusion?' / '+run.conclusion:'');
@@ -137,9 +210,10 @@ async function syncJob(env,id,candidateId=null){
    }
   }
  }
- await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\')').bind(state,detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state).run();
+ if(cancelling&&state==='waiting_quota'){state='cancelled';detail='GitHub çalışma kota nedeniyle durdu; kullanıcı devam isteğini iptal etti.';}
+ await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1)').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0).run();
  const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
- if(updated?.status===state&&(row.status!==state||row.detail!==detail||row.progress_json!==JSON.stringify(progress)))await recordEvent(env,id,state,detail,progress);
+ if(updated?.status===state&&(row.status!==state||row.detail!==updated.detail||row.progress_json!==JSON.stringify(progress)))await recordEvent(env,id,state,updated.detail,progress);
  return json({job:updated,found:true});
  }catch{return syncFailure(env,row,'GitHub eşitleme bağlantısı başarısız. Durum korunuyor.');}
 }
@@ -148,7 +222,7 @@ async function syncPending(env){
  if(!githubConfigured(env))return {checked:0,failed:0,matched:0,unmatched:0};
  const cutoff=Date.now()-60000;
  // Ignore indefinitely old queued or completed artifact-less tasks. No dispatch or AI spend.
- const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days') AND (synced_at IS NULL OR synced_at<=?) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(cutoff).all();
+ const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status='cancel_requested' OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=?) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(cutoff).all();
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
 }
@@ -202,28 +276,34 @@ async function jobFingerprint(b){
 }
 function sameCreatedJob(row,fingerprint){
  let snapshot;try{snapshot=JSON.parse(row.dispatch_inputs_json||'null');}catch{}
- return snapshot?.request_fingerprint===fingerprint?json({id:row.id,existing:true,dispatched:!['queued','dispatching'].includes(row.status)}):json({error:'İstek kimliği başka bir görevde kullanılmış'},409);
+ return snapshot?.request_fingerprint===fingerprint?json({id:row.id,existing:true,status:row.status,dispatched:!['queued','dispatching','cancel_requested','cancelled'].includes(row.status)}):json({error:'İstek kimliği başka bir görevde kullanılmış'},409);
 }
 async function continueJob(env,row,b){
- if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
- if(!row||row.status!=='verified')return json({error:'Sadece doğrulanmış bir yapıdan yeni geliştirme başlatılabilir'},409);
- const idea=b.idea.trim(),id=b.request_id;
+ if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000||(b.publish_apk!==undefined&&typeof b.publish_apk!=='boolean'))return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
+ if(!row||row.diagnostic||row.status!=='verified')return json({error:'Sadece doğrulanmış bir yapıdan yeni geliştirme başlatılabilir'},409);
+ const idea=b.idea.trim(),id=b.request_id,publish=b.publish_apk===true&&row.engine==='godot'?'true':'false';
  if(reservedDiagnostic(id))return json({error:'Ayrılmış görev kimliği'},400);
- const previous=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
- if(previous){
+ const replay=previous=>{
   if(previous.parent_job_id!==row.id||previous.resume_mode!=='continue'||previous.idea!==idea)return json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);
-  return json({id,existing:true,dispatched:!['queued','dispatching'].includes(previous.status)},200);
- }
+  let snapshot;try{snapshot=JSON.parse(previous.dispatch_inputs_json||'null');}catch{}
+  if(snapshot?.publish_apk!==undefined&&snapshot.publish_apk!==publish)return json({error:'Aynı devam isteğinin yayın tercihi değiştirilemez'},409);
+  return json({id,existing:true,status:previous.status,dispatched:!['queued','dispatching','cancel_requested','cancelled'].includes(previous.status)});
+ };
+ const previous=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(previous)return replay(previous);
  const source=await sourceFromJob(env,row,true);
  if(source.error)return json({error:source.error},source.status);
- // Copy only the selected source artifact; never imply changes were pushed, or
- // substitute a new template if the artifact has expired.
  let context=idea;
  if(row.project_id){const project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(row.project_id).first();if(project?.memory)context+='\n\nKayıtlı proje notları:\n'+project.memory;}
- const claimed=await env.DB.prepare('INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode) VALUES(?,?,?,?,?,?,?)').bind(id,idea,row.engine,row.project_id||null,source.rid,row.id,'continue').run();
- if(!claimed.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='continue'&&prior.idea===idea?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)},200):json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);}
- return dispatch(env,id,{idea:context,engine:row.engine,resume_run:source.rid,resume_mode:'continue',require_verified_source:'true',publish_apk:b.publish_apk===true&&row.engine==='godot'?'true':'false'});
+ const inputs={idea:context,engine:row.engine,resume_run:source.rid,resume_mode:'continue',require_verified_source:'true',publish_apk:publish};
+ // A project or the same selected standalone source may have only one active
+ // continuation. Prevent double branches even when two devices submit at once.
+ const active="status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested')";
+ const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,?,?,?,?,?,'continue',?,'ready' WHERE EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='verified' AND run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND "+active+" AND ((? IS NOT NULL AND project_id=?) OR parent_job_id=?))").bind(id,idea,row.engine,row.project_id||null,source.rid,row.id,JSON.stringify(inputs),row.id,row.run_url,row.project_id||null,row.project_id||null,row.id).run();
+ if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?replay(prior):json({error:'Bu kaynak veya proje için aktif bir geliştirme var; önceki görev tamamlanmadan yeni işlem başlatılmadı'},409);}
+ return dispatch(env,id,inputs);
 }
+
 async function rebuildVerifiedJob(env,row,b){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
  if(!row||row.diagnostic||row.status!=='verified'||row.engine!=='godot')return json({error:'Yalnız doğrulanmış Android oyunu yeniden paketlenebilir'},409);
@@ -241,7 +321,7 @@ async function rebuildVerifiedJob(env,row,b){
  const inputs={idea:row.idea,engine:'godot',resume_run:source.rid,resume_mode:'rebuild',require_verified_source:'true',publish_apk:'false',push_branch:'false'};
  const [claim]=await env.DB.batch([
   env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='verified' AND recovered_by IS NULL AND NOT EXISTS (SELECT 1 FROM jobs WHERE id=?)").bind(id,row.id,id),
-  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,idea,engine,project_id,?,id,'rebuild',? FROM jobs WHERE id=? AND recovered_by=?").bind(id,source.rid,JSON.stringify(inputs),row.id,id)
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,idea,engine,project_id,?,id,'rebuild',?,'ready' FROM jobs WHERE id=? AND recovered_by=?").bind(id,source.rid,JSON.stringify(inputs),row.id,id)
  ]);
  if(!claim.meta.changes){const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();return updated?.recovered_by?json({id:updated.recovered_by,existing:true},200):json({error:'Görev durumu değişti'},409);}
  const child=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
@@ -250,7 +330,7 @@ async function rebuildVerifiedJob(env,row,b){
 }
 async function resumeQuotaJob(env,row,b){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
- if(!row||row.diagnostic||row.status!=='waiting_quota')return json({error:'Yalnız ücretsiz kota bekleyen görev devam ettirilebilir'},409);
+ if(!row||row.diagnostic||row.status!=='waiting_quota'||row.cancel_requested_at!=null)return json({error:'Yalnız ücretsiz kota bekleyen görev devam ettirilebilir'},409);
  const id=b.request_id;
  if(row.recovered_by){
   const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.recovered_by).first();
@@ -281,7 +361,7 @@ async function resumeQuotaJob(env,row,b){
  const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'};
  const [claim]=await env.DB.batch([
   env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='waiting_quota' AND recovered_by IS NULL AND diagnostic=0 AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)").bind(id,row.id,id),
-  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',? FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',?,'ready' FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
  ]);
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Devam isteği zaten kaydedildi'},409);}
  return dispatch(env,id,inputs);
@@ -290,7 +370,7 @@ async function resumeQuotaJob(env,row,b){
 // lineage and private delivery; never silently start a new game or publish.
 async function repairFailedJob(env,row,b){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
- if(!row||row.diagnostic||row.engine!=='godot'||row.status!=='failed')return json({error:'Yalnız başarısız Godot derlemesi AI ile onarılabilir'},409);
+ if(!row||row.diagnostic||row.engine!=='godot'||row.status!=='failed'||row.cancel_requested_at!=null)return json({error:'Yalnız başarısız Godot derlemesi AI ile onarılabilir'},409);
  const id=b.request_id;
  if(row.recovered_by){
   const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.recovered_by).first();
@@ -318,7 +398,7 @@ async function repairFailedJob(env,row,b){
  const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'repair_failed',publish_apk:'false',push_branch:'false'};
  const [claim]=await env.DB.batch([
   env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='failed' AND recovered_by IS NULL AND diagnostic=0 AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)").bind(id,row.id,id),
-  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,idea,engine,project_id,?,id,'repair_failed',? FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,idea,engine,project_id,?,id,'repair_failed',?,'ready' FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
  ]);
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='repair_failed'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Onarım isteği zaten kaydedildi'},409);}
  return dispatch(env,id,inputs);
@@ -399,7 +479,7 @@ async function e2eCheck(request,env,config){
   const list=await gh(env,'/actions/workflows/develop.yml/runs?per_page=20');
   if(!list.ok)return json({error:'Aktif çalışma kontrolü başarısız'},502);
   if(((await list.json()).workflow_runs||[]).some(r=>r.status!=='completed'))return json({error:'Aktif geliştirme var; denetim başlatılmadı'},409);
-  const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,status,resume_run,resume_mode,diagnostic,parent_job_id) VALUES(?,?,'godot','dispatching',?,?,1,?)").bind(id,idea,sourceRun,mode,mode==='continue'?sourceJob:null).run();
+  const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,status,resume_run,resume_mode,diagnostic,parent_job_id,dispatch_phase) VALUES(?,?,'godot','dispatching',?,?,1,?,'ready')").bind(id,idea,sourceRun,mode,mode==='continue'?sourceJob:null).run();
   if(claim.meta.changes)await dispatch(env,id,{idea,engine:'godot',resume_run:sourceRun,resume_mode:mode,publish_apk:'false',push_branch:'false'});
   else existing=true;
   row=await env.DB.prepare('SELECT * FROM jobs WHERE id=? AND diagnostic=1').bind(id).first();
@@ -428,7 +508,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.3.9',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.0',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -464,6 +544,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(githubConfigured(env)){try{const result=await gh(env,'/actions/workflows/develop.yml');github=result.ok?'accepted':'HTTP '+result.status;}catch{github='unavailable';}}
      return json({runner:'accepted',github});
    }
+   if(path==='/api/runner/cancel-intent'&&method==='POST')return await runnerCancelIntent(request,env);
    if(path==='/api/report'&&method==='POST'){
      const header=request.headers.get('Authorization')||'';
      const oidc=header.startsWith('OIDC ')&&isOidcEnabled(env);
@@ -481,6 +562,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
        const run=await result.json();
        if(String(run.id)!==rid||run.event!=='workflow_dispatch'||run.display_title!=='GDA | '+b.id||(reservedDiagnostic(b.id)&&(run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)))return json({error:'OIDC görev eşleşmesi başarısız'},409);
      }
+     if(oidc)await env.DB.prepare("UPDATE jobs SET run_url=COALESCE(run_url,?) WHERE id=? AND status='cancel_requested' AND (run_url IS NULL OR run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.run_url=? AND other.id<>?)").bind(b.run_url,b.id,b.run_url,b.run_url,b.id).run();
      const acceptable=Object.keys(stages).filter(x=>(!terminal.has(x)&&stages[x]<=stages[b.status])||(b.status==='waiting_quota'&&oidc&&x==='failed'));
      // Terminal/replayed reports must not undo progression or mix distinct runs.
      const placeholders=acceptable.map(()=>'?').join(',');
@@ -525,7 +607,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(b.project_id){
       project=await env.DB.prepare('SELECT * FROM projects WHERE id=?').bind(b.project_id).first();if(!project)return json({error:'Proje bulunamadı'},404);if(!validSource(project.repository,project.branch))return json({error:'Proje kaynağı geçersiz'},400);
       if(!b.use_repository_base){
-       const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass') ORDER BY created DESC LIMIT 1").bind(project.id).first();
+       const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') ORDER BY created DESC LIMIT 1").bind(project.id).first();
        if(active)return json({error:'Bu projede bir görev çalışıyor; son kaynak doğrulanmadan yeni devam başlatılmadı',active_job_id:active.id},409);
        previous=await env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1").bind(project.id).first();
       }
@@ -542,7 +624,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      const guarded=!!project&&!b.use_repository_base;
      // Atomic check+insert prevents two distinct simultaneous requests from
      // branching the same mutable project checkpoint unintentionally.
-     const insert=guarded?"INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass')) AND COALESCE((SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1),'')=?":'INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json) VALUES(?,?,?,?,?,?,?,?)';
+     const insert=guarded?"INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,?,?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested')) AND COALESCE((SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1),'')=?":'INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) VALUES(?,?,?,?,?,?,?,?,\'ready\')';
      const created=await env.DB.prepare(insert).bind(...insertArgs,...(guarded?[project.id,project.id,previous?.id||'']:[])).run();
      if(!created.meta.changes){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return existing&&fingerprint?sameCreatedJob(existing,fingerprint):json({error:guarded?'Bu projede başka görev başlatıldı; aynı kaynakla çakışan iş açılmadı':'Görev kimliği çakıştı'},409);}
      return dispatch(env,id,inputs);
@@ -565,10 +647,11 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    }
    const artifactDownload=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/artifact-download$/i);
    if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
-   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified|repair-failed)$/);
+   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified|repair-failed|cancel)$/);
    if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
    if(jobAction&&jobAction[2]!=='events'&&method==='POST'){
     const [,id,action]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Görev kimliği geçersiz'},400);
+    if(action==='cancel')return await cancelJob(env,id);
     if(action==='sync')return syncJob(env,id);
     if(action==='link'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}if(!b||typeof b.run_id!=='string'||!runId.test(b.run_id))return json({error:'Sayısal GitHub çalışma kimliği gerekli'},400);return syncJob(env,id,b.run_id);}
     if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantısı gerekli'},503);
@@ -577,7 +660,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
     if(action==='repair-failed'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return repairFailedJob(env,row,b);}
     if(action==='resume-quota'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return resumeQuotaJob(env,row,b);}
     if(action==='continue'){const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}return continueJob(env,row,b);}
-    if(!row||!['failed','cancelled'].includes(row.status))return json({error:'Sadece tamamlanmış başarısız görevden kaynak kurtarılabilir'},409);
+    if(!row||row.cancel_requested_at!=null||!['failed','cancelled'].includes(row.status))return json({error:'Sadece tamamlanmış başarısız görevden kaynak kurtarılabilir'},409);
     if(row.recovered_by)return json({error:'Bu görev için kurtarma zaten talep edildi',id:row.recovered_by},409);
     const source=await sourceFromJob(env,row);
     if(source.error)return json({error:source.error},source.status);
@@ -585,7 +668,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
     const next=crypto.randomUUID();
     const [claim]=await env.DB.batch([
         env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND recovered_by IS NULL").bind(next,id),
-        env.DB.prepare('INSERT INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode) SELECT ?,idea,engine,project_id,?,id,? FROM jobs WHERE id=? AND recovered_by=?').bind(next,rid,'rebuild',id,next)
+        env.DB.prepare('INSERT INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_phase) SELECT ?,idea,engine,project_id,?,id,?,\'ready\' FROM jobs WHERE id=? AND recovered_by=?').bind(next,rid,'rebuild',id,next)
     ]);
     if(!claim.meta.changes)return json({error:'Bu görev için kurtarma zaten talep edildi'},409);
     return dispatch(env,next,{idea:row.idea,engine:row.engine,resume_run:rid,resume_mode:'rebuild',publish_apk:'false'});

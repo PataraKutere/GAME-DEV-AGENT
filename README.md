@@ -231,3 +231,26 @@ The existing template is tested with a disposable one-crystal/short-timer
 fixture: score and victory pass when movement works, fail when movement is
 disabled; timeout remains observable in both. No user game or demo generation
 is launched by this test.
+
+## 0.4.0: regressive gameplay repair
+If a completed isolated Godot build has a measured failed expectation, the
+agent makes at most one additional free coder request for an exact scoped
+change to existing visible GDScript. The original candidate and APK are kept.
+Only the trusted harness rebinds the **same** test cases to the candidate;
+the candidate is rebuilt in isolation and selected only if all previously
+observed checks now pass, initial observed state is unchanged and no new
+failed observation appears. A failed build, invalid response, quota exhaustion
+or regression preserves the original source and APK with an honest receipt.
+Rebuild-only jobs and the old one-shot diagnostic do not invoke the coder.
+The automated fixture uses a deterministic stand-in for the coder response,
+but both the positive fix and rejected timer regression run in actual Godot.
+This is not evidence of a successful new user-game AI correction or full
+gameplay acceptance.
+
+Task cancellation has an authenticated, idempotent panel action. A durable
+intent blocks dispatch, deferred recovery and late progress before GitHub
+cancellation is reconciled against the precise run. Pending intent and actual
+confirmed cancellation are distinct states; completed work is not falsely
+reported as cancelled. The runner also checks the exact intent before model
+calls, build attempts and external publication; unknown intent fails closed.
+Migration 0011 adds only three nullable columns to existing job data.

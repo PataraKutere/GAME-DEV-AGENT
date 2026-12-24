@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS jobs (
  diagnostic INTEGER NOT NULL DEFAULT 0 CHECK(diagnostic IN (0,1)),
  diagnostic_report_auth TEXT,
  dispatch_inputs_json TEXT,
- quota_report_run TEXT
+ quota_report_run TEXT,
+ cancel_requested_at INTEGER,
+ cancel_sent_at INTEGER,
+ dispatch_phase TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (

@@ -7,6 +7,9 @@ on:
       - 'scripts/gameplay-probe.gd'
       - 'scripts/gameplay-fixture.py'
       - 'agent/gameplay_contract.py'
+      - 'agent/gameplay_repair.py'
+      - 'scripts/gameplay-repair-fixture.py'
+      - 'tests/test_gameplay_repair.py'
       - 'tests/test_gameplay_contract.py'
       - 'tests/test_runtime_evidence.py'
       - '.github/workflows/runtime-probe-smoke.yml'
@@ -62,6 +65,11 @@ jobs:
           timeout 45 "$godot" --headless --fixed-fps 60 --path "$p" --script "$PWD/scripts/gameplay-probe.gd" -- "$dir/gameplay/negative.json" 2>&1 | tee "$dir/gameplay-negative.log"
           python3 -m agent.gameplay_contract result "$p" "$dir/gameplay/negative.json" "$dir/gameplay-negative.json" --log "$dir/gameplay-negative.log"
           python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert [r["result"] for r in d["results"]]==["failed","failed","passed"]' "$dir/gameplay-negative.json"
+      - name: Execute exact same real gameplay checks after candidate repair and reject regression
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gda-probe"
+          PYTHONPATH=. python3 scripts/gameplay-repair-fixture.py "$dir/Godot_v4.8-stable_linux.x86_64" "$dir/repair-fixture"
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-probe-fixture
@@ -70,4 +78,6 @@ jobs:
             ${{ runner.temp }}/gda-probe/negative.json
             ${{ runner.temp }}/gda-probe/gameplay-positive.json
             ${{ runner.temp }}/gda-probe/gameplay-negative.json
+            ${{ runner.temp }}/gda-probe/repair-fixture/correct-repair.json
+            ${{ runner.temp }}/gda-probe/repair-fixture/regression-repair.json
           retention-days: 3
