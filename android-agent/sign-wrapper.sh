@@ -10,14 +10,16 @@ case "$mode" in
  production)
   : "${AGENT_KEYSTORE_B64:?Production key missing}"
   : "${AGENT_KEYSTORE_PASSWORD:?Production password missing}"
-  : "${AGENT_CERT_SHA256:?Expected production signer SHA256 missing}"
-  expected="${AGENT_CERT_SHA256,,}"
+  expected="$(tr -d '\r\n' < "$(dirname "$0")/release-cert.sha256")"
+  if [[ -n "${AGENT_CERT_SHA256:-}" && "${AGENT_CERT_SHA256,,}" != "$expected" ]]; then echo "Configured fingerprint differs from pinned release signer"; exit 1; fi
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid pinned certificate SHA256"; exit 1; }
   filename=DemirGame-release.apk
-  kind=configured-stable-key;;
+  kind=configured-stable-key
+  expected_package=com.patarakutere.demirgame;;
  test)
   filename=DemirGame-test.apk
-  kind=debug-test;;
+  kind=debug-test
+  expected_package=com.patarakutere.demirgame.test;;
  *) echo "Unknown signing mode"; exit 1;;
 esac
 test -s "$input"
@@ -42,7 +44,7 @@ grep -q 'Verified using v3 scheme.*: true' "$tmp/verify.txt"
 actual="$(python3 "$(dirname "$0")/../scripts/apk-signing-cert.py" "$tmp/verify.txt")"
 if [[ "$mode" == production && "$actual" != "$expected" ]]; then echo "Production signer differs from pinned SHA256; no APK emitted"; exit 1; fi
 "$bt/zipalign" -c -P 16 4 "$tmp/signed.apk"
-"$bt/aapt" dump badging "$tmp/signed.apk" | grep "package: name='com.patarakutere.gamedevagent'"
+"$bt/aapt" dump badging "$tmp/signed.apk" | grep -F "package: name='$expected_package'"
 unzip -tq "$tmp/signed.apk"
 mv "$tmp/signed.apk" "$out/$filename"
 (cd "$out"; sha256sum "$filename" > "$filename.sha256")

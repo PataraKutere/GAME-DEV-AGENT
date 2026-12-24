@@ -14,6 +14,8 @@ final class NativePolicy {
   String projectName=compact(project,35),date=compact(created,20);
   return title+"\n"+(projectName.isEmpty()?"":projectName+" · ")+kind+(date.isEmpty()?"":" · "+date);
  }
+ static boolean isAcceptanceRun(String run){return "51589728319".equals(run);}
+ static boolean isAcceptanceArtifact(String run,String url){return isAcceptanceRun(run)&&("https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/"+run+"/artifacts/17768779260").equals(url);}
  static boolean isJobId(String s){return s!=null&&s.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}
  private static URI github(String value){
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"github.com".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;return u;}catch(Exception e){return null;}

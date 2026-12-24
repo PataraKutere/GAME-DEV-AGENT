@@ -85,6 +85,7 @@ final class AgentSession {
   if(!"game-dev-agent".equals(health.optString("service"))||!NativePolicy.isAgentVersion(version))throw new IllegalStateException("Geçersiz servis sürümü");
   return version;
  }
+ static JSONArray acceptanceApks(String token)throws Exception{return request(token,"/api/acceptance-apks",false).getJSONArray("acceptances");}
  static JSONArray jobs(String token)throws Exception{return request(token,"/api/jobs",false).getJSONArray("jobs");}
  static JSONObject sync(String token,String id)throws Exception{if(!NativePolicy.isJobId(id))throw new IllegalArgumentException("Geçersiz görev");return request(token,"/api/jobs/"+id+"/sync",true);}
  private static JSONObject request(String token,String path,boolean post)throws Exception{

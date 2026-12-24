@@ -47,6 +47,10 @@ abis="$("$adb" shell getprop ro.product.cpu.abilist | tr -d '\r')"
 printf 'Android API: %s; reported ABIs: %s\n' "$sdk" "$abis" | tee "$logdir/device.txt"
 test "$sdk" = 36
 "$adb" logcat -c
+if [ -n "${GDA_LEGACY_APK:-}" ]; then
+  "$adb" install -t "$GDA_LEGACY_APK" | tee "$logdir/legacy-install.txt" | grep -qx Success
+  "$adb" shell pm path com.patarakutere.gamedevagent | tee "$logdir/legacy-before.txt" | grep -q '^package:'
+fi
 set +e
 "$adb" install -t "$apk" 2>&1 | tee "$logdir/install.txt"
 status=${PIPESTATUS[0]}
@@ -60,6 +64,15 @@ if [ "$status" -ne 0 ]; then
 fi
 grep -qx 'Success' "$logdir/install.txt" || { echo "No verified install success"; exit 1; }
 "$adb" shell pm path "$package" | tee "$logdir/package.txt" | grep -q '^package:'
+if [ -n "${GDA_LEGACY_APK:-}" ]; then
+  "$adb" shell pm path com.patarakutere.gamedevagent | tee "$logdir/legacy-after.txt" | grep -q '^package:'
+  cmp "$logdir/legacy-before.txt" "$logdir/legacy-after.txt"
+  echo 'PASS old package remains installed alongside the new package'
+fi
+if [ "${GDA_CHECK_REINSTALL:-0}" = 1 ]; then
+  "$adb" install -r -t "$apk" | tee "$logdir/reinstall.txt" | grep -qx Success
+  echo 'PASS reinstall with identical package and certificate'
+fi
 "$adb" shell am start -W -n "$component" | tee "$logdir/launch.txt"
 sleep 8
 "$adb" shell pidof "$package" | tee "$logdir/process.txt" | grep -Eq '[0-9]+'

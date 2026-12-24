@@ -28,6 +28,8 @@ public class NativePolicyTest {
   check(!NativePolicy.isAssetRedirect("https://objects.githubusercontent.com.evil.test/x"));check(!NativePolicy.isAssetRedirect("http://objects.githubusercontent.com/x"));check(!NativePolicy.isAssetRedirect("https://user@release-assets.githubusercontent.com/x"));
   check(hash.equals(NativePolicy.expectedHash(hash+"  "+name+"\n",name)));check(hash.equals(NativePolicy.expectedHash(hash.toUpperCase()+" *"+name,name)));check(NativePolicy.expectedHash(hash+" other.apk",name)==null);check(NativePolicy.expectedHash("short "+name,name)==null);
   check(NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.apk"));check(!NativePolicy.isCacheName("../evil.apk"));check(!NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.part"));
+  String acceptedRun="51589728319",acceptedUrl=prefix+"/actions/runs/"+acceptedRun+"/artifacts/17768779260";
+  check(NativePolicy.isAcceptanceRun(acceptedRun));check(NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl));check(!NativePolicy.isAcceptanceArtifact("12",acceptedUrl));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl+"?x=1"));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("17768779260","99")));check(!NativePolicy.isAcceptanceArtifact(acceptedRun,acceptedUrl.replace("github.com","github.com.evil.test")));
   System.out.println("NativePolicy "+passes+" assertions passed.");
  }
 }

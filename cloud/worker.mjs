@@ -1,3 +1,4 @@
+import {listAcceptanceApks,downloadAcceptanceApk} from './acceptance-apks.mjs';
 import {autoPreference,markWaitingQuota,processAutoResume,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
@@ -608,7 +609,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.2',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.5.3',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -705,6 +706,9 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/session/logout'&&method==='POST')return endPanelSession(request,env);
    const bearer=request.headers.get('Authorization');
    if(bearer ? !await authorized(request,env.PANEL_TOKEN) : !await hasPanelSession(request,env))return json({error:'Giriş gerekli veya erişim anahtarı geçersiz'},401);
+   if(path==='/api/acceptance-apks'&&method==='GET')return listAcceptanceApks(env,gh,json);
+   const acceptanceDownload=path.match(/^\/api\/acceptance-apks\/([0-9]+)\/artifact-download$/);
+   if(acceptanceDownload&&method==='GET')return downloadAcceptanceApk(env,gh,json,acceptanceDownload[1]);
    if(path==='/api/green/latest'&&method==='GET')return latestGreenAcceptance(env);
    if(path==='/api/acceptance/latest'&&method==='GET')return latestAcceptance(env);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);

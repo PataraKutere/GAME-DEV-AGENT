@@ -10,11 +10,11 @@ import java.io.File;
 import java.io.FileNotFoundException;
 /** Narrow read-only grant: one verified APK file and no arbitrary paths. */
 public class VerifiedApkProvider extends ContentProvider {
- static final String AUTHORITY="com.patarakutere.gamedevagent.verifiedapk";
+ static String authority(android.content.Context c){return c.getPackageName()+".verifiedapk";}
  static final String MIME="application/vnd.android.package-archive";
  @Override public boolean onCreate(){return true;}
  private File file(Uri uri)throws FileNotFoundException{
-  if(!AUTHORITY.equals(uri.getAuthority())||uri.getPathSegments().size()!=1||uri.getQuery()!=null||uri.getFragment()!=null)throw new FileNotFoundException();
+  if(!authority(getContext()).equals(uri.getAuthority())||uri.getPathSegments().size()!=1||uri.getQuery()!=null||uri.getFragment()!=null)throw new FileNotFoundException();
   String name=uri.getLastPathSegment();if(!NativePolicy.isCacheName(name))throw new FileNotFoundException();
   try{File d=ApkDelivery.directory(getContext());File f=new File(d,name);if(!f.isFile()||!f.getCanonicalFile().getParentFile().equals(d.getCanonicalFile()))throw new FileNotFoundException();return f;}catch(java.io.IOException e){throw new FileNotFoundException();}
  }

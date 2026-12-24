@@ -26,6 +26,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Build DemirGame Android
+        env:
+          SIGNING_MODE: ${{ inputs.signing_mode || 'test' }}
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
@@ -37,10 +39,27 @@ jobs:
           java -cp out/policy-tests com.patarakutere.gamedevagent.PrivateArtifactZipTest
           javac -source 8 -target 8 -classpath "$JAR" -d out/classes $(find android-agent/src -name '*.java')
           "$BT/d8" --min-api 23 --lib "$JAR" --output out/dex $(find out/classes -name '*.class')
+          # Candidate always uses the stable identity, with no signing secrets.
           "$BT/aapt2" compile --dir android-agent/res -o out/resources.zip
-          "$BT/aapt2" link -I "$JAR" --manifest android-agent/AndroidManifest.xml -o out/unsigned.apk out/resources.zip
+          "$BT/aapt2" link -I "$JAR" --manifest android-agent/AndroidManifest.xml -o out/stable-unsigned.apk out/resources.zip
+          (cd out/dex && zip ../stable-unsigned.apk classes.dex)
+          "$BT/zipalign" -P 16 -f 4 out/stable-unsigned.apk out/stable-aligned.apk
+          "$BT/aapt" dump badging out/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame'"
+          (cd out && sha256sum stable-aligned.apk > stable-aligned.apk.sha256)
+          cp android-agent/AndroidManifest.xml out/manifest.xml
+          if [ "$SIGNING_MODE" = test ]; then sed -i 's/com.patarakutere.demirgame"/com.patarakutere.demirgame.test"/g; s/com.patarakutere.demirgame.verifiedapk/com.patarakutere.demirgame.test.verifiedapk/g' out/manifest.xml; fi
+          "$BT/aapt2" link -I "$JAR" --manifest out/manifest.xml -o out/unsigned.apk out/resources.zip
           (cd out/dex && zip ../unsigned.apk classes.dex)
           "$BT/zipalign" -P 16 -f 4 out/unsigned.apk out/aligned.apk
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' || inputs.signing_mode == 'test'
+        with:
+          name: DemirGame-stable-unsigned-CANDIDATE-NOT-INSTALLABLE
+          path: |
+            out/stable-aligned.apk
+            out/stable-aligned.apk.sha256
+          retention-days: 7
+          if-no-files-found: error
       - name: Sign and verify wrapper
         env:
           SIGNING_MODE: ${{ inputs.signing_mode || 'test' }}
@@ -63,6 +82,9 @@ jobs:
 
   install-test:
     needs: build
+    permissions:
+      contents: read
+      actions: read
     if: github.event_name == 'push' || inputs.signing_mode == 'test'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -84,8 +106,30 @@ jobs:
           grep -q 'ic_demirgame.xml' out/agent/badging.txt
           unzip -p out/agent/DemirGame-test.apk res/drawable-nodpi-v4/demirgame_portrait.webp > out/agent/portrait.webp
           cmp android-agent/res/drawable-nodpi/demirgame_portrait.webp out/agent/portrait.webp
-      - name: Android 16 launch and brand verification
-        run: bash scripts/android16-install-test.sh out/agent/DemirGame-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.9 DemirGame
+      - uses: actions/download-artifact@v4
+        with:
+          name: DemirGame-stable-unsigned-CANDIDATE-NOT-INSTALLABLE
+          path: out/stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: DemirGame-app-test
+          run-id: 51590423325
+          github-token: ${{ github.token }}
+          path: out/legacy
+      - name: Verify legacy and stable package identities, sign isolated migration fixture
+        run: |
+          set -euo pipefail
+          (cd out/legacy && sha256sum -c DemirGame-test.apk.sha256)
+          (cd out/stable && sha256sum -c stable-aligned.apk.sha256)
+          BT=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
+          "$BT/aapt" dump badging out/legacy/DemirGame-test.apk | grep -F "package: name='com.patarakutere.gamedevagent'"
+          "$BT/aapt" dump badging out/stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame'"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          keytool -genkeypair -keystore "$tmp/migration.jks" -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Isolated migration test"
+          "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/stable.apk" out/stable/stable-aligned.apk
+          "$BT/apksigner" verify --verbose "$tmp/stable.apk"
+          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.0 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

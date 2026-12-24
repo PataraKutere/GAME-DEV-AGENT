@@ -93,10 +93,9 @@ final class ApkDelivery {
    Result result=verify(context,target,cert,kind,pkg,verCode,verName,consent);success=true;return result;
   }finally{part.delete();if(!success)target.delete();}
  }
- private static HttpsURLConnection openPrivate(String job,String token)throws Exception{
-  if(!NativePolicy.isJobId(job)||token==null||token.isEmpty()||token.length()>4096||token.indexOf('\r')>=0||token.indexOf('\n')>=0)throw new SecurityException("Özel arşiv oturumu geçersiz");
-  // Construct the endpoint from a validated ID. Do not accept a URL from the task or artifact.
-  HttpsURLConnection c=(HttpsURLConnection)new URL(AgentSession.BASE+"/api/jobs/"+job+"/artifact-download").openConnection();
+ private static HttpsURLConnection openArchive(String path,String token)throws Exception{
+  if(token==null||token.isEmpty()||token.length()>4096||token.indexOf('\r')>=0||token.indexOf('\n')>=0)throw new SecurityException("Özel arşiv oturumu geçersiz");
+  HttpsURLConnection c=(HttpsURLConnection)new URL(AgentSession.BASE+path).openConnection();
   c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setConnectTimeout(15000);c.setReadTimeout(20000);
   c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/zip");
   int status=c.getResponseCode();if(status!=200){c.disconnect();if(status==401)throw new AgentSession.AuthException();throw new IOException("Özel arşiv HTTP "+status);}
@@ -105,13 +104,28 @@ final class ApkDelivery {
   return c;
  }
  static Result downloadPrivate(Context context,String job,String token,Consent consent)throws Exception{
+  if(!NativePolicy.isJobId(job))throw new SecurityException("Özel arşiv görevi geçersiz");
+  return downloadArchive(context,"/api/jobs/"+job+"/artifact-download",token,null,null,0,0,consent);
+ }
+ static Result downloadAcceptance(Context context,String run,String artifact,String apkHash,long apkBytes,String archiveHash,long archiveBytes,String token,Consent consent)throws Exception{
+  if(!NativePolicy.isAcceptanceArtifact(run,artifact)||!NativePolicy.isFingerprint(apkHash)||!NativePolicy.isFingerprint(archiveHash)||apkBytes<=0||apkBytes>MAX_APK||archiveBytes<=0||archiveBytes>PrivateArtifactZip.MAX_ZIP)throw new SecurityException("Kabul APK kimliği veya doğrulama bilgisi geçersiz");
+  return downloadArchive(context,"/api/acceptance-apks/"+run+"/artifact-download",token,apkHash,archiveHash,apkBytes,archiveBytes,consent);
+ }
+ private static Result downloadArchive(Context context,String path,String token,String apkHash,String archiveHash,long apkBytes,long archiveBytes,Consent consent)throws Exception{
   ensure(consent);File dir=directory(context);String id=UUID.randomUUID().toString();File archive=new File(dir,id+".zip.part"),part=new File(dir,id+".part"),target=new File(dir,id+".apk");boolean success=false;
   try{
-   HttpsURLConnection c=openPrivate(job,token);
-   try(InputStream in=c.getInputStream();FileOutputStream out=new FileOutputStream(archive)){
-    long expected=c.getContentLength();long received=PrivateArtifactZip.copyBounded(in,out,expected,consent::active);if(received!=expected)throw new IOException("Özel arşiv boyutu eksik veya farklı");
+   HttpsURLConnection c=openArchive(path,token);
+   try{
+    long expected=Build.VERSION.SDK_INT>=24?c.getContentLengthLong():c.getContentLength();
+    if(archiveHash!=null&&(!archiveHash.equalsIgnoreCase(c.getHeaderField("X-GDA-Artifact-Sha256"))||!apkHash.equalsIgnoreCase(c.getHeaderField("X-GDA-APK-Sha256"))||!Long.toString(apkBytes).equals(c.getHeaderField("X-GDA-APK-Bytes"))||archiveBytes!=expected))throw new SecurityException("Kabul APK doğrulama kaydı değişti");
+    MessageDigest digest=MessageDigest.getInstance("SHA-256");
+    try(InputStream in=c.getInputStream();FileOutputStream file=new FileOutputStream(archive);java.security.DigestOutputStream out=new java.security.DigestOutputStream(file,digest)){
+     long received=PrivateArtifactZip.copyBounded(in,out,expected,consent::active);if(received!=expected)throw new IOException("Özel arşiv boyutu eksik veya farklı");
+    }
+    if(archiveHash!=null&&!archiveHash.equalsIgnoreCase(hex(digest.digest())))throw new SecurityException("Kabul arşivi SHA256 eşleşmiyor");
    }finally{c.disconnect();}
    PrivateArtifactZip.Metadata meta=PrivateArtifactZip.extract(archive,part,consent::active);
+   if(apkHash!=null&&(!apkHash.equalsIgnoreCase(meta.hash)||apkBytes!=part.length()))throw new SecurityException("APK D1 yeşil kapısı SHA256 veya boyut eşleşmiyor");
    if(!part.renameTo(target))throw new IOException("APK dosyası kaydedilemedi");
    Result result=verify(context,target,meta.certificate,meta.kind,meta.packageName,meta.versionCode,meta.versionName,consent);success=true;return result;
   }finally{archive.delete();part.delete();if(!success)target.delete();}
@@ -120,7 +134,7 @@ final class ApkDelivery {
    PackageManager pm=context.getPackageManager();PackageInfo archive=pm.getPackageArchiveInfo(target.getAbsolutePath(),flags());
    if(archive==null||archive.applicationInfo==null)throw new SecurityException("Android APK paketini okuyamadı");
    if((pkg!=null&&!pkg.equals(archive.packageName))||(verCode!=null&&verCode.longValue()!=version(archive))||(verName!=null&&!verName.equals(archive.versionName)))throw new SecurityException("APK paket veya sürüm bilgisi bildirime uymuyor");
-   if(context.getPackageName().equals(archive.packageName))throw new SecurityException("Oyun sonucu uygulama ajanını güncelleyemez");
+   if(context.getPackageName().equals(archive.packageName)||"com.patarakutere.gamedevagent".equals(archive.packageName)||"com.patarakutere.demirgame".equals(archive.packageName)||"com.patarakutere.demirgame.test".equals(archive.packageName))throw new SecurityException("Oyun sonucu uygulama ajanını güncelleyemez");
    String actual=signingCertificate(archive);
    if(!actual.equalsIgnoreCase(cert))throw new SecurityException("APK sertifikası bildirime uymuyor");
    if(Build.VERSION.SDK_INT>=24&&archive.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT)throw new SecurityException("Bu Android sürümü APK için desteklenmiyor");

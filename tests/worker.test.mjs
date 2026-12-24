@@ -858,3 +858,27 @@ test('exact separate acceptance appears read-only, cannot assert APK before actu
  mode='forged';assert.equal((await worker.fetch(req('/api/acceptance/latest'),env)).status,409);
  assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,0);
 });
+test('isolated green acceptance APK appears separately and downloads only with D1 gate and precise artifact proof',async(t)=>{
+ const {env,sql}=realistic(),rid='51589728319',aid='17768779260',sha='51e8f1efe249f5ec1e92f2fb6f052cedd9d9c85e',apkHash='a'.repeat(64),archiveHash='b'.repeat(64);
+ const proof={schema:1,apk_sha256:apkHash,apk_bytes:42,syntax:true,smoke:true,arm64_sign:true};
+ sql.prepare('INSERT INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,1,NULL,?,?,?,?)').run(rid,apkHash,42,aid,JSON.stringify(proof));
+ let mismatch=false,expired=false,downloads=0,calls=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  calls++;
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json({id:Number(rid),head_sha:sha,run_attempt:1,path:'.github/workflows/green2d-acceptance.yml',event:'push',status:'completed',conclusion:'success',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url===ghRepo+'/actions/runs/'+rid+'/jobs?per_page=50')return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success',steps:[{name:'Green APK actual isolated build',conclusion:'success'}]},{name:'gate',conclusion:'success',steps:[{name:'Independently hash actual APK',conclusion:'success'}]}]});
+  if(url===ghRepo+'/actions/artifacts/'+aid)return Response.json({id:Number(aid),name:'green2d-verified-build',expired,expires_at:'2099-01-01T00:00:00Z',size_in_bytes:6,digest:'sha256:'+archiveHash,workflow_run:{id:mismatch?999:Number(rid),head_sha:sha}});
+  if(url===ghRepo+'/actions/artifacts/'+aid+'/zip'){downloads++;return new Response(null,{status:302,headers:{Location:'https://productionresultssa0.blob.core.windows.net/artifacts/mock.zip?sig=fixture'}});}
+  if(url.startsWith('https://productionresultssa0.blob.core.windows.net/')){assert.equal(o.headers.Authorization,undefined);return new Response(Uint8Array.of(80,75,3,4,0,0),{headers:{'Content-Type':'application/zip','Content-Length':'6'}});}
+  throw Error('Unexpected '+url);
+ });
+ assert.equal((await worker.fetch(req('/api/acceptance-apks','GET',null,'wrong'),env)).status,401);assert.equal(calls,0);
+ const list=await(await worker.fetch(req('/api/acceptance-apks'),env)).json();
+ assert.equal(list.acceptances.length,1);assert.equal(list.acceptances[0].title,'NEON ÇEKİRDEK');assert.equal(list.acceptances[0].apk_sha256,apkHash);assert.equal(list.acceptances[0].archive_sha256,archiveHash);
+ assert.deepEqual((await(await worker.fetch(req('/api/jobs'),env)).json()).jobs,[]);assert.equal(sql.prepare('SELECT count(*) n FROM jobs').get().n,0);
+ const download=()=>worker.fetch(req('/api/acceptance-apks/'+rid+'/artifact-download'),env);
+ assert.equal((await worker.fetch(req('/api/acceptance-apks/999/artifact-download'),env)).status,404);assert.equal(downloads,0);
+ mismatch=true;assert.equal((await download()).status,409);mismatch=false;expired=true;assert.equal((await download()).status,409);expired=false;
+ sql.prepare('UPDATE green_apk_gates SET apk_sha256=?').run('c'.repeat(64));assert.equal((await download()).status,409);sql.prepare('UPDATE green_apk_gates SET apk_sha256=?').run(apkHash);
+ const result=await download();assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-APK-Sha256'),apkHash);assert.equal(result.headers.get('X-GDA-APK-Bytes'),'42');assert.equal(result.headers.get('X-GDA-Artifact-Sha256'),archiveHash);assert.equal((await result.arrayBuffer()).byteLength,6);assert.equal(downloads,1);
+});
