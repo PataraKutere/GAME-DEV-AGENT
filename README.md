@@ -80,3 +80,14 @@ diagnostic AI tests or automatic demo generation. Code patches still pass the
 same scope and verification gates. The independent local CPU acceptance workflow
 passed real planning and an exact scoped source edit in Actions run 51547360710. For actual work, the free quota is checked first and the CPU model is prepared if the balance is below four requests or cannot be verified; opt out with `LOCAL_CPU_AI=0`. No hosted pay-per-token fallback is introduced.
 Small local models cannot promise equivalent quality to larger hosted models.
+
+### Real existing-game acceptance
+Actions run 51554869404 restored the exact model-generated Crystal Run source
+from a failed build (51553568130), used the verified compiler-diagnostic
+conditional-expression conversion, passed independent gameplay acceptance and
+produced Android ARM64 build code 2. The 7B Qwen2.5-Coder CPU variant is now the
+default low-quota preparation on public standard runners; override with
+LOCAL_CPU_MODEL_VARIANT=1.5b for small tasks, or LOCAL_CPU_AI=0 to disable.
+No automatic demo generation or paid inference was enabled. The prior APK
+manifest repair was installed/launched in API 36 emulator run 51554353715;
+physical device testing still remains.

@@ -402,3 +402,44 @@ test('verified APK repackage creates only one private no-AI rebuild and preserve
  const parent=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id),child=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);
  assert.equal(parent.status,'verified');assert.equal(parent.recovered_by,next);assert.equal(child.resume_mode,'rebuild');assert.equal(child.status,'dispatched');
 });
+test('persistent panel cookie: one login, secure attributes, reload, CSRF rejection and revocation',async(t)=>{
+ const {env,sql}=realistic(),origin='https://unit.test';
+ const call=(path,method='GET',headers={},body)=>worker.fetch(new Request(origin+path,{method,headers,...(body?{body:JSON.stringify(body)}:{})}),env);
+ assert.equal((await call('/api/session/login','POST',{Authorization:'Bearer test'})).status,403);
+ assert.equal((await call('/api/session/login','POST',{Origin:origin,Authorization:'Bearer wrong'})).status,401);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM panel_sessions').get().n,0);
+ const login=await call('/api/session/login','POST',{Origin:origin,Authorization:'Bearer test'});
+ assert.equal(login.status,200);assert.deepEqual(await login.json(),{authenticated:true,remembered:true});
+ const set=login.headers.get('Set-Cookie');
+ assert.match(set,/^__Host-gda_session=[0-9a-f]{64}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/);
+ const cookie=set.split(';')[0];
+ assert.notEqual(sql.prepare('SELECT id_hash FROM panel_sessions').get().id_hash,cookie.split('=')[1]);
+ assert.equal((await call('/api/session','GET',{Cookie:cookie})).status,200);
+ assert.equal((await call('/api/jobs','GET',{Cookie:cookie})).status,200);
+ assert.equal((await call('/api/jobs','POST',{Cookie:cookie,Origin:'https://evil.test'},{engine:'godot',idea:'malicious job creation'})).status,401);
+ assert.equal((await call('/api/session/logout','POST',{Cookie:cookie,Origin:'https://evil.test'})).status,403);
+ t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:204}));
+ assert.equal((await call('/api/jobs','POST',{Cookie:cookie,Origin:origin},{engine:'godot',idea:'real owner request'})).status,201);
+ const logout=await call('/api/session/logout','POST',{Cookie:cookie,Origin:origin});
+ assert.equal(logout.status,200);assert.match(logout.headers.get('Set-Cookie'),/Max-Age=0/);
+ assert.equal((await call('/api/jobs','GET',{Cookie:cookie})).status,401);
+});
+test('session renewal, key rotation invalidation, expired and duplicate cookies',async()=>{
+ const {env,sql}=realistic(),origin='https://unit.test';
+ const login=await worker.fetch(new Request(origin+'/api/session/login',{method:'POST',headers:{Origin:origin,Authorization:'Bearer test'}}),env);
+ const cookie=login.headers.get('Set-Cookie').split(';')[0];
+ const get=(cookieValue=cookie,envOverride=env)=>worker.fetch(new Request(origin+'/api/session',{headers:{Cookie:cookieValue}}),envOverride);
+ assert.equal((await get(cookie,{...env,PANEL_TOKEN:'rotated'})).status,401);
+ assert.equal((await get(cookie+'; '+cookie)).status,401);
+ sql.prepare('UPDATE panel_sessions SET expires_at=?').run(Date.now()+86400000);
+ const renewed=await get();assert.equal(renewed.status,200);assert.match(renewed.headers.get('Set-Cookie'),/Max-Age=2592000/);
+ assert.ok(sql.prepare('SELECT expires_at FROM panel_sessions').get().expires_at>Date.now()+29*86400000);
+ sql.prepare('UPDATE panel_sessions SET expires_at=?').run(Date.now()-1);
+ assert.equal((await get()).status,401);
+});
+test('legacy Android bearer login remains working; a WebView cannot create a cookie that native logout would miss',async()=>{
+ const {env,sql}=realistic(),origin='https://unit.test';
+ const login=await worker.fetch(new Request(origin+'/api/session/login',{method:'POST',headers:{Origin:origin,Authorization:'Bearer test','User-Agent':'Mozilla/5.0 (Linux; Android 16; Phone; wv) AppleWebKit/537.36'}}),env);
+ assert.equal(login.status,409);assert.equal(sql.prepare('SELECT COUNT(*) n FROM panel_sessions').get().n,0);
+ assert.equal((await worker.fetch(req('/api/jobs'),env)).status,200);
+});

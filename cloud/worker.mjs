@@ -1,3 +1,4 @@
+import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
 import {handleArtifactProbe} from './artifact-probe.mjs';
 import {handleOidcDiagnostic} from './runner-diagnostics.mjs';
@@ -339,7 +340,7 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.8',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/provider-readiness'&&method==='POST')return saveProviderReadiness(request,env);
    if(path==='/api/runner/e2e-check'&&method==='POST')return await e2eCheck(request,env,rebuildDiagnostic);
@@ -385,7 +386,11 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
    }
    if(!path.startsWith('/api/'))return json({error:'Bulunamadı'},404);
    if(!env.PANEL_TOKEN)return json({error:'Cloudflare üzerinden PANEL_TOKEN ayarlanmalı.'},503);
-   if(!await authorized(request,env.PANEL_TOKEN))return json({error:'Geçersiz anahtar'},401);
+   if(path==='/api/session/login'&&method==='POST')return startPanelSession(request,env,authorized);
+   if(path==='/api/session'&&method==='GET')return getPanelSession(request,env);
+   if(path==='/api/session/logout'&&method==='POST')return endPanelSession(request,env);
+   const bearer=request.headers.get('Authorization');
+   if(bearer ? !await authorized(request,env.PANEL_TOKEN) : !await hasPanelSession(request,env))return json({error:'Giriş gerekli veya erişim anahtarı geçersiz'},401);
    if(path==='/api/provider-readiness'&&method==='GET')return getProviderReadiness(env);
    if(path==='/api/provider-readiness/check'&&method==='POST'){if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);return requestProviderReadiness(env,gh);}
    if(path==='/api/summary'&&method==='GET'){

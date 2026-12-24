@@ -1,0 +1,28 @@
+name: Persistent panel browser login
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/panel-session-browser.yml'
+      - 'tests/panel-session-browser.mjs'
+      - 'cloud/panel-session.mjs'
+      - 'cloud/panel.mjs'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare Chromium test environment
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.56.1
+          npx playwright install --with-deps chromium
+      - name: Test actual browser reload, persistent cookie and logout
+        run: node tests/panel-session-browser.mjs

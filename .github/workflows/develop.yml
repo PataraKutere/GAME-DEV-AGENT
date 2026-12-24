@@ -245,6 +245,8 @@ jobs:
       - name: Prepare keyless local CPU fallback
         if: steps.local_decision.outputs.prepare == 'true'
         continue-on-error: true
+        env:
+          GDA_LOCAL_MODEL_VARIANT: ${{ vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
         run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
@@ -359,6 +361,8 @@ jobs:
       - name: Prepare keyless local CPU repair
         if: steps.repair_local_decision.outputs.prepare == 'true'
         continue-on-error: true
+        env:
+          GDA_LOCAL_MODEL_VARIANT: ${{ vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
         run: bash scripts/local-cpu-prepare.sh
       - name: Verify syntax and build
         id: verify_build
