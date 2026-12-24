@@ -10,6 +10,10 @@ on:
         description: Oyun talimatı
         required: true
         type: string
+      resume_run:
+        description: Existing generated-source workflow run ID (optional)
+        required: false
+        type: string
       repository:
         description: Existing public GitHub owner/repository (optional)
         required: false
@@ -71,7 +75,7 @@ jobs:
           import os,json,urllib.request
           if os.environ.get('RUNNER_TOKEN') and os.environ.get('PANEL_URL'):
               data={'id':os.environ['JOB_ID'],'status':'running','detail':'AI planlama ve kod üretimi başladı','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
-              req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
+              req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
               try: urllib.request.urlopen(req,timeout=15).close()
               except OSError: print('Panel callback unavailable')
           PY
@@ -133,8 +137,16 @@ jobs:
           path: out
           run-id: 51448434127
           github-token: ${{ github.token }}
+      - name: Restore requested source
+        if: inputs.resume_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: generated-source
+          path: out
+          run-id: ${{ inputs.resume_run }}
+          github-token: ${{ github.token }}
       - name: Generate scoped patches
-        if: steps.dedup.outputs.duplicate != 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact')
+        if: inputs.resume_run == '' && steps.dedup.outputs.duplicate != 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact')
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -226,7 +238,9 @@ jobs:
               fi
               if [ "$attempt" = 3 ]; then exit 1; fi
               if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
-                echo "Repair attempt failed; preserving report and continuing bounded retries"
+                git -C out/game reset --hard HEAD
+                git -C out/game clean -fd
+                echo "Repair attempt failed; restored committed source"
               fi
               cp out/game-report.json "diagnostics/repair-$attempt.json"
             done
@@ -333,6 +347,6 @@ jobs:
           if not os.environ['RUNNER_TOKEN'] or not os.environ['PANEL_URL']: raise SystemExit('Panel callback not configured')
           ok=os.environ['GENERATE']=='success' and os.environ['VERIFY']=='success'
           data={'id':os.environ['JOB_ID'],'status':'verified' if ok else 'failed','detail':'Build and smoke checks passed; gameplay acceptance pending' if ok else 'Generation or verification unsuccessful','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
-          req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
+          req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
           print(urllib.request.urlopen(req,timeout=30).status)
           PY
