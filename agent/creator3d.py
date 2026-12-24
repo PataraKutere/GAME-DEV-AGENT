@@ -16,7 +16,7 @@ MAX_SRC_FILES = 12
 MAX_SRC_BYTES = 512 * 1024
 FIXED = {"main.tscn", "project.godot", "export_presets.cfg"}
 SRC_SUFFIXES = {".gd", ".tscn", ".tres", ".json"}
-FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "GDA_CREATOR3D_TOUCH", "green-apk-proof.json", "game-runtime-probe.json")
+FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "GDA_CREATOR3D_TOUCH", "GDA_CREATOR3D_CAMERA", "green-apk-proof.json", "game-runtime-probe.json")
 # Defense in depth for obvious external process, network and native extension
 # APIs. It is not a substitute for the existing restricted runtime namespace.
 EXTERNAL_API = re.compile(r"\bOS\s*\.\s*(?:execute(?:_with_pipe)?|create_process|create_instance|shell_open|shell_show_in_file_manager)\b|\b(?:HTTPRequest|HTTPClient|TCPServer|StreamPeerTCP|PacketPeerUDP|UDPServer|WebSocketPeer|WebSocketMultiplayerPeer|ENetMultiplayerPeer|WebRTCPeerConnection|WebRTCMultiplayerPeer|GDExtensionManager|GDExtension|JavaScriptBridge)\b|https?://",re.I)
@@ -170,6 +170,10 @@ def attach_observation(root, log, report):
     report=Path(report)
     raw=json.loads(report.read_text())
     raw["creator3d_observation"]=obs
+    camera_prefix="GDA_CREATOR3D_CAMERA "
+    frames=[line[len(camera_prefix):] for line in text.splitlines() if line.startswith(camera_prefix)]
+    if len(frames)!=1 or len(frames[0])>2000:raise ValueError("Missing exact new camera observation")
+    raw["creator3d_camera_observation"]=json.loads(frames[0])
     verify_observation(root,raw)
     touch_prefix="GDA_CREATOR3D_TOUCH "
     touches=[line[len(touch_prefix):] for line in text.splitlines() if line.startswith(touch_prefix)]
@@ -178,6 +182,16 @@ def attach_observation(root, log, report):
         raw["creator3d_touch_observation"]=json.loads(touches[0])
         validate_touch(raw["creator3d_touch_observation"],obs["action"])
     report.write_text(json.dumps(raw,sort_keys=True,indent=2)+"\n")
+
+def validate_camera(camera,obs):
+    keys={"schema","before_meshes","after_meshes","controlled_mesh_bodies","near_follow_camera","rendered_pixels_verified"}
+    if not isinstance(camera,dict) or set(camera)!=keys or type(camera["schema"]) is not int or camera["schema"]!=1 or camera["rendered_pixels_verified"] is not False or type(camera["near_follow_camera"]) is not bool:
+        raise ValueError("Invalid Creator3D geometric camera observation")
+    for k in ("before_meshes","after_meshes","controlled_mesh_bodies"):
+        if type(camera[k]) is not int or not 0<=camera[k]<=4096:raise ValueError("Invalid camera metric")
+    if not camera["before_meshes"] or not camera["after_meshes"] or camera["controlled_mesh_bodies"]>obs["new_moving"] or not (camera["controlled_mesh_bodies"] or camera["near_follow_camera"]):
+        raise ValueError("Missing visible geometric camera/controlled-body observation")
+    return camera
 
 def validate_touch(touch,action):
     keys={"status","action","frames","idle_moving","touch_moving","new_moving"}
@@ -208,6 +222,7 @@ def verify_observation(root, raw=None):
         raise ValueError("Creator3D generic runtime observation disagrees")
     if obs["source_sha256"] != validate(root,VERSION,require_changed=True,allow_build_outputs=True):
         raise ValueError("Creator3D observed source SHA mismatch")
+    if "creator3d_camera_observation" in data:validate_camera(data["creator3d_camera_observation"],obs)
     if "creator3d_touch_observation" in data:validate_touch(data["creator3d_touch_observation"],obs["action"])
     return obs
 

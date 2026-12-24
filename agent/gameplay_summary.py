@@ -27,6 +27,11 @@ def summarize(root,attempt):
     from . import creator3d
     if "runtime_probe_sha256" in receipt and creator3d.is_creator(root):
         raw=json.loads((root/"game-runtime-probe.json").read_text())
+        camera=raw.get("creator3d_camera_observation")
+        if camera is not None:
+            obs=creator3d.verify_observation(root,raw)
+            camera=creator3d.validate_camera(camera,obs)
+            summary["camera"]={**camera,"runtime_sha256":receipt["runtime_probe_sha256"]}
         touch=raw.get("creator3d_touch_observation")
         if touch is not None:
             obs=creator3d.verify_observation(root,raw)

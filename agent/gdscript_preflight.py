@@ -8,7 +8,7 @@ import re
 # Read-only Godot 4 class/API guidance from concrete compiler regression.
 GODOT4_GUIDE = (
     "Godot 4 ONLY: use CharacterBody3D with velocity and move_and_slide(), "
-    "CollisionShape3D child of a physics body, Camera3D (current=true), "
+    "CollisionShape3D child of a physics body, Camera3D (current=true), keep mesh attached to the moving body in third person. Position the camera after add_child then look_at the actor; for first person parent the camera to the body and frame visible world geometry. "
     "DirectionalLight3D, StandardMaterial3D, BoxMesh, BoxShape3D.size (not extents). "
     "InputMap is a singleton: InputMap.add_action(), InputEventKey.new(), "
     "physical_keycode=KEY_D, InputMap.action_add_event(). "

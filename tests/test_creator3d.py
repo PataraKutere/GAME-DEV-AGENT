@@ -184,6 +184,35 @@ class Creator3DTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_blocks(self.root,[{"path":"project.godot","old":"x","new":"y"}],["project.godot"])
 
+    def test_camera_evidence_rejects_unframed_actor_and_pixel_claim(self):
+        obs={"new_moving":1}
+        proof={"schema":1,"before_meshes":1,"after_meshes":1,"controlled_mesh_bodies":1,"near_follow_camera":False,"rendered_pixels_verified":False}
+        c.validate_camera(proof,obs)
+        for broken in ({"before_meshes":0},{"controlled_mesh_bodies":0},{"controlled_mesh_bodies":2},{"rendered_pixels_verified":True}):
+            with self.assertRaises(ValueError):c.validate_camera({**proof,**broken},obs)
+        c.validate_camera({**proof,"controlled_mesh_bodies":0,"near_follow_camera":True},obs)
+        self.set_source(FIXTURE+"\n# GDA_CREATOR3D_CAMERA forged\n")
+        with self.assertRaises(ValueError):c.validate(self.root,c.VERSION)
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
+    def test_real_camera_looking_away_or_culling_actor_fails(self):
+        env={**os.environ,"HOME":self.tmp.name,"XDG_CACHE_HOME":self.tmp.name,"XDG_CONFIG_HOME":self.tmp.name,"XDG_DATA_HOME":self.tmp.name}
+        def probe():
+            return subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts/creator3d-smoke.gd")],env=env,capture_output=True,text=True,timeout=30)
+        self.set_source()
+        r=probe();self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertIn("GDA_CREATOR3D_CAMERA ",r.stdout)
+        for code in (FIXTURE.replace("camera.look_at(Vector3.ZERO)","camera.look_at(Vector3(0, 4, 20))"),FIXTURE.replace("camera.current = true","camera.current = true\n\tcamera.cull_mask = 0")):
+            self.set_source(code);r=probe()
+            self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
+            self.assertIn("sees no sampled visible world geometry",r.stderr+r.stdout)
+        # First person: invisible player mesh but an actual following camera
+        # and world geometry in front. This is not penalized as third-person.
+        first=FIXTURE.replace("actor.add_child(mesh)","actor.add_child(mesh)\n\tmesh.visible = false").replace("add_child(camera)\n\tcamera.position = Vector3(0, 4, 7)\n\tcamera.look_at(Vector3.ZERO)","actor.add_child(camera)\n\tcamera.position = Vector3(0, 1.5, 0)\n\tvar wall := MeshInstance3D.new()\n\twall.mesh = BoxMesh.new()\n\tadd_child(wall)\n\twall.position = Vector3(0, 1.5, -5)\n\twall.scale = Vector3(10, 3, 1)")
+        self.set_source(first);r=probe();self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        row=json.loads(next(x.split(" ",1)[1] for x in r.stdout.splitlines() if x.startswith("GDA_CREATOR3D_CAMERA ")))
+        self.assertTrue(row["near_follow_camera"]);self.assertEqual(row["controlled_mesh_bodies"],0)
+
     def test_touch_observation_does_not_promote_unsupported_or_fake_movement(self):
         base={"status":"unsupported","action":"move_right","frames":0,"idle_moving":0,"touch_moving":0,"new_moving":0}
         c.validate_touch(base,"move_right")
@@ -229,6 +258,7 @@ class Creator3DTests(unittest.TestCase):
         (self.root/"game-arm64-debug.apk").write_bytes(b"receipt fixture")
         write_receipt(self.root,"godot")
         self.assertEqual(summarize(self.root,1)["touch"]["status"],"observed")
+        self.assertGreater(summarize(self.root,1)["camera"]["controlled_mesh_bodies"],0)
         # Clean fixture output before changing source to a negative case.
         for name in (NAME,"game-arm64-debug.apk","build-provenance.json","game-runtime-probe.json"):(self.root/name).unlink()
         self.set_source(touch.replace('touch.action = "move_right"','touch.action = "ui_left"'))

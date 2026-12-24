@@ -37,6 +37,44 @@ func _changed(a: Dictionary, b: Dictionary) -> Dictionary:
             moved[key] = true
     return moved
 
+# Geometric camera-frustum observation, not rendered-pixel proof. The test
+# samples mesh bounds and center-screen ray to handle large ground planes.
+func _mesh_in_camera(camera: Camera3D, mesh: MeshInstance3D) -> bool:
+    if mesh.mesh == null or not mesh.is_visible_in_tree() or (camera.cull_mask & mesh.layers) == 0:
+        return false
+    var bounds := mesh.get_aabb()
+    if bounds.size.length_squared() < 0.000001:
+        return false
+    var center := bounds.get_center()
+    if camera.is_position_in_frustum(mesh.to_global(center)):
+        return true
+    for i in range(8):
+        if camera.is_position_in_frustum(mesh.to_global(bounds.get_endpoint(i))):
+            return true
+    var screen_center := camera.get_viewport().get_visible_rect().get_center()
+    var origin := camera.project_ray_origin(screen_center)
+    var direction := camera.project_ray_normal(screen_center)
+    # A ray hit inside the camera's actual near/far interval counts. This
+    # tests the mesh's bounds, not occlusion, shadows or artistic quality.
+    var hit = bounds.intersects_segment(mesh.to_local(origin + direction * camera.near), mesh.to_local(origin + direction * camera.far))
+    return hit != null
+
+func _camera_frame(scene: Node, camera: Camera3D) -> Dictionary:
+    var seen: Dictionary = {}
+    var count := 0
+    if not is_instance_valid(scene) or scene != current_scene or not is_instance_valid(camera) or not scene.is_ancestor_of(camera):
+        return {"count":0,"bodies":seen}
+    for node in _nodes(scene):
+        if node is MeshInstance3D and _mesh_in_camera(camera,node):
+            count += 1
+            var parent := node.get_parent()
+            while parent != null and parent != scene:
+                if parent is CollisionObject3D:
+                    seen[parent.get_instance_id()] = true
+                    break
+                parent = parent.get_parent()
+    return {"count":count,"bodies":seen}
+
 # Real screen-touch input to an actual Godot touchscreen movement button.
 # Unsupported custom gesture systems remain unverified, never guessed.
 func _observe_touch(scene: Node, action: String) -> Dictionary:
@@ -125,6 +163,9 @@ func _inspect() -> void:
     for frame in range(FRAMES):
         await physics_frame
     var idle := _positions(scene)
+    var idle_camera := scene.get_viewport().get_camera_3d()
+    var before_frame := _camera_frame(scene,idle_camera)
+    var camera_start := idle_camera.global_position if is_instance_valid(idle_camera) else Vector3.ZERO
     var event := InputEventAction.new()
     event.action = action
     event.pressed = true
@@ -149,6 +190,31 @@ func _inspect() -> void:
         printerr("Creator3D input caused no new collision-bearing world movement")
         quit(3)
         return
+    var end_camera := scene.get_viewport().get_camera_3d()
+    var after_frame := _camera_frame(scene,end_camera)
+    var controlled_visible := 0
+    var follows_near_actor := false
+    for key in input_motion:
+        if not start.has(key) or idle_motion.has(key):
+            continue
+        if before_frame.bodies.has(key) or after_frame.bodies.has(key):
+            controlled_visible += 1
+        if is_instance_valid(end_camera) and end_camera == idle_camera:
+            var camera_delta := end_camera.global_position - camera_start
+            var body_delta: Vector3 = finish[key] - idle[key]
+            if camera_delta.length() > 0.035 and camera_delta.dot(body_delta) > 0.0 and end_camera.global_position.distance_to(finish[key]) <= 3.0:
+                follows_near_actor = true
+    if before_frame.count < 1 or after_frame.count < 1:
+        printerr("Creator3D active camera sees no sampled visible world geometry before or after movement")
+        quit(3)
+        return
+    # First-person rigs may not render the player body; accept a near camera
+    # that actually follows the moving body with visible world geometry.
+    if controlled_visible < 1 and not follows_near_actor:
+        printerr("Creator3D moving body has no visible mesh in camera and no observed near-follow camera")
+        quit(3)
+        return
+    print("GDA_CREATOR3D_CAMERA ", JSON.stringify({"schema":1,"before_meshes":before_frame.count,"after_meshes":after_frame.count,"controlled_mesh_bodies":controlled_visible,"near_follow_camera":follows_near_actor,"rendered_pixels_verified":false}))
     print("GDA_CREATOR3D_PROBE ", JSON.stringify({"schema":1,"action":action,"frames_per_phase":FRAMES,"active_camera":true,"visible_meshes":meshes,"collision_shapes":collisions,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":newly_moving}))
     var touch := await _observe_touch(scene,action)
     print("GDA_CREATOR3D_TOUCH ", JSON.stringify(touch))

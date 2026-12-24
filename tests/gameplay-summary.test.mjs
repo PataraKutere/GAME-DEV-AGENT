@@ -21,3 +21,11 @@ test('touch report is optional and distinguishes observed, absent and no motion'
  assert.equal(validateGameplaySummary({...good(),touch:{...touch,runtime_sha256:'bad'}}),null);
  assert.equal(validateGameplaySummary({...good(),touch:{...touch,status:'observed',new_moving:0}}),null);
 });
+test('camera summary remains geometric and cannot assert rendered pixels',()=>{
+ const camera={schema:1,before_meshes:2,after_meshes:2,controlled_mesh_bodies:1,near_follow_camera:false,rendered_pixels_verified:false,runtime_sha256:'c'.repeat(64)};
+ assert.ok(validateGameplaySummary({...good(),camera}));
+ assert.equal(validateGameplaySummary({...good(),camera:{...camera,rendered_pixels_verified:true}}),null);
+ assert.equal(validateGameplaySummary({...good(),camera:{...camera,before_meshes:0}}),null);
+ assert.equal(validateGameplaySummary({...good(),camera:{...camera,controlled_mesh_bodies:0}}),null);
+ assert.ok(validateGameplaySummary({...good(),camera:{...camera,controlled_mesh_bodies:0,near_follow_camera:true}}));
+});
