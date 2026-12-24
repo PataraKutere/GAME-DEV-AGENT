@@ -1,7 +1,7 @@
 """Single bounded real free-API continuation; never runs a demo or uses fixture output."""
 import argparse,json,os,subprocess
 from pathlib import Path
-from .providers import Provider,free_remaining,QuotaDeferred
+from .providers import Provider,free_quota_status,QuotaDeferred
 from .planner import decode,plan as production_plan
 from .patch import apply_blocks
 from .provenance import sha,snapshot
@@ -21,8 +21,9 @@ def main():
     original=(root/FILE).read_text()
     provider=Provider("openrouter","openrouter/free","openrouter/free")
     provider.timeout=45
-    remaining=free_remaining(provider.key)
-    if remaining is None or remaining<2: raise QuotaDeferred("Cannot verify enough free model quota")
+    quota=free_quota_status(provider.key)
+    remaining=quota.get("remaining")
+    if quota["state"]!="known" or remaining<2: raise QuotaDeferred("Free model quota check: "+quota["state"]+(" HTTP "+str(quota["status"]) if "status" in quota else "")+(" (remaining "+str(remaining)+")" if remaining is not None else ""))
     budget=min(6,remaining)
     def ask(role,system,prompt):
         if provider.calls>=budget: raise QuotaDeferred("Bounded diagnostic free call limit")

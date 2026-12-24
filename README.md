@@ -62,3 +62,5 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 
 ## Tek seferlik gerçek AI devam kabulü
 Önceki gerçek, AI kullanılmadan doğrulanmış 51541173292 işinden devam eden bu test yalnız ayrı kısa ömürlü OIDC kimliği, sabit tanı görevi ve `RUNNER_AI_E2E_ENABLED=1` ayarı ile başlatılır. Kullanıcı arşivi veya hedefi değiştirilemez. Yeni oyun oluşturulmaz; yalnız mevcut Crystal Run'ın görev göstergesi ve bitiş durumu geliştirilir. Ücretli model, yayın, repo push ve otomatik tekrar yoktur; ücretsiz model kullanılamazsa işlem durur. Gerçek Godot kabul koşulları ve paket kimliği doğrulanmadan sonuç başarılı sayılmaz. Kabul işi bitince sunucu kapısı kapatılır.
+
+**İlk gerçek AI kabul denemesi (51542761190):** önceki doğrulanmış oyun kaynağı geri alındı ve işlem başlatıldı; ücretsiz model kotası doğrulanamadığı için AI çağrısından önce güvenli biçimde durdu. Sonuç başarısız olarak OIDC ile raporlandı. Kota denetimi artık bilinen sayaç, eksik sayaç, HTTP ve ağ hatalarını ayırır; OpenRouter isteklerinde azami giriş/çıkış/istek ücreti 0 ve başka sağlayıcıya yönlendirme yoktur. Otomatik kabul tetikleyicisi kaldırıldı.

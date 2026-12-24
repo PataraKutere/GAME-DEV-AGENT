@@ -1,10 +1,6 @@
 name: One-shot free-AI existing-game acceptance
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ai-e2e.yml'
 permissions:
   contents: read
   id-token: write

@@ -7,14 +7,36 @@ class TransientProviderError(RuntimeError):
 class QuotaDeferred(RuntimeError):
     pass
 
-def free_remaining(key):
-    req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers={"Authorization":"Bearer "+key})
-    try:
-        with urllib.request.urlopen(req, timeout=15) as response:
-            remaining = json.load(response)["data"]["free_model_daily_requests"]["remaining"]
-        return remaining if type(remaining) is int and remaining >= 0 else None
-    except (OSError, ValueError, KeyError, TypeError):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+def http_open(req,timeout):
+    # Credentials may only be sent to the explicitly selected provider host.
+    return urllib.request.build_opener(NoRedirect).open(req,timeout=timeout)
+
+def free_quota_status(key):
+    if not key: return {"state":"not_configured"}
+    req=urllib.request.Request("https://openrouter.ai/api/v1/key",headers={"Authorization":"Bearer "+key,"User-Agent":"GameDevAgent/1.0","Accept":"application/json"})
+    try:
+        with http_open(req,15) as response:
+            data=json.load(response).get("data")
+        if not isinstance(data,dict):return {"state":"invalid_metadata"}
+        counter=data.get("free_model_daily_requests")
+        if not isinstance(counter,dict):return {"state":"counter_not_reported"}
+        remaining=counter.get("remaining")
+        if type(remaining)!=int or remaining<0:return {"state":"counter_not_reported"}
+        return {"state":"known","remaining":remaining}
+    except urllib.error.HTTPError as exc:
+        return {"state":"http_error","status":int(exc.code)}
+    except OSError:
+        return {"state":"network_unavailable"}
+    except (ValueError,KeyError,TypeError,AttributeError):
+        return {"state":"invalid_metadata"}
+
+def free_remaining(key):
+    status=free_quota_status(key)
+    return status.get("remaining") if status["state"]=="known" else None
 
 class Provider:
     def __init__(self, name, planner, coder):
@@ -47,11 +69,12 @@ class Provider:
             "temperature":0.1, "max_tokens":8192 if role=="code" else 4096, "stream":False}
         if self.name == "openrouter":
             body["reasoning"] = {"enabled": False}
-        headers = {"Content-Type":"application/json"}
+            body["provider"] = {"max_price":{"prompt":0,"completion":0,"request":0}}
+        headers = {"Content-Type":"application/json","User-Agent":"GameDevAgent/1.0","Accept":"application/json"}
         if self.key: headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.url, json.dumps(body).encode(), headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as res:
+            with http_open(req,self.timeout) as res:
                 result=json.load(res)
         except urllib.error.HTTPError as e:
             if e.code in (408, 429, 500, 502, 503, 504):

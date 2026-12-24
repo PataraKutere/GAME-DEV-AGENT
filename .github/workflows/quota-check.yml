@@ -20,7 +20,9 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          from agent.providers import free_remaining
-          remaining = free_remaining(os.environ["OPENROUTER_API_KEY"])
-          print("Free requests remaining:", remaining if remaining is not None else "unknown")
+          from agent.providers import free_quota_status
+          result=free_quota_status(os.environ.get("OPENROUTER_API_KEY",""))
+          print("Free quota state:",result["state"])
+          if "remaining" in result: print("Free requests remaining:",result["remaining"])
+          if "status" in result: print("OpenRouter quota endpoint HTTP:",result["status"])
           PY
