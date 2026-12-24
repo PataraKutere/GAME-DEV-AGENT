@@ -6,6 +6,8 @@ on:
     paths:
       - 'scripts/runner-report.py'
       - '.github/workflows/runner-check.yml'
+      - 'cloud/worker.mjs'
+      - 'cloud/github-auth.mjs'
 permissions:
   contents: read
 jobs:

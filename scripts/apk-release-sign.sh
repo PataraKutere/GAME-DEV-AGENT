@@ -36,7 +36,7 @@ unset APK_STORE_PASSWORD APK_KEY_PASSWORD
 "$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$temp/signed.apk" > "$temp/verify.txt"
 grep -q "Verified using v2 scheme.*: true" "$temp/verify.txt"
 grep -q "Verified using v3 scheme.*: true" "$temp/verify.txt"
-actual="$(sed -nE 's/^Signer #1 certificate SHA-256 digest: ([a-f0-9]{64})$/\1/p' "$temp/verify.txt")"
+actual="$(python3 "$script_dir/apk-signing-cert.py" "$temp/verify.txt")"
 [[ "$actual" = "$expected" ]] || { echo "Signer fingerprint does not match pinned certificate"; exit 1; }
 grep -q '^Number of signers: 1$' "$temp/verify.txt"
 "$build_tools/zipalign" -c -P 16 4 "$temp/signed.apk"

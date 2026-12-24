@@ -12,7 +12,7 @@ const good={iss:issuer,aud:audience,repository:'PataraKutere/GAME-DEV-AGENT',rep
 async function sign(claims=good,head={alg:'RS256',kid:'real'}){
  const value=b64(head)+'.'+b64(claims);return value+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,Buffer.from(value))).toString('base64url');
 }
-const jwks=async(url,options)=>{assert.equal(url,issuer+'/.well-known/jwks');assert.equal(options.redirect,'error');return Response.json({keys:[{...pair.publicKey.export({format:'jwk'}),kid:'real',alg:'RS256'}]});};
+const jwks=async(url,options)=>{assert.equal(url,issuer+'/.well-known/jwks');assert.equal(options.redirect,'manual');return Response.json({keys:[{...pair.publicKey.export({format:'jwk'}),kid:'real',alg:'RS256'}]});};
 test('legacy PAT remains valid; partial App config does not fall back',async()=>{
  assert.equal(await githubToken({GITHUB_TOKEN:'legacy'}),'legacy');
  const broken={GITHUB_AUTH_MODE:'app',GITHUB_TOKEN:'legacy'};

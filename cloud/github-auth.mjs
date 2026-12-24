@@ -32,7 +32,7 @@ async function mint(env,fetcher){
  const body=encode({alg:'RS256',typ:'JWT'})+'.'+encode({iss:env.GITHUB_APP_ID,iat:now-60,exp:now+480});
  const jwt=body+'.'+b64(await crypto.subtle.sign(rsa,key,utf8.encode(body)));
  const r=await fetcher('https://api.github.com/app/installations/'+env.GITHUB_APP_INSTALLATION_ID+'/access_tokens',{
-  method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
+  method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
   headers:{Authorization:'Bearer '+jwt,'User-Agent':'GameDevAgent','Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28'},
   body:JSON.stringify({repositories:['GAME-DEV-AGENT'],permissions:{actions:'write',contents:'read'}})
  });
@@ -57,7 +57,7 @@ export async function verifyRunnerOidc(token,run,fetcher=fetch,now=Math.floor(Da
      claims.ref!=='refs/heads/main'||claims.event_name!=='workflow_dispatch'||claims.workflow_ref!==repo+'/.github/workflows/develop.yml@refs/heads/main'||
      claims.run_id!==run||!Number.isInteger(claims.exp)||!Number.isInteger(claims.iat)||!Number.isInteger(claims.nbf)||
      claims.nbf>now+30||claims.iat>now+30||claims.iat<now-600||claims.exp<=now||claims.exp-claims.iat>600)return false;
-  const r=await fetcher(issuer+'/.well-known/jwks',{redirect:'error',signal:AbortSignal.timeout(8000)});
+  const r=await fetcher(issuer+'/.well-known/jwks',{redirect:'manual',signal:AbortSignal.timeout(8000)});
   if(!r.ok)return false;
   const jwks=await r.json();
   const keys=(jwks.keys||[]).filter(k=>k.kid===header.kid&&k.kty==='RSA'&&(!k.alg||k.alg==='RS256')&&(!k.use||k.use==='sig'));

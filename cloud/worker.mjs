@@ -13,7 +13,7 @@ const branchPattern=/^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,120}$/;
 const terminal=new Set(['verified','failed','cancelled']);
 const stages={queued:0,dispatching:0,dispatched:1,running:2,static_pass:3,verified:4,failed:4,cancelled:4};
 const ghHeaders=token=>({Authorization:'Bearer '+token,'User-Agent':'GameDevAgent','Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'});
-const gh=async(env,path,options={})=>fetch(apiRoot+path,{...options,headers:ghHeaders(await githubToken(env)),redirect:'error',signal:AbortSignal.timeout(15000)});
+const gh=async(env,path,options={})=>fetch(apiRoot+path,{...options,headers:ghHeaders(await githubToken(env)),redirect:'manual',signal:AbortSignal.timeout(15000)});
 const decodeRun=url=>typeof url==='string'&&url.startsWith(runBase)&&runId.test(url.slice(runBase.length))?url.slice(runBase.length):null;
 const validSource=(repository,branch)=>typeof repository==='string'&&/^PataraKutere\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(repository)&&repository!==repo&&typeof branch==='string'&&branchPattern.test(branch)&&!branch.includes('..')&&!branch.includes('//')&&!branch.endsWith('/')&&!branch.endsWith('.')&&!branch.endsWith('.lock');
 async function dispatch(env,id,inputs){
@@ -128,7 +128,7 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.7',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/check'&&method==='GET'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);

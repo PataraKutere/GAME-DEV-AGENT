@@ -136,16 +136,14 @@ def launchable(item):
 check(any(launchable(item) for item in children(app, "activity") + children(app, "activity-alias")), "exported, enabled MAIN/LAUNCHER activity or alias with valid target")
 print("APK manifest package and launcher verified")
 PYMANIFEST
+cert="$(python3 "$script_dir/apk-signing-cert.py" "$tmp/signing.txt")"
 mv "$tmp/signed.apk" "$apk"
 (cd "$project" && sha256sum game-arm64-debug.apk > game-arm64-debug.apk.sha256)
 # A fresh Actions debug key cannot be assumed update-compatible with previous APKs.
-python3 - "$tmp/signing.txt" "$apk.signing.json" <<'PYSIGN'
-import json, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-certs = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([0-9a-f]{64})$", text, re.M)
-if len(certs) != 1:
-    raise SystemExit("Expected exactly one signing certificate")
+python3 - "$cert" "$apk.signing.json" <<'PYSIGN'
+import json, sys
+cert = sys.argv[1]
 with open(sys.argv[2], "w", encoding="utf-8") as out:
-    json.dump({"signing": "debug-test", "certificate_sha256": certs[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
+    json.dump({"signing": "debug-test", "certificate_sha256": cert, "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
     out.write("\n")
 PYSIGN
