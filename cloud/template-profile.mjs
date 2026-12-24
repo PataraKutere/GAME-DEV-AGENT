@@ -2,8 +2,9 @@
 export const TEMPLATE_2D='26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1';
 export const TEMPLATE_3D_V1='b62b00afc55a685aaaf06f78b45ca02a919d068c968860052cb389f704bf193b';
 export const TEMPLATE_3D_V2='d1e654401cdf37ea8c5c7ec5b7cc7ace5c3354f724a83f5fbcbe8daf4630bd96';
-export const TEMPLATE_3D='e16496be9c94b7ffede5c9aa31cc44e9f62b9fdfa5e7a2616df4f7c6ca276099';
-export const is3dVersion=v=>v===TEMPLATE_3D||v===TEMPLATE_3D_V1||v===TEMPLATE_3D_V2;
+export const TEMPLATE_3D_V3='e16496be9c94b7ffede5c9aa31cc44e9f62b9fdfa5e7a2616df4f7c6ca276099';
+export const TEMPLATE_3D='ef2c488c27e8b698ab68341418c1ff1c8d52d665ffaa681b5fc6bca461adfe54';
+export const is3dVersion=v=>v===TEMPLATE_3D||v===TEMPLATE_3D_V1||v===TEMPLATE_3D_V2||v===TEMPLATE_3D_V3;
 function snapshotOf(job){try{return JSON.parse(job?.dispatch_inputs_json||'{}')||{};}catch{return {};}}
 export function profileOf(job){return snapshotOf(job).template_profile==='3d_starter'||is3dVersion(job?.error_template_version)?'3d_starter':'green2d';}
 export function profileVersion(job){

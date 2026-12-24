@@ -80,6 +80,34 @@ func run_checks() -> void:
 		game.start_game()
 		check(game.combat_mode() == "collect" and game.interact_button.text == "ETKİLEŞİM", "missing mode falls back to collect")
 		game.config["combat_mode"] = original_mode
+	if game.has_method("wave_count"):
+		for count in [1, 2, 3]:
+			for mode in ["collect", "arena"]:
+				game.config["wave_count"] = count
+				game.config["combat_mode"] = mode
+				game.start_game()
+				await physics_frame
+				game.health = 2
+				var original_time: float = game.remaining
+				for wave in range(1, count + 1):
+					check(game.current_wave == wave and game.state == "playing", "wave %d/%d %s begins" % [wave, count, mode])
+					for core in game.cores:
+						game.player.global_position = core.global_position
+						game.interact_button.pressed.emit()
+						if mode == "arena": game.interact_button.pressed.emit()
+					if wave < count:
+						var all_visible: bool = true
+						for core in game.cores:
+							all_visible = all_visible and core.visible and not bool(core.get_meta("arena_hit", false))
+						check(game.state == "playing" and game.current_wave == wave + 1 and game.collected == 0 and all_visible and game.health == 2 and game.remaining == original_time, "next wave resets targets only")
+				check(game.state == "won" and game.current_wave == count and game.play_button.visible and game.play_button.text == "YENİDEN BAŞLAT", "last wave exposes restart")
+				game.play_button.pressed.emit()
+				check(game.state == "playing" and game.current_wave == 1 and game.collected == 0 and game.health == int(game.config.health) and game.cores[0].visible, "one button full restart")
+		for invalid in [0, 4, 1.5, "3", true, null]:
+			game.config["wave_count"] = invalid
+			check(game.wave_count() == 1, "invalid wave count defaults")
+		game.config.erase("wave_count")
+		check(game.wave_count() == 1, "missing wave count defaults")
 	game.queue_free()
 	await process_frame
 	if failures == 0: print("PASS GREEN3D scene camera movement interaction HUD and no crash")

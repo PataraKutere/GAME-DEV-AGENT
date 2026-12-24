@@ -9,6 +9,7 @@ extends Node3D
 var config: Dictionary
 var state: String = "menu"
 var collected: int = 0
+var current_wave: int = 1
 var health: int = 3
 var remaining: float = 60.0
 var touch_direction: Vector2 = Vector2.ZERO
@@ -102,8 +103,23 @@ func combat_mode() -> String:
 	# The same existing objects and interaction control serve both modes.
 	return "arena" if str(config.get("combat_mode", "collect")) == "arena" else "collect"
 
-func reset_values() -> void:
+func wave_count() -> int:
+	var value: Variant = config.get("wave_count", 1)
+	if (value is int or value is float) and value in [1, 2, 3]:
+		return int(value)
+	return 1
+
+func reset_targets() -> void:
 	collected = 0
+	for core in cores:
+		core.show()
+		core.set_meta("arena_hit", false)
+		var mat: StandardMaterial3D = core.material_override
+		mat.emission = accent()
+
+func reset_values() -> void:
+	current_wave = 1
+	reset_targets()
 	health = int(config.health)
 	remaining = float(config.time_limit)
 	hazard_cooldown = 0.0
@@ -111,11 +127,6 @@ func reset_values() -> void:
 	player.velocity = Vector3.ZERO
 	touch_held.clear()
 	touch_direction = Vector2.ZERO
-	for core in cores:
-		core.show()
-		core.set_meta("arena_hit", false)
-		var mat: StandardMaterial3D = core.material_override
-		mat.emission = accent()
 	var arena: bool = combat_mode() == "arena"
 	interact_button.text = "VUR" if arena else "ETKİLEŞİM"
 	$UI/HUD/Hint.text = "Hedefe yaklaş ve iki kez VUR." if arena else "Enerjiye yaklaş ve ETKİLEŞİM'e bas."
@@ -125,6 +136,7 @@ func reset_values() -> void:
 func start_game() -> void:
 	reset_values()
 	state = "playing"
+	play_button.text = "OYNA"
 	$UI/HUD/Menu.hide()
 	set_camera()
 
@@ -177,14 +189,23 @@ func interact() -> void:
 				core.hide()
 				collected += 1
 			break
-	if collected >= int(config.goal): finish(true)
+	if collected >= int(config.goal):
+		if current_wave < wave_count():
+			current_wave += 1
+			reset_targets()
+		else:
+			finish(true)
 	update_hud()
 
 func update_hud() -> void:
 	var objective: String = "HEDEF" if combat_mode() == "arena" else "ENERJİ"
 	$UI/HUD/Status.text = "%s %d / %d     CAN %d     SÜRE %d" % [objective, collected, int(config.goal), health, maxi(0, ceili(remaining))]
 
+	if wave_count() > 1:
+		$UI/HUD/Status.text += "     DALGA %d / %d" % [current_wave, wave_count()]
+
 func finish(won: bool) -> void:
 	state = "won" if won else "lost"
 	$UI/HUD/Menu/Content/Title.text = "TAMAMLANDI" if won else "TEKRAR DENE"
+	play_button.text = "YENİDEN BAŞLAT"
 	$UI/HUD/Menu.show()
