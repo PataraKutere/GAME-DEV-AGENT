@@ -37,14 +37,5 @@ def main():
         assert target.read_text()==current.replace("score += 2","score += 3")
         assert other.read_text()=="extends Node\n"
         print("PASS real CPU single-file path-free edit; trusted binding; neighbouring source preserved")
-        from agent import compact_edits
-        task={"title":"Score change","acceptance":"Change add_point so score += 3 becomes score += 4","files":["src/score.gd"]}
-        current=target.read_text()
-        prepared=compact_edits.prepare(root,task,task["acceptance"],"")
-        answer=p.ask("code",compact_edits.SYSTEM,compact_edits.prompt(prepared,task,task["acceptance"],"",[],[]),schema=compact_edits.SCHEMA)
-        apply_blocks(root,compact_edits.resolve_ranges(decode(answer),prepared),task["files"])
-        assert target.read_text()==current.replace("score += 3","score += 4"), "compact CPU patch failed independent assertion"
-        assert other.read_text()=="extends Node\n"
-        print("PASS real CPU compact numbered range edit; no duplicated old code; neighbouring source unchanged")
         print("PASS real CPU planning and exact code edit; no API requests; %.2fs"%(time.monotonic()-start))
 if __name__=="__main__": main()

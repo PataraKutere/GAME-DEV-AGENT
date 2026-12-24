@@ -322,3 +322,11 @@ and scope changes, and retains normal patch/resource/build gates. Local CPU
 uses a constrained JSON object. Actual cumulative local compute exhaustion
 takes precedence over an earlier truncated remote response, preserving the
 exact checkpoint rather than treating it as a generic generation failure.
+
+## 0.4.6: archive pending cancellations
+Jobs with recorded cancellation intent also leave the main work list and
+remain labelled as pending in the archive until a matching GitHub run has a
+verified terminal result. Unlinked old cancellations are checked at most
+hourly by the background sync rather than competing with new active tasks;
+manual sync stays available. No cancellation is inferred from a missing run
+or an unverified title, and no user record is deleted or falsely completed.

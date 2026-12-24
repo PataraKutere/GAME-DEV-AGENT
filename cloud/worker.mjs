@@ -225,7 +225,7 @@ async function syncPending(env){
  if(!githubConfigured(env))return {checked:0,failed:0,matched:0,unmatched:0};
  const cutoff=Date.now()-60000;
  // Ignore indefinitely old queued or completed artifact-less tasks. No dispatch or AI spend.
- const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status='cancel_requested' OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=?) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(cutoff).all();
+ const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status='cancel_requested' OR ((status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days'))) AND (synced_at IS NULL OR synced_at<=CASE WHEN status='cancel_requested' AND run_url IS NULL AND created<datetime('now','-2 hours') THEN ? ELSE ? END) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(Date.now()-3600000,cutoff).all();
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
 }
@@ -556,7 +556,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.5',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -657,8 +657,8 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    if(path==='/api/jobs'&&method==='GET'){
      if(new URL(request.url).searchParams.get('view')==='panel'){
        const [current,archive]=await Promise.all([
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled') ORDER BY created DESC,rowid DESC LIMIT 50").all(),
-         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status IN ('failed','cancelled') ORDER BY created DESC,rowid DESC LIMIT 50").all()
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status NOT IN ('failed','cancelled','cancel_requested') ORDER BY created DESC,rowid DESC LIMIT 50").all(),
+         env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status IN ('failed','cancelled','cancel_requested') ORDER BY created DESC,rowid DESC LIMIT 50").all()
        ]);
        return json({jobs:current.results,archive:archive.results});
      }

@@ -17,6 +17,8 @@ sql.prepare('UPDATE jobs SET gameplay_summary_json=?,gameplay_summary_attempt=? 
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase,auto_resume_budget,auto_resume_until) VALUES(?,?,'godot','queued','ready',2,?)").run(queuedId,'Fixture: queued cancellable task',Date.now()+86400000);
 const failedGenerationId='9ea9d604-230c-4a2d-9ec0-7184165be313';
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,progress_json) VALUES(?,?,'godot','failed',?,?)").run(failedGenerationId,'Fixture: failed generation','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12347',JSON.stringify({total:2,completed:2,steps:[{name:'generate',status:'failure',steps:[{name:'Generate scoped patches',status:'failure'},{name:'Record quota deferred',status:'failure'}]}]}));
+const waitingCancelId='aea9d604-230c-4a2d-9ec0-7184165be313';
+sql.prepare("INSERT INTO jobs(id,idea,engine,status,cancel_requested_at) VALUES(?,?,'godot','cancel_requested',?)").run(waitingCancelId,'Fixture: unlinked cancellation pending',Date.now());
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -30,9 +32,15 @@ try{
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
  const version=page.locator('#liveVersion');await version.waitFor({state:'visible'});
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
- await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='2 kayıt');
+ await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='3 kayıt');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: engine source verification'}).count()||await page.locator('#archiveJobs').isVisible())throw Error('Failure leaked into main list or default archive is open');
+ if(await page.locator('#jobs article').filter({hasText:'Fixture: unlinked cancellation pending'}).count())throw Error('Unconfirmed cancellation remained in main tasks');
  await page.locator('#archiveLink').click();
+ await page.locator('#archiveFilter').selectOption('cancel_requested');
+ await page.locator('#archiveJobs').getByText('Fixture: unlinked cancellation pending').waitFor();
+ await page.locator('#archiveJobs').getByText('İptal bekleniyor',{exact:true}).waitFor();
+ if(await page.locator('#archiveJobs').getByRole('button',{name:'Görevi iptal et'}).count())throw Error('Pending cancellation could be repeated');
+ await page.locator('#archiveFilter').selectOption('');
  await page.locator('#archiveJobs').getByText('Fixture: engine source verification').waitFor();
  const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
@@ -67,7 +75,7 @@ try{
  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('iptal edildi'));
  if(sql.prepare('SELECT status FROM jobs WHERE id=?').get(queuedId).status!=='cancelled')throw Error('Fresh queued job cancellation did not persist');
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Cancellation created a job');
- await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='3 kayıt');
+ await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='4 kayıt');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'}).count())throw Error('Cancelled task remained in working list');
  await page.locator('#archiveFilter').selectOption('cancelled');
  await page.locator('#archiveJobs').getByText('Fixture: queued cancellable task').waitFor();

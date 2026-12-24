@@ -26,6 +26,8 @@ jobs:
         run: bash scripts/local-cpu-prepare.sh
       - name: Verify actual planning and source patch without inference API
         run: PYTHONPATH=. timeout 360 python scripts/local-cpu-smoke.py
+      - name: Verify real 1.5B compact source edit with the same independent fixture
+        run: PYTHONPATH=. timeout 240 python scripts/compact-cpu-smoke.py
 
   compact-7b:
     runs-on: ubuntu-latest

@@ -1,4 +1,4 @@
-"""Real 7B local inference on a bounded source fixture, no user game dispatch."""
+"""Real local inference on a bounded source fixture, no user game dispatch."""
 import json,os,time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +19,7 @@ def main():
         start=time.monotonic()
         reply=provider.ask("code",compact_edits.SYSTEM,compact_edits.prompt(prepared,task,task["acceptance"],"",["src/zones.gd"],[]),schema=compact_edits.SCHEMA)
         apply_blocks(root,compact_edits.resolve_ranges(decode(reply),prepared),task["files"])
-        assert target.read_text()==original.replace("progress += 1","progress += 2")
+        assert target.read_text()==original.replace("progress += 1","progress += 2"), repr(target.read_text())
         assert other.read_text()=="extends Node\n"
         print("PASS real %s compact scoped code edit, reset and neighbouring file preserved; %.2fs" % (provider.model_id,time.monotonic()-start))
 if __name__=="__main__":main()
