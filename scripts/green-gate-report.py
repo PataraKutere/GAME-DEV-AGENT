@@ -26,9 +26,13 @@ def verify_downloaded_apk(root,tools=None):
     result=subprocess.run([str(tools/"apksigner"),"verify","--verbose","--print-certs","--min-sdk-version","24",str(apk)],check=True,timeout=90,capture_output=True,text=True)
     output=result.stdout
     if not re.search(r"Verified using v2 scheme.*: true",output) or not re.search(r"Verified using v3 scheme.*: true",output):raise ValueError("APK v2/v3 signature not verified")
-    certs=re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})",output)
+    # Reuse the same strict signer parser as the isolated build. SDK 37 labels
+    # each scheme separately; one unique certificate and one signer remain required.
+    spec=importlib.util.spec_from_file_location("apk_signing_cert",Path(__file__).with_name("apk-signing-cert.py"))
+    signing=importlib.util.module_from_spec(spec);spec.loader.exec_module(signing)
+    cert=signing.single_fingerprint(output)
     meta=json.loads((root/"game-arm64-debug.apk.signing.json").read_text())
-    if len(certs)!=1 or certs[0].lower()!=str(meta.get("certificate_sha256","")).lower():raise ValueError("APK signer certificate differs from build receipt")
+    if cert!=str(meta.get("certificate_sha256","")).lower():raise ValueError("APK signer certificate differs from build receipt")
     if meta.get("apk_sha256")!=sha(apk):raise ValueError("APK signing receipt SHA-256 differs")
     with zipfile.ZipFile(apk) as z:
         names=z.namelist()
