@@ -7,7 +7,7 @@ from .patch import apply_blocks
 from .verifier import verify
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 from .dependency_order import prerequisite_move, MAX_MOVES
-from . import compact_edits
+from . import compact_edits, asset_catalog
 from .pipeline_tasks import build_only
 from .gdscript_preflight import GODOT4_GUIDE,check_source
 
@@ -227,7 +227,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     context={"files":{"src/main.gd":original},"tree":["src/main.gd"]}
                     system='Return ONLY JSON {"source":"complete Godot 4 GDScript with escaped newlines"}. The file is a previously empty Node3D root at src/main.gd. Implement the assigned playable first task using real nodes, active Camera3D, collision-bearing player, input-responsive movement in _physics_process, visible geometry and on-screen control. Begin with extends Node3D. No fake test output, commands, external assets or networking. Keep code concise and self-contained. Prefer at most 70 short lines with no comments; complete the movement, camera and collision core before optional extras. No old code or path fields.' + ' '+GODOT4_GUIDE
                     schema={"type":"object","additionalProperties":False,"required":["source"],"properties":{"source":{"type":"string"}}}
-                    answer=decode(provider.ask("code",system,json.dumps({"idea":idea,"task":task,"previous_error":error[:600]},ensure_ascii=False),schema=schema))
+                    answer=decode(provider.ask("code",system,json.dumps({"idea":idea,"task":task,"previous_error":error[:600],"available_materials":asset_catalog.descriptions(root)},ensure_ascii=False),schema=schema))
                     if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not 1<=len(answer["source"])<=16000 or not re.search(r"(?m)^\s*extends\s+Node3D\b",answer["source"]):raise ValueError("Creator bootstrap must return complete Node3D source")
                     edits=[{"path":"src/main.gd","old":original,"new":answer["source"]}]
                 elif new_creator:
@@ -429,6 +429,9 @@ def main():
         if requested_profile==creator3d.PROFILE:
             if not locked_new:raise ValueError("Creator3D requires explicit creator profile generation")
             creator3d.initialize(root,requested_version)
+            # Optional scene materials only; no playable code or game generated here.
+            asset_catalog.stage(root,original_idea)
+            creator3d.validate(root,requested_version)
         elif locked_new:green2d.initialize(root,requested_profile)
         else:shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
         git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","DemirGame")
@@ -442,7 +445,8 @@ def main():
                    "Implement a collision-bearing player controlled by a movement InputMap action (move_right recommended, ui_right fallback), update in _physics_process, and keep idle player stationary. "
                    "Supply keyboard, default ui_* actions, readable HUD and on-screen touch control. Ensure an active scene immediately responds to input without blocking on a start menu. "
                    "Do not alter project.godot, main.tscn, export_presets.cfg, profile marker or test infrastructure. "
-                   "Bound all source files to 12 and 512 KiB total; no network, external assets or paid services. "
+                   "Bound model-authored source files to 12 and 512 KiB total; no network, external assets or paid services. "
+                   "Any existing trusted materials under src/dga_catalog_v1/ are read-only. Use preload of their exact resource paths for MeshInstance3D.material_override when relevant; design your own scenes and mechanics. "
                    "Independent runtime will check movement; do not output or assert the test results yourself.")
     from .diff_scope_guard import capture as capture_scope,check as check_scope
     scope_path=os.getenv("GDA_SCOPE_RECEIPT")

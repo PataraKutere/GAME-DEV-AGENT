@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 from pathlib import Path
+from . import asset_catalog
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "godot-creator3d"
 VERSION = "d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83"
@@ -52,7 +53,7 @@ def is_creator(root):
 
 def permitted_source(rel):
     p = Path(rel)
-    return (p.as_posix() == rel and len(p.parts) >= 2 and p.parts[0] == "src"
+    return (not asset_catalog.reserved(rel) and p.as_posix() == rel and len(p.parts) >= 2 and p.parts[0] == "src"
             and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", x) for x in p.parts)
             and p.suffix in SRC_SUFFIXES)
 
@@ -92,6 +93,7 @@ def validate(root, expected_version=None, require_changed=False, allow_build_out
     from .provenance import BUILD_FILES
     src = {}
     size = 0
+    model_files = 0
     seen_fixed = set()
     for parent, dirs, names in os.walk(root, followlinks=False):
         parent = Path(parent)
@@ -117,11 +119,18 @@ def validate(root, expected_version=None, require_changed=False, allow_build_out
                 elif sha(path.read_bytes()) != expected[rel]:
                     raise ValueError("Creator3D fixed bootstrap file changed: "+rel)
                 continue
+            if asset_catalog.reserved(rel):
+                if st.st_size>4096:raise ValueError("Oversized trusted material")
+                raw=path.read_bytes()
+                asset_catalog.validate_entry(rel,raw)
+                src[rel]=sha(raw)
+                continue
             if not permitted_source(rel):
                 raise ValueError("Creator3D file outside allowed source scope: "+rel)
             size += st.st_size
-            if len(src)>=MAX_SRC_FILES or size>MAX_SRC_BYTES:
+            if model_files>=MAX_SRC_FILES or size>MAX_SRC_BYTES:
                 raise ValueError("Creator3D source file or byte limit exceeded")
+            model_files+=1
             raw=path.read_bytes()
             text=raw.decode("utf-8")
             if any(x in text for x in FORBIDDEN_PROOF_TEXT):

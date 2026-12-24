@@ -2,6 +2,7 @@ import json,re
 from .context import allowed, tree, source_symbols
 from .providers import QuotaDeferred
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
+from .asset_catalog import descriptions as material_descriptions
 from .pipeline_tasks import build_only
 
 def decode(text):
@@ -26,7 +27,9 @@ def _plan_once(provider, root, idea, engine, error, scope=None):
     if engine == "godot":
         idea += "\nNative Godot 4: preserve the existing project entry point, scene and gameplay. Use the project actual dimensionality. Create new .gd, .tscn or .tres under src/ only. Every literal preload and scene external resource must already exist or be created in the same task. Never invent paths; build procedural nodes if resources are not available. For repairs focus on the actual compiler diagnostics, not an unrelated example game."
     system="You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Return 1-"+str(max_tasks)+" small ordered implementation tasks. Cover the explicit requested features, not just one subsystem; put prerequisites before dependent work. Each task must produce working source, not a checklist or a placeholder. Each title must be short (no more than 100 characters). Keep each acceptance concise (no more than 320 characters); use one short acceptance per task and prefer one file per task except when a dependency needs multiple files atomically. Do not explain or reason in the response. Each task: title, acceptance, files (prefer one path under src/). Preserve engine entrypoint and separate input, state, physics, rendering. The trusted pipeline runs actual tests, APK export and publication after coding; do NOT create a code task whose only criterion is building, exporting, signing or delivering an APK. Do not promise physical device FPS; plan concrete measurable optimizations instead. Never edit build or test infrastructure."
-    prompt=json.dumps({"idea":idea,"engine":engine,"tree":scope if scope is not None else tree(root),"existing_resources":inventory(root) if engine=="godot" else [],"missing_dependencies":describe(missing_dependencies(root)) if engine=="godot" else "","scene_layout_read_only":scene_layout(root) if engine=="godot" else [],"source_symbols_read_only":source_symbols(root,idea),"previous_error":error},ensure_ascii=False)
+    writable_tree=scope if scope is not None else tree(root)
+    if creator:writable_tree=[path for path in writable_tree if permitted_source(path)]
+    prompt=json.dumps({"idea":idea,"engine":engine,"tree":writable_tree,"existing_resources":inventory(root) if engine=="godot" else [],"available_materials":material_descriptions(root) if creator else [],"missing_dependencies":describe(missing_dependencies(root)) if engine=="godot" else "","scene_layout_read_only":scene_layout(root) if engine=="godot" else [],"source_symbols_read_only":source_symbols(root,idea),"previous_error":error},ensure_ascii=False)
     if creator:
         empty_entry=(root/"src/main.gd").read_bytes()==(TEMPLATE/"src/main.gd").read_bytes()
         system=system.replace("Return a top-level JSON array only, not an object.","Return exactly one JSON object with a tasks array.").replace("Example: [","Example: {\"tasks\":[").replace("]}]. Return","]}]}." + " Return",1)
@@ -37,7 +40,7 @@ def _plan_once(provider, root, idea, engine, error, scope=None):
             # Bind this trusted route before asking the model. Model still
             # defines the gameplay plan and produces all implementation code.
             if scope is not None and "src/main.gd" not in scope:raise ValueError("Creator bootstrap outside explicit scope")
-            system='Return only JSON {"tasks":[{"title":"short title","acceptance":"specific playable gameplay"}]}. Plan up to two ordered implementation steps for the requested playable 3D core. Both steps will edit src/main.gd, the only authorized entrypoint. Do not select filenames. First task must make a visible collision-bearing player, an active Camera3D, and responsive movement in _physics_process. The second, if needed, adds the request-specific mechanic or UI while preserving the first. Return actual implementation goals, not build/test tasks.'
+            system='Return only JSON {"tasks":[{"title":"short title","acceptance":"specific playable gameplay"}]}. Plan up to two ordered implementation steps for the requested playable 3D core. Both steps will edit src/main.gd, the only authorized entrypoint. Do not select filenames. First task must make a visible collision-bearing player, an active Camera3D, and responsive movement in _physics_process. The second, if needed, adds the request-specific mechanic or UI while preserving the first. Return actual implementation goals, not build/test tasks. If available_materials includes relevant native materials, use their exact paths without editing them.'
             max_tasks=min(max_tasks,2)
         else:
             properties["files"]={"type":"array","minItems":1,"maxItems":5,"items":{"type":"string"}}

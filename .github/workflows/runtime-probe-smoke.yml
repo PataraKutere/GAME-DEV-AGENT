@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - 'agent/runtime_evidence.py'
+      - 'agent/asset_catalog.py'
+      - 'agent/catalog_v1/**'
+      - 'tests/test_asset_catalog.py'
       - 'scripts/runtime-probe.gd'
       - 'scripts/gameplay-probe.gd'
       - 'scripts/gameplay-fixture.py'
@@ -42,6 +45,13 @@ jobs:
           timeout 60 "$godot" --headless --path "$dir/project" --script "$PWD/scripts/runtime-probe.gd" 2>&1 | tee "$dir/negative.log"
           python3 -m agent.runtime_evidence "$dir/negative.log" "$dir/negative.json"
           python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["input_observation"]["new_moving"]==0 and d["input_observation"]["input_moving"]==0' "$dir/negative.json"
+      - name: Verify original material catalog with actual Godot and immutable scope
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gda-probe"
+          mkdir -p "$dir/bin"
+          ln -s "$dir/Godot_v4.8-stable_linux.x86_64" "$dir/bin/godot"
+          PATH="$dir/bin:$PATH" GDA_REAL_CREATOR_SMOKE=1 PYTHONPATH=.:tests python3 -m unittest test_asset_catalog -v
       - name: Measure score, victory and timeout on disposable existing template
         run: |
           set -euo pipefail
