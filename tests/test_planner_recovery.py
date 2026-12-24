@@ -21,3 +21,12 @@ class PlannerRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Planner failed after 3 attempts"):
             plan(provider,Path("."),"game","godot")
         self.assertEqual(provider.ask.call_count,3)
+
+    def test_large_mission_can_plan_six_distinct_steps(self):
+        task=lambda i:{"title":f"Step {i}","acceptance":f"Real result {i}","files":["src/main.gd"]}
+        provider=Mock();provider.ask.return_value=json.dumps([task(i) for i in range(6)])
+        with patch("agent.planner.tree",return_value=[]),patch("agent.planner.inventory",return_value=[]),patch("agent.planner.missing_dependencies",return_value=set()):
+            self.assertEqual(len(plan(provider,Path("."),"- Map\n- Controls\n- Enemies\n- Inventory\n- Save\n- Menus","godot")),6)
+    def test_small_mission_keeps_budget(self):
+        from agent.planner import requested_task_limit
+        self.assertEqual(requested_task_limit("Fix jump"),3)

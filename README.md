@@ -91,3 +91,23 @@ LOCAL_CPU_MODEL_VARIANT=1.5b for small tasks, or LOCAL_CPU_AI=0 to disable.
 No automatic demo generation or paid inference was enabled. The prior APK
 manifest repair was installed/launched in API 36 emulator run 51554353715;
 physical device testing still remains.
+
+## 0.3.0: agent core quality and recovery
+
+- Godot planner and coder see existing resource paths, real scene layout (read-only)
+  and mandatory dependency diagnostics. New text scenes and resources are permitted
+  only within the existing `src/` edit boundary.
+- Missing literal preloads/external scene resources are rejected before build.
+  Existing gaps may only shrink; the final static gate cannot pass with gaps.
+- Larger explicit missions can plan up to six bounded ordered tasks; tiny edits
+  retain the smaller budget. Checkpoints are atomic and preserve task history,
+  split depth and pending work. Free CPU work-budget exhaustion defers rather
+  than discarding completed work or claiming success.
+- The build repair prompt is based on the actual compiler output, not a sample
+  game. Router size/truncation failures reach the task splitter rather than being
+  misreported as remote quota exhaustion.
+- The panel labels successful build verification separately from complete
+  gameplay acceptance and physical-phone performance.
+
+These are infrastructure tests; no additional game generation or paid inference
+is started automatically.

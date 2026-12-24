@@ -63,7 +63,7 @@ class LocalCpuProvider:
                 self.factory=Llama
             self.engine=self.factory(model_path=str(self.path),n_ctx=CONTEXT,n_gpu_layers=0,
                 n_threads=max(1,min(4,os.cpu_count() or 1)),verbose=False,seed=42,chat_format="chatml")
-        max_tokens=1536 if role=="code" else 768
+        max_tokens=1536 if role=="code" else 1024
         if len(self.engine.tokenize((system+"\n"+prompt).encode())) + max_tokens + 128 > CONTEXT:
             raise ValueError("Local CPU context too large; split the task")
         start=time.monotonic()

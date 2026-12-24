@@ -141,7 +141,7 @@ def main():
         detail+='; release unsuccessful'
     if not running and not verified and env.get('QUOTA_DEFERRED')=='true':
         status='waiting_quota'
-        detail='Free AI quota depleted; exact source checkpoint preserved; no verified build.'
+        detail='Free AI quota or compute budget reached; exact source checkpoint preserved; no verified build.'
     data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
     try:
         ok=send(env,data)

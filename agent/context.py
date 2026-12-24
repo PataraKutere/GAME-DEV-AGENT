@@ -5,7 +5,7 @@ def allowed(path):
     p=Path(path)
     return (not p.is_absolute() and len(p.parts)>=2 and p.parts[0]=="src"
             and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*",part) for part in p.parts)
-            and p.suffix in {".js",".ts",".gd",".css",".json"})
+            and p.suffix in {".js",".ts",".gd",".css",".json",".tscn",".tres"})
 
 def resolve(root,path):
     if not allowed(path): raise ValueError("Forbidden path: "+path)

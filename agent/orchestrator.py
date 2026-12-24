@@ -1,10 +1,11 @@
-import argparse,json,subprocess,shutil
+import argparse,json,subprocess,shutil,os,tempfile
 from pathlib import Path
 from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
 from .context import collect, excerpt_context, enforce_visible_edits
 from .patch import apply_blocks
 from .verifier import verify
+from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
@@ -54,9 +55,34 @@ def receipt_count(provider):
     data=getattr(provider,"response_metadata",[])
     return len(data) if isinstance(data,list) else 0
 
+def write_json_atomic(path, data):
+    """Checkpoint and report readers never observe a partially-written JSON file."""
+    path=Path(path)
+    with tempfile.NamedTemporaryFile("w",encoding="utf-8",dir=path.parent,prefix="."+path.name+".",delete=False) as stream:
+        temp=Path(stream.name)
+        try:
+            json.dump(data,stream,ensure_ascii=False,indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+def save_checkpoint(path,root,engine,idea,pending,results,split_budget):
+    # Preserve committed task receipts and depth as well as pending task list.
+    write_json_atomic(path,{"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
+        "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
+        "depths":[d for _,d in pending],"completed":results,"split_budget":split_budget})
+
 def develop(provider,root,idea,engine,report,continue_tasks=False):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
+    existing_missing=missing_dependencies(root) if engine=="godot" else set()
     checkpoint=report.with_suffix(".pending.json")
+    saved={}
     if continue_tasks and checkpoint.exists():
         saved=json.loads(checkpoint.read_text())
         if saved["tree"] != git(root,"rev-parse","HEAD^{tree}").strip() or saved["engine"] != engine or saved["idea"] != idea:
@@ -74,11 +100,18 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         report.write_text(json.dumps([{"stage":"planner","status":"failed","error":str(exc)[:500]}],ensure_ascii=False,indent=2))
         return False
     planner_receipts=receipts(provider,plan_start)
-    results=[]
-    pending=[(task,0) for task in tasks]
-    split_budget=5
+    results=saved.get("completed",[])
+    if not isinstance(results,list) or len(results)>64 or any(not isinstance(x,dict) or x.get("status") not in ("static_pass","split") for x in results):
+        raise ValueError("Invalid checkpoint history")
+    depths=saved.get("depths",[0]*len(tasks))
+    if not isinstance(depths,list) or len(depths)!=len(tasks) or any(type(d)!=int or not 0<=d<=2 for d in depths):
+        raise ValueError("Invalid checkpoint task depths")
+    pending=list(zip(tasks,depths))
+    split_budget=saved.get("split_budget",5)
+    if type(split_budget)!=int or not 0<=split_budget<=5:
+        raise ValueError("Invalid checkpoint split budget")
     while pending:
-        checkpoint.write_text(json.dumps({"tree":git(root,"rev-parse","HEAD^{tree}").strip(),"engine":engine,"idea":idea,"tasks":[t for t,d in pending]},ensure_ascii=False))
+        save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
         task,depth=pending.pop(0)
         base=git(root,"rev-parse","HEAD").strip()
         error=""
@@ -87,23 +120,28 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
         for attempt in range(3):
             try:
                 context=task_context(root,task,idea+" "+error,10000 if attempt==0 else 6000)
-                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. If excerpts are supplied, use only exact old blocks visible inside a single excerpt; never guess unseen source. Prefer at most two small edits per response. Avoid rewriting entire existing files. No commands. Preserve API contract. End code in newline.",
+                if engine=="godot":
+                    context["existing_resources"]=inventory(root)
+                    context["missing_dependencies"]=describe(missing_dependencies(root))
+                    context["scene_layout_read_only"]=scene_layout(root)
+                reply=provider.ask("code","Return a top-level JSON array of {path,old,new}, not an object. Use small exact replacements; include all required implementation. Use unique exact blocks from current file, or old empty ONLY for new files. Only listed files. If excerpts are supplied, use only exact old blocks visible inside a single excerpt; never guess unseen source. Prefer at most two small edits per response. Godot: do not reference a missing resource; create scoped .tscn/.tres files before or alongside references, or use code to construct nodes. Never make up resource paths. Avoid rewriting entire existing files. No commands. Preserve API contract. End code in newline.",
                     json.dumps({"idea":idea,"task":task,"context":context,"previous_error":error},ensure_ascii=False))
                 edits=decode(reply)
                 if isinstance(edits,dict) and set(edits)=={"edits"}: edits=edits["edits"]
                 enforce_visible_edits(edits,context)
                 apply_blocks(root,edits,task["files"])
-                ok,error=verify(root,engine)
+                ok,error=verify(root,engine,existing_missing=existing_missing)
                 if not ok: raise ValueError(error)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
+                if engine=="godot": existing_missing=missing_dependencies(root)
                 results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
                 break
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
                 results.append({"task":task,"status":"deferred","error":str(e),"model_responses":receipts(provider,code_start)})
-                report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+                write_json_atomic(report,results)
                 return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
@@ -113,24 +151,30 @@ def develop(provider,root,idea,engine,report,continue_tasks=False):
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
         else:
-            if split_budget and depth<2 and any("truncat" in x["error"].lower() or "json" in x["error"].lower() for x in failures):
+            if split_budget and depth<2 and any("truncat" in x["error"].lower() or "json" in x["error"].lower() or "context" in x["error"].lower() for x in failures):
                 split_budget-=1
                 try:
                     children=split_task(provider,root,task,engine)
                 except QuotaDeferred as exc:
                     results.append({"task":task,"status":"deferred","error":str(exc)})
-                    report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+                    write_json_atomic(report,results)
                     return False
                 except (ValueError,RuntimeError,TypeError,KeyError) as exc:
                     error += "\\nSplit failed: "+str(exc)[:500]
                 else:
                     results.append({"task":task,"status":"split","children":children,"previous_failures":failures})
                     pending[0:0]=[(child,depth+1) for child in children]
+                    save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
                     continue
             results.append({"task":task,"status":"failed","error":error,"previous_failures":failures,"planner_model_responses":planner_receipts if not results else [],"model_responses":receipts(provider,code_start)})
-            report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+            write_json_atomic(report,results)
             return False
-        report.write_text(json.dumps(results,ensure_ascii=False,indent=2))
+        save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget)
+        write_json_atomic(report,results)
+    if engine=="godot" and existing_missing:
+        results.append({"stage":"resource_validation","status":"failed","error":describe(existing_missing)})
+        write_json_atomic(report,results)
+        return False
     checkpoint.unlink(missing_ok=True)
     return True
 

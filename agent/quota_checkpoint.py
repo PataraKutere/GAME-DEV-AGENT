@@ -31,7 +31,7 @@ def restore(root,engine,idea):
         if saved.get("engine")!=engine or saved.get("idea")!=data["exact"] or saved.get("tree")!=git(root,"rev-parse","HEAD^{tree}").strip():
             raise ValueError("Pending checkpoint mission/tree mismatch")
         tasks=saved.get("tasks")
-        if not isinstance(tasks,list) or not tasks or len(tasks)>12:
+        if not isinstance(tasks,list) or len(tasks)>12 or (not tasks and saved.get("schema")!=2):
             raise ValueError("Invalid pending tasks")
         for task in tasks:
             if not isinstance(task,dict) or not isinstance(task.get("files"),list) or not task["files"] or any(not isinstance(x,str) or not allowed(x) for x in task["files"]):
@@ -48,5 +48,5 @@ def main():
     if not deferred(a.report): raise SystemExit("No structured quota-deferred evidence")
     if a.output:
         with a.output.open("a") as f:f.write("deferred=true\n")
-    print("Free quota deferred; no successful generation or verified build asserted.")
+    print("Free model or compute budget deferred; no successful generation or verified build asserted.")
 if __name__=="__main__":main()

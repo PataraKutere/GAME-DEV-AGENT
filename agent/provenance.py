@@ -84,7 +84,8 @@ def write_receipt(root, engine, target=None, rebuild=None, ai_acceptance=None):
     if engine not in ("godot", "canvas", "three"):
         raise ValueError("Unknown engine")
     receipt = {"schema": 1, "engine": engine, "target": target, "sources": snapshot(root),
-               "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None}
+               "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None,
+               "verification_scope":"artifact_integrity", "full_mission_verified":False}
     if ai_acceptance is not None:
         from .acceptance_ai import JOB,PARENT,FILE
         a=ai_acceptance

@@ -138,6 +138,8 @@ class ModelRouter:
         deferred = False
         quota_checked = False
         quota = None
+        incomplete = False
+        local_problem = None
         for provider in self.providers:
             if getattr(provider, 'name', None) == 'openrouter':
                 if not quota_checked:
@@ -175,8 +177,26 @@ class ModelRouter:
                         continue
                     break
                 except (RuntimeError, ValueError, KeyError, IndexError) as exc:
+                    # Preserve only classified, bounded local/model errors. Raw provider
+                    # responses may contain credentials or request data.
+                    message=str(exc).lower()
+                    if "truncat" in message or "context too large" in message or "context limit" in message:
+                        incomplete=True
+                    if getattr(provider,"name",None)=="local_cpu":
+                        if "call budget exhausted" in message or "time budget exhausted" in message:
+                            local_problem="Local CPU work budget exhausted; preserve checkpoint"
+                        elif "runtime not installed" in message:
+                            local_problem="Local CPU runtime not installed"
                     failures.append(type(exc).__name__)
                     break
+        if incomplete:
+            # Do not mislabel a model response-size problem as remote quota.
+            # The orchestrator can now split the task or shrink source context.
+            raise RuntimeError("Model response truncated or context too large; split task")
+        if local_problem:
+            if "work budget exhausted" in local_problem:
+                raise QuotaDeferred(local_problem)
+            raise RuntimeError(local_problem)
         if deferred:
             local_attempted=any(getattr(p,"name",None)=="local_cpu" for p in self.providers)
             reason="; local CPU fallback did not complete the request" if local_attempted else "; local CPU fallback not prepared"

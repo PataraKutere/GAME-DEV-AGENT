@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
@@ -333,7 +333,7 @@ jobs:
           retention-days: 14
   verify:
     needs: generate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
@@ -432,7 +432,7 @@ jobs:
               fi
               git -C out/game reset --hard "$checkpoint"
               git -C out/game clean -fd
-              if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path, including Joystick. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
+              if ! python -m agent.orchestrator --engine godot --idea "Repair the actual Godot compiler/runtime diagnostics in this game. Inspect involved scripts, scene structure and existing resources; resolve mandatory missing dependencies using authorized src/ resources or explicit construction. Preserve the original mission and existing gameplay. Never invent resource paths or remove features merely to silence the compiler." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
                 if python3 -m agent.quota_checkpoint out/game-report.json; then
                   echo "Preserving exact partial repair checkpoint on quota deferral"
                   exit 1
@@ -502,7 +502,7 @@ jobs:
   push:
     if: inputs.push_branch && inputs.repository != ''
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -536,7 +536,7 @@ jobs:
   release:
     if: inputs.publish_apk && inputs.engine == 'godot'
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -589,7 +589,7 @@ jobs:
   report:
     if: always() && inputs.job_id != ''
     needs: [generate, verify, release]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
