@@ -1,0 +1,58 @@
+name: Existing Crystal Run local AI E2E
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/local-crystal-run-e2e.yml'
+      - 'scripts/local-crystal-run-e2e.py'
+      - 'scripts/local-crystal-run-final.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  continue_existing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore exact previous verified Crystal Run
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-game-build
+          path: out/game
+          run-id: 51541173292
+          github-token: ${{ github.token }}
+      - name: Verify source receipt before local inference
+        run: python -m agent.provenance check out/game godot
+      - name: Prepare checksum-pinned free CPU model
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Real CPU plan and scoped existing game edits
+        run: PYTHONPATH=. timeout 600 python scripts/local-crystal-run-e2e.py out/game out/local-ai-receipt.json
+      - name: Prepare continuation version without changing package
+        run: python scripts/apk-identity.py prepare out/game/export_presets.cfg continue "${{ github.run_id }}" > out/apk-identity.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Runtime acceptance and Android export
+        env:
+          GDA_CRYSTAL_ACCEPTANCE: '1'
+        run: |
+          set -o pipefail
+          bash scripts/godot-ci.sh out/game out/apk-identity.json | tee out/runtime.log
+      - name: Verify real local AI APK lineage and objective proof
+        run: PYTHONPATH=. python scripts/local-crystal-run-final.py out/game out/local-ai-receipt.json out/runtime.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-local-ai-crystal-run
+          path: |
+            out/game/
+            out/local-ai-receipt.json
+            out/runtime.log
+          if-no-files-found: error
+          retention-days: 14

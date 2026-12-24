@@ -1,0 +1,63 @@
+"""One bounded real CPU continuation of the existing verified Crystal Run, never a new demo."""
+import argparse
+import json
+import os
+from pathlib import Path
+from agent.local_cpu import LocalCpuProvider, MODEL
+from agent.planner import plan, decode
+from agent.patch import apply_blocks
+from agent.provenance import verify_receipt, snapshot
+
+SOURCE_RUN="51541173292"
+FILE="src/main.gd"
+GOAL=("Update only the existing Crystal Run HUD in src/main.gd. At start and in play show "
+      "Crystals: <count>/8 | Time: <seconds>. On collecting all 8 show YOU WIN | Score: 8/8; "
+      "on timeout show TIME UP | Score: <count>/8. Keep all controls, timer, collision, scene and gameplay unchanged.")
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("root",type=Path);p.add_argument("receipt",type=Path)
+    a=p.parse_args()
+    root=a.root.resolve()
+    verify_receipt(root,"godot")
+    before=snapshot(root)
+    original=(root/FILE).read_text()
+    if 'score_label.text = "Score: 0"' not in original or 'score_label.text = "Finished! Score: %d" % score' not in original:
+        raise ValueError("Unexpected original Crystal Run source")
+    model=LocalCpuProvider(os.environ["GDA_LOCAL_MODEL_PATH"])
+    tasks=plan(model,root,GOAL,"godot")
+    if not tasks or any(task["files"]!=[FILE] for task in tasks):
+        raise ValueError("Local planner exceeded exact requested file")
+    error=""
+    # The model proposes all edits itself, constrained to the specified source and exact replacements.
+    for attempt in range(3):
+        try:
+            reply=model.ask("code","Return ONLY a top-level JSON array of {path,old,new}. Three small exact replacements for the HUD: start text, live text, finish text. Keep spaces and indentation exactly. Use src/main.gd only; do not rewrite entire source. No markdown. No commands.",
+                json.dumps({"goal":GOAL,"plan":tasks,"source":original,"previous_error":error},ensure_ascii=False))
+            edits=decode(reply)
+            if not isinstance(edits,list) or len(edits)>3:
+                raise ValueError("Expected no more than three exact HUD edits")
+            apply_blocks(root,edits,[FILE])
+            after=snapshot(root)
+            if set(before)!=set(after) or {k for k in before if before[k]!=after[k]}!={FILE}:
+                raise ValueError("Changed unexpected files or no edit")
+            # Structural guard: every original non-HUD gameplay line remains unchanged;
+            # finish is allowed to choose a label according to score.
+            old_core=original.split("func _finish() -> void:",1)[0]
+            new_core=(root/FILE).read_text().split("func _finish() -> void:",1)[0]
+            clean=lambda v:[x for x in v.splitlines() if "score_label.text" not in x]
+            if clean(old_core)!=clean(new_core):
+                raise ValueError("Non-HUD gameplay lines modified")
+            a.receipt.write_text(json.dumps({"source_run":SOURCE_RUN,"source_artifact":"verified-game-build",
+                "provider":"local_cpu","model":MODEL,"calls":model.calls,"responses":model.response_metadata,
+                "source_before":before,"source_after":after,"changed_file":FILE,
+                "before_sha256":before[FILE],"after_sha256":after[FILE]},sort_keys=True,indent=2)+"\n")
+            print("PASS actual local model planned and changed only existing Crystal Run HUD. Runtime acceptance pending.")
+            return
+        except (ValueError,KeyError,TypeError) as exc:
+            (root/FILE).write_text(original)
+            error=str(exc)[:500]
+            print("Retry bounded code patch:",error)
+    raise ValueError("Local model failed bounded existing game edits")
+
+if __name__=="__main__":main()
