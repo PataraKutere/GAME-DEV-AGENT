@@ -191,19 +191,21 @@ def validate_camera(camera,obs):
         raise ValueError("Invalid Creator3D geometric camera observation")
     for k in ("before_meshes","after_meshes","controlled_mesh_bodies"):
         if type(camera[k]) is not int or not 0<=camera[k]<=4096:raise ValueError("Invalid camera metric")
-    if not camera["before_meshes"] or not camera["after_meshes"] or camera["controlled_mesh_bodies"]>obs["new_moving"] or not (camera["controlled_mesh_bodies"] or camera["near_follow_camera"]):
+    if not camera["before_meshes"] or not camera["after_meshes"] or camera["controlled_mesh_bodies"]>obs.get("responsive_moving",obs["new_moving"]) or not (camera["controlled_mesh_bodies"] or camera["near_follow_camera"]):
         raise ValueError("Missing visible geometric camera/controlled-body observation")
     return camera
 
 def validate_touch(touch,action):
     keys={"status","action","frames","idle_moving","touch_moving","new_moving"}
-    if not isinstance(touch,dict) or set(touch)!=keys or touch["action"]!=action or touch["status"] not in ("unsupported","no_motion","observed"):
+    if not isinstance(touch,dict) or set(touch) not in (keys,keys|{"responsive_moving","stable_baseline"}) or touch["action"]!=action or touch["status"] not in ("unsupported","no_motion","observed"):
         raise ValueError("Invalid Creator3D screen-touch observation")
-    for k in ("frames","idle_moving","touch_moving","new_moving"):
+    numeric=set(touch)-{"status","action"}
+    for k in numeric:
         if type(touch[k]) is not int or not 0<=touch[k]<=4096:raise ValueError("Invalid touch metric")
+    response=touch.get("responsive_moving",touch["new_moving"])
     if touch["status"]=="unsupported":
-        if any(touch[k] for k in ("frames","idle_moving","touch_moving","new_moving")):raise ValueError("Unsupported touch was not measured")
-    elif touch["frames"]!=18 or touch["new_moving"]>touch["touch_moving"] or (touch["status"]=="observed")!=(touch["new_moving"]>0):
+        if any(touch[k] for k in numeric):raise ValueError("Unsupported touch was not measured")
+    elif touch["frames"]!=18 or touch["new_moving"]>touch["touch_moving"] or response>touch["touch_moving"] or ("stable_baseline" in touch and response>touch["stable_baseline"]) or (touch["status"]=="observed")!=(response>0):
         raise ValueError("Inconsistent observed touch motion")
     return touch
 
@@ -213,14 +215,17 @@ def verify_observation(root, raw=None):
     data=runtime_validate(json.loads((root/"game-runtime-probe.json").read_text()) if raw is None else raw)
     obs=data.get("creator3d_observation")
     keys={"schema","action","frames_per_phase","active_camera","visible_meshes","collision_shapes","idle_moving","input_moving","new_moving","source_sha256"}
-    if not isinstance(obs,dict) or set(obs)!=keys or type(obs["schema"]) is not int or obs["schema"]!=1 or obs["active_camera"] is not True or obs["frames_per_phase"]!=18 or obs["action"] not in ("move_right","move_left","move_forward","move_backward","ui_right","ui_left"):
+    modern={"responsive_moving","stable_baseline","ambient_moving"}
+    if not isinstance(obs,dict) or type(obs.get("schema")) is not int or obs["schema"] not in (1,2) or set(obs)!=(keys|modern if obs["schema"]==2 else keys) or obs["active_camera"] is not True or obs["frames_per_phase"]!=18 or obs["action"] not in ("move_right","move_left","move_forward","move_backward","ui_right","ui_left"):
         raise ValueError("Incomplete Creator3D input evidence")
-    for k in ("visible_meshes","collision_shapes","idle_moving","input_moving","new_moving"):
-        if type(obs[k]) is not int or not 0 <= obs[k]<=4096:
+    for k in {"visible_meshes","collision_shapes","idle_moving","input_moving","new_moving"}|(modern if obs["schema"]==2 else set()):
+        if type(obs[k]) is not int or not 0<=obs[k]<=4096:
             raise ValueError("Invalid Creator3D runtime metric")
-    if not (data["camera_3d_active"] and data["mesh_instances"]>0 and data["collision_objects"]>0 and obs["visible_meshes"]>0 and obs["collision_shapes"]>0 and 0<obs["new_moving"]<=obs["input_moving"]):
+    response=obs.get("responsive_moving",obs["new_moving"])
+    if obs["schema"]==2 and (response>obs["stable_baseline"] or obs["ambient_moving"]>obs["stable_baseline"]):raise ValueError("Invalid stable motion baseline")
+    if not (data["camera_3d_active"] and data["mesh_instances"]>0 and data["collision_objects"]>0 and obs["visible_meshes"]>0 and obs["collision_shapes"]>0 and 0<response<=obs["input_moving"] and obs["new_moving"]<=obs["input_moving"]):
         raise ValueError("Creator3D did not observe actual 3D camera, mesh, collision and input movement")
-    if data["schema"]!=2 or data["input_observation"]["status"]!="observed" or data["input_observation"]["new_moving"]<1:
+    if data["schema"]!=2 or data["input_observation"]["status"]!="observed" or data["input_observation"].get("responsive_moving",data["input_observation"]["new_moving"])<1:
         raise ValueError("Creator3D generic runtime observation disagrees")
     if obs["source_sha256"] != validate(root,VERSION,require_changed=True,allow_build_outputs=True):
         raise ValueError("Creator3D observed source SHA mismatch")

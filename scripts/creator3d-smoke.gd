@@ -37,6 +37,29 @@ func _changed(a: Dictionary, b: Dictionary) -> Dictionary:
             moved[key] = true
     return moved
 
+# Compare equal idle windows before input. An already-moving vehicle or
+# runner may still respond to control; ambient acceleration alone is not
+# evidence. Stable baseline and changed input displacement are both required.
+func _responses(start: Dictionary, pre: Dictionary, idle: Dictionary, finish: Dictionary) -> Dictionary:
+    var responsive: Dictionary = {}
+    var stable := 0
+    var ambient := 0
+    for key in start:
+        if not pre.has(key) or not idle.has(key) or not finish.has(key):
+            continue
+        var d0: Vector3 = pre[key] - start[key]
+        var d1: Vector3 = idle[key] - pre[key]
+        var d2: Vector3 = finish[key] - idle[key]
+        var variation := d0.distance_to(d1)
+        if variation > 0.045 + 0.15 * maxf(d0.length(),d1.length()):
+            continue
+        stable += 1
+        if d1.length() > 0.035:
+            ambient += 1
+        if d2.length() > 0.035 and d2.distance_to(d1) > maxf(0.05,variation*3.0+0.015):
+            responsive[key] = true
+    return {"ids":responsive,"stable":stable,"ambient":ambient}
+
 # Geometric camera-frustum observation, not rendered-pixel proof. The test
 # samples mesh bounds and center-screen ray to handle large ground planes.
 func _mesh_in_camera(camera: Camera3D, mesh: MeshInstance3D) -> bool:
@@ -98,10 +121,13 @@ func _observe_touch(scene: Node, action: String) -> Dictionary:
                 found = true
                 break
     if not found:
-        return {"status":"unsupported","action":action,"frames":0,"idle_moving":0,"touch_moving":0,"new_moving":0}
+        return {"status":"unsupported","action":action,"frames":0,"idle_moving":0,"touch_moving":0,"new_moving":0,"responsive_moving":0,"stable_baseline":0}
     for frame in range(FRAMES):
         await physics_frame
     var before := _positions(scene)
+    for frame in range(FRAMES):
+        await physics_frame
+    var pre := _positions(scene)
     for frame in range(FRAMES):
         await physics_frame
     var idle := _positions(scene)
@@ -118,13 +144,14 @@ func _observe_touch(scene: Node, action: String) -> Dictionary:
     released.position = point
     released.pressed = false
     viewport.push_input(released, true)
-    var idle_motion := _changed(before,idle)
+    var idle_motion := _changed(pre,idle)
     var touch_motion := _changed(idle,finish)
     var newly_moving := 0
     for key in touch_motion:
         if before.has(key) and not idle_motion.has(key):
             newly_moving += 1
-    return {"status":"observed" if newly_moving > 0 else "no_motion","action":action,"frames":FRAMES,"idle_moving":idle_motion.size(),"touch_moving":touch_motion.size(),"new_moving":newly_moving}
+    var response := _responses(before,pre,idle,finish)
+    return {"status":"observed" if response.ids.size() > 0 else "no_motion","action":action,"frames":FRAMES,"idle_moving":idle_motion.size(),"touch_moving":touch_motion.size(),"new_moving":newly_moving,"responsive_moving":response.ids.size(),"stable_baseline":response.stable}
 
 func _inspect() -> void:
     if change_scene_to_file(str(ProjectSettings.get_setting("application/run/main_scene", ""))) != OK:
@@ -162,6 +189,9 @@ func _inspect() -> void:
     var start := _positions(scene)
     for frame in range(FRAMES):
         await physics_frame
+    var pre := _positions(scene)
+    for frame in range(FRAMES):
+        await physics_frame
     var idle := _positions(scene)
     var idle_camera := scene.get_viewport().get_camera_3d()
     var before_frame := _camera_frame(scene,idle_camera)
@@ -180,13 +210,14 @@ func _inspect() -> void:
     Input.parse_input_event(event)
     Input.action_release(action)
     var finish := _positions(scene)
-    var idle_motion := _changed(start,idle)
+    var idle_motion := _changed(pre,idle)
     var input_motion := _changed(idle,finish)
     var newly_moving := 0
     for key in input_motion:
         if start.has(key) and not idle_motion.has(key):
             newly_moving += 1
-    if newly_moving < 1 or not is_instance_valid(scene) or scene != current_scene:
+    var response := _responses(start,pre,idle,finish)
+    if response.ids.is_empty() or not is_instance_valid(scene) or scene != current_scene:
         printerr("Creator3D input caused no new collision-bearing world movement")
         quit(3)
         return
@@ -194,9 +225,7 @@ func _inspect() -> void:
     var after_frame := _camera_frame(scene,end_camera)
     var controlled_visible := 0
     var follows_near_actor := false
-    for key in input_motion:
-        if not start.has(key) or idle_motion.has(key):
-            continue
+    for key in response.ids:
         if before_frame.bodies.has(key) or after_frame.bodies.has(key):
             controlled_visible += 1
         if is_instance_valid(end_camera) and end_camera == idle_camera:
@@ -215,7 +244,7 @@ func _inspect() -> void:
         quit(3)
         return
     print("GDA_CREATOR3D_CAMERA ", JSON.stringify({"schema":1,"before_meshes":before_frame.count,"after_meshes":after_frame.count,"controlled_mesh_bodies":controlled_visible,"near_follow_camera":follows_near_actor,"rendered_pixels_verified":false}))
-    print("GDA_CREATOR3D_PROBE ", JSON.stringify({"schema":1,"action":action,"frames_per_phase":FRAMES,"active_camera":true,"visible_meshes":meshes,"collision_shapes":collisions,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":newly_moving}))
+    print("GDA_CREATOR3D_PROBE ", JSON.stringify({"schema":2,"action":action,"frames_per_phase":FRAMES,"active_camera":true,"visible_meshes":meshes,"collision_shapes":collisions,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":newly_moving,"responsive_moving":response.ids.size(),"stable_baseline":response.stable,"ambient_moving":response.ambient}))
     var touch := await _observe_touch(scene,action)
     print("GDA_CREATOR3D_TOUCH ", JSON.stringify(touch))
     quit(0)

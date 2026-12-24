@@ -108,6 +108,25 @@ func _changed(before: Dictionary, after: Dictionary) -> Dictionary:
                 moved[key] = true
     return moved
 
+# Independent baseline comparison. Handles either Vector2 or Vector3 and
+# excludes unstable idle displacement rather than attributing it to input.
+func _response_counts(start: Dictionary, pre: Dictionary, idle: Dictionary, finish: Dictionary) -> Dictionary:
+    var count := 0
+    var stable := 0
+    for key in start:
+        if not pre.has(key) or not idle.has(key) or not finish.has(key):
+            continue
+        var d0 = pre[key] - start[key]
+        var d1 = idle[key] - pre[key]
+        var d2 = finish[key] - idle[key]
+        var variation: float = d0.distance_to(d1)
+        if variation > 0.045 + 0.15 * maxf(d0.length(),d1.length()):
+            continue
+        stable += 1
+        if d2.length() > 0.035 and d2.distance_to(d1) > maxf(0.05,variation*3.0+0.015):
+            count += 1
+    return {"count":count,"stable":stable}
+
 func _observe_input(scene: Node) -> Dictionary:
     var action := ""
     for candidate in INPUT_ACTIONS:
@@ -117,6 +136,9 @@ func _observe_input(scene: Node) -> Dictionary:
     if action.is_empty():
         return {"status":"no_supported_action","action":"","frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
     var start := _positions(scene)
+    for frame in range(INPUT_FRAMES):
+        await physics_frame
+    var pre := _positions(scene)
     for frame in range(INPUT_FRAMES):
         await physics_frame
     var idle := _positions(scene)
@@ -139,10 +161,11 @@ func _observe_input(scene: Node) -> Dictionary:
     var finish := _positions(scene)
     if finish.is_empty():
         return {"status":"scene_changed_or_no_position_nodes","action":action,"frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
-    var idle_motion := _changed(start,idle)
+    var idle_motion := _changed(pre,idle)
     var input_motion := _changed(idle,finish)
     var new_motion := 0
     for key in input_motion:
         if start.has(key) and not idle_motion.has(key):
             new_motion += 1
-    return {"status":"observed","action":action,"frames_per_phase":INPUT_FRAMES,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":new_motion}
+    var response := _response_counts(start,pre,idle,finish)
+    return {"status":"observed","action":action,"frames_per_phase":INPUT_FRAMES,"idle_moving":idle_motion.size(),"input_moving":input_motion.size(),"new_moving":new_motion,"responsive_moving":response.count,"stable_baseline":response.stable}

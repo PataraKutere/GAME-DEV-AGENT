@@ -355,6 +355,9 @@ function appendGameplay(article,job){
   const framed=s.camera.controlled_mesh_bodies>0?'Hareket eden gövdenin modeli kamera görüşünde.':'Yakın takip kamerası hareketi izledi.';
   box.append(element('p','Kamera geometrisi: '+framed+' Görsel kalite testi değildir.','scope'));
  }
+ if(s.motion&&Number.isInteger(s.motion.responsive_moving)&&s.motion.responsive_moving>0){
+  box.append(element('p',s.motion.ambient_moving>0?'Oyuncu girdisi, mevcut otomatik hareketten ayrıştırıldı.':'Durağan gövdede oyuncu girdisine gerçek hareket tepkisi gözlendi.','scope'));
+ }
  const repairLabels={accepted:'Aynı testler yeniden geçti; düzeltilen aday seçildi.',rejected:'Onarım doğrulanmadı; önceki kaynak ve APK korundu.',not_available:'Onarım için uygun düzeltme veya ücretsiz bütçe bulunamadı.',not_needed:'Ölçülen hatalı senaryo yok; onarım gerekmedi.',not_attempted:'Bu çalışma için otomatik onarım yapılmadı.'};
  if(s.repair&&Object.hasOwn(repairLabels,s.repair.state))box.append(element('p','Onarım: '+repairLabels[s.repair.state],'scope'));
  box.append(element('small','GitHub denemesi '+s.run_attempt+' · Bu, sınırlı oyun testidir; fiziksel cihaz ve tüm oynanış doğrulanmadı.','scope'));article.append(box);

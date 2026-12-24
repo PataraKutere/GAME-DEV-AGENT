@@ -195,6 +195,29 @@ class Creator3DTests(unittest.TestCase):
         with self.assertRaises(ValueError):c.validate(self.root,c.VERSION)
 
     @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
+    def test_real_already_moving_actor_responds_but_ambient_motion_alone_fails(self):
+        env={**os.environ,"HOME":self.tmp.name,"XDG_CACHE_HOME":self.tmp.name,"XDG_CONFIG_HOME":self.tmp.name,"XDG_DATA_HOME":self.tmp.name}
+        def run(script):
+            return subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts"/script)],env=env,capture_output=True,text=True,timeout=30)
+        moving=FIXTURE.replace('Input.get_action_strength("move_right") * 4.0, 0, 0','Input.get_action_strength("move_right") * 4.0, 0, 1.2')
+        self.set_source(moving)
+        r=run("runtime-probe.gd");self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        raw=from_log(r.stdout+r.stderr)
+        self.assertEqual(raw["input_observation"]["new_moving"],0)
+        self.assertGreater(raw["input_observation"]["responsive_moving"],0)
+        report=self.root/"game-runtime-probe.json";report.write_text(json.dumps(raw))
+        r=run("creator3d-smoke.gd");self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        log=Path(self.tmp.name)/"motion.log";log.write_text(r.stdout+r.stderr)
+        c.attach_observation(self.root,log,report)
+        obs=c.verify_observation(self.root)
+        self.assertEqual(obs["new_moving"],0);self.assertGreater(obs["responsive_moving"],0);self.assertGreater(obs["ambient_moving"],0)
+        report.unlink()
+        self.set_source(moving.replace('Input.get_action_strength("move_right") * 4.0','0.0'))
+        r=run("creator3d-smoke.gd")
+        self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertIn("no new collision-bearing world movement",r.stdout+r.stderr)
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
     def test_real_camera_looking_away_or_culling_actor_fails(self):
         env={**os.environ,"HOME":self.tmp.name,"XDG_CACHE_HOME":self.tmp.name,"XDG_CONFIG_HOME":self.tmp.name,"XDG_DATA_HOME":self.tmp.name}
         def probe():

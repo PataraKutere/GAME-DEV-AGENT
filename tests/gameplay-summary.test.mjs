@@ -29,3 +29,11 @@ test('camera summary remains geometric and cannot assert rendered pixels',()=>{
  assert.equal(validateGameplaySummary({...good(),camera:{...camera,controlled_mesh_bodies:0}}),null);
  assert.ok(validateGameplaySummary({...good(),camera:{...camera,controlled_mesh_bodies:0,near_follow_camera:true}}));
 });
+test('motion proof distinguishes ongoing movement from response and binds the runtime receipt',()=>{
+ const motion={responsive_moving:1,stable_baseline:2,ambient_moving:1,runtime_sha256:'c'.repeat(64)};
+ assert.ok(validateGameplaySummary({...good(),motion}));
+ assert.equal(validateGameplaySummary({...good(),motion:{...motion,responsive_moving:0}}),null);
+ assert.equal(validateGameplaySummary({...good(),motion:{...motion,ambient_moving:3}}),null);
+ const touch={status:'observed',action:'move_right',new_moving:1,runtime_sha256:'d'.repeat(64)};
+ assert.equal(validateGameplaySummary({...good(),motion,touch}),null);
+});

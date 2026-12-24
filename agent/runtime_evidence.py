@@ -33,7 +33,8 @@ def validate(data):
         raise ValueError("Launch probe cannot verify full gameplay or physical device")
     if data["schema"]==2:
         obs=data.get("input_observation")
-        if not isinstance(obs,dict) or set(obs)!={"status","action","frames_per_phase","idle_moving","input_moving","new_moving"}:
+        keys={"status","action","frames_per_phase","idle_moving","input_moving","new_moving"}
+        if not isinstance(obs,dict) or set(obs) not in (keys,keys|{"responsive_moving","stable_baseline"}):
             raise ValueError("Invalid input observation")
         if obs["status"] not in ("observed","no_supported_action","scene_changed_or_no_position_nodes"):
             raise ValueError("Invalid input observation status")
@@ -46,6 +47,9 @@ def validate(data):
             raise ValueError("Unobserved input cannot report movement")
         if any(type(obs[k]) is not int or not 0<=obs[k]<=4096 for k in ("frames_per_phase","idle_moving","input_moving","new_moving")) or obs["new_moving"]>obs["input_moving"]:
             raise ValueError("Invalid measured input motion counts")
+        if "responsive_moving" in obs:
+            if obs["status"]!="observed" or any(type(obs[k]) is not int or not 0<=obs[k]<=4096 for k in ("responsive_moving","stable_baseline")) or obs["responsive_moving"]>min(obs["input_moving"],obs["stable_baseline"]):
+                raise ValueError("Invalid independent input-response observation")
     return data
 
 def from_log(log):
