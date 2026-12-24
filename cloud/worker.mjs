@@ -2,8 +2,10 @@ import {handleArtifactProbe} from './artifact-probe.mjs';
 import {handleOidcDiagnostic} from './runner-diagnostics.mjs';
 import {panel} from './panel.mjs';
 import {ARTIFACT_CAP,streamVerifiedArtifact} from './artifact-delivery.mjs';
-import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc} from './github-auth.mjs';
+import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc,verifyE2eOidc} from './github-auth.mjs';
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-GDA-Response':'1'}});
+const E2E_ID='51523132-2930-4000-8000-000000000005';
+const E2E_SOURCE='51523132293';
 const engines=new Set(['canvas','three','godot']);
 const repo='PataraKutere/GAME-DEV-AGENT';
 const apiRoot='https://api.github.com/repos/'+repo;
@@ -125,7 +127,7 @@ async function syncPending(env){
  if(!githubConfigured(env))return {checked:0,failed:0,matched:0,unmatched:0};
  const cutoff=Date.now()-60000;
  // Ignore indefinitely old queued or completed artifact-less tasks. No dispatch or AI spend.
- const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status IN ('queued','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days') AND (synced_at IS NULL OR synced_at<=?) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(cutoff).all();
+ const r=await env.DB.prepare("SELECT id FROM jobs WHERE (status IN ('queued','dispatching','dispatched','running','static_pass') OR (status='verified' AND engine='godot' AND artifact_url IS NULL AND apk_url IS NULL)) AND created>=datetime('now','-3 days') AND (synced_at IS NULL OR synced_at<=?) ORDER BY COALESCE(synced_at,0),created LIMIT 2").bind(cutoff).all();
  let checked=0,failed=0,matched=0,unmatched=0;for(const row of r.results){checked++;try{const result=await syncJob(env,row.id);if(!result.ok){failed++;continue;}const body=await result.json();if(body.found===true)matched++;else if(body.found===false)unmatched++;}catch{failed++;}}
  return {checked,failed,matched,unmatched};
 }
@@ -152,6 +154,7 @@ async function continueJob(env,row,b){
  if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000)return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
  if(!row||row.status!=='verified')return json({error:'Sadece doğrulanmış bir yapıdan yeni geliştirme başlatılabilir'},409);
  const idea=b.idea.trim(),id=b.request_id;
+ if(id.toLowerCase()===E2E_ID)return json({error:'Ayrılmış görev kimliği'},400);
  const previous=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
  if(previous){
   if(previous.parent_job_id!==row.id||previous.resume_mode!=='continue'||previous.idea!==idea)return json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);
@@ -193,7 +196,49 @@ async function jobArtifactDownload(env,id){
  const artifact=await metadata.json();
  if(String(artifact.id)!==aid||artifact.name!=='verified-game-build'||artifact.expired!==false||artifact.size_in_bytes!==found[0].size_in_bytes||String(artifact.workflow_run?.id)!==rid||artifact.expires_at&&!(Date.parse(artifact.expires_at)>Date.now()))return json({error:'Arşiv ve çalışma kimliği eşleşmedi'},409);
  if(!Number.isSafeInteger(artifact.size_in_bytes)||artifact.size_in_bytes<4||artifact.size_in_bytes>ARTIFACT_CAP)return json({error:'Arşiv 512 MiB indirme sınırını aşıyor veya boyutu geçersiz'},413);
- return streamVerifiedArtifact(env,aid,artifact.size_in_bytes);
+ const zip=await streamVerifiedArtifact(env,aid,artifact.size_in_bytes);
+ if(!zip.ok||!/^sha256:[a-f0-9]{64}$/.test(artifact.digest||''))return zip;
+ const headers=new Headers(zip.headers);headers.set('X-GDA-Artifact-Sha256',artifact.digest.slice(7));
+ return new Response(zip.body,{status:zip.status,headers});
+}
+// One-shot acceptance only: rebuild an already verified source without new AI or public publication.
+async function e2eCheck(request,env){
+ if(env.RUNNER_E2E_ENABLED!=='1'||!isOidcEnabled(env))return json({error:'Uçtan uca denetim kapalı'},503);
+ const auth=request.headers.get('Authorization')||'';
+ if(!auth.startsWith('OIDC ')||auth.length>16005)return json({error:'OIDC kimliği gerekli'},401);
+ let b;
+ try{
+  const reader=request.body?.getReader();if(!reader)return json({error:'Eksik istek'},400);
+  const chunks=[];let size=0;try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>512){await reader.cancel();return json({error:'İstek çok uzun'},400);}chunks.push(value);}}finally{reader.releaseLock();}
+  const bytes=new Uint8Array(size);let pos=0;for(const c of chunks){bytes.set(c,pos);pos+=c.length;}b=JSON.parse(new TextDecoder().decode(bytes));
+ }catch{return json({error:'Geçersiz istek'},400);}
+ if(!b||Object.keys(b).length!==2||typeof b.run_id!=='string'||!runId.test(b.run_id)||!['start','status','artifact'].includes(b.action))return json({error:'Geçersiz istek'},400);
+ if(!await verifyE2eOidc(auth.slice(5),b.run_id))return json({error:'OIDC kimliği geçersiz'},401);
+ let row=await env.DB.prepare('SELECT * FROM jobs WHERE id=? AND diagnostic=1').bind(E2E_ID).first(), existing=!!row;
+ if(!row&&b.action==='start'){
+  if(!githubConfigured(env))return json({error:'GitHub bağlantısı yok'},503);
+  const source=await sourceFromJob(env,{id:E2E_ID,run_url:runBase+E2E_SOURCE},true);
+  if(source.error)return json({error:'Sabit doğrulanmış kaynak çalışması erişilemedi'},source.status);
+  // No new diagnostic build while another user build is active; never dispatch on a retry.
+  const list=await gh(env,'/actions/workflows/develop.yml/runs?per_page=20');
+  if(!list.ok)return json({error:'Aktif çalışma kontrolü başarısız'},502);
+  if(((await list.json()).workflow_runs||[]).some(r=>r.status!=='completed'))return json({error:'Aktif geliştirme var; denetim başlatılmadı'},409);
+  const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,status,resume_run,resume_mode,diagnostic) VALUES(?,?,'godot','dispatching',?,'rebuild',1)").bind(E2E_ID,'One-shot verified rebuild acceptance',E2E_SOURCE).run();
+  if(claim.meta.changes)await dispatch(env,E2E_ID,{idea:'One-shot verified rebuild acceptance',engine:'godot',resume_run:E2E_SOURCE,resume_mode:'rebuild',publish_apk:'false',push_branch:'false'});
+  else existing=true;
+  row=await env.DB.prepare('SELECT * FROM jobs WHERE id=? AND diagnostic=1').bind(E2E_ID).first();
+ }
+ if(!row)return json({error:'Denetim görevi bulunamadı'},404);
+ if(b.action==='artifact'){
+  if(row.status!=='verified'||row.diagnostic_report_auth!=='oidc')return json({error:'Doğrulanmış denetim ve OIDC raporu henüz yok'},409);
+  return jobArtifactDownload(env,E2E_ID);
+ }
+ if(b.action==='status'||existing){
+  await syncJob(env,E2E_ID);
+  row=await env.DB.prepare('SELECT * FROM jobs WHERE id=? AND diagnostic=1').bind(E2E_ID).first();
+ }
+ const count=await env.DB.prepare('SELECT COUNT(*) AS count FROM job_events WHERE job_id=?').bind(E2E_ID).first();
+ return json({id:E2E_ID,status:row.status,run_id:decodeRun(row.run_url),report_auth:row.diagnostic_report_auth,event_count:count.count,artifact_ready:row.status==='verified'&&!!row.artifact_url&&row.diagnostic_report_auth==='oidc',dispatched:!['queued','dispatching'].includes(row.status),existing});
 }
 async function authorized(request,secret){
  if(!secret)return false;
@@ -207,8 +252,9 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.1.9',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.0',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
+   if(path==='/api/runner/e2e-check'&&method==='POST')return e2eCheck(request,env);
    if(path==='/api/runner/artifact-check'&&method==='POST')return handleArtifactProbe(request,env,gh);
    if(path==='/api/runner/oidc-check'&&method==='POST')return handleOidcDiagnostic(request,env,syncPending);
    if(path==='/api/runner/check'&&method==='GET'){
@@ -225,30 +271,35 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
      if(!b||typeof b.id!=='string'||!['running','failed','static_pass','verified'].includes(b.status)||typeof b.detail!=='string'||b.detail.length>1000||typeof b.run_url!=='string'||!/^https:\/\/github\.com\/PataraKutere\/GAME-DEV-AGENT\/actions\/runs\/\d+$/.test(b.run_url))return json({error:'Geçersiz rapor'},400);
      if(!uuid.test(b.id))return json({error:'Geçersiz görev kimliği'},400);
+     if(b.id===E2E_ID&&!oidc)return json({error:'Denetim yalnız OIDC raporunu kabul eder'},401);
      if(oidc){
        const rid=decodeRun(b.run_url);
        if(!await verifyRunnerOidc(header.slice(5),rid))return json({error:'OIDC kimliği geçersiz'},401);
        const result=await gh(env,'/actions/runs/'+rid);
        if(!result.ok)return json({error:'OIDC çalışma doğrulaması başarısız'},502);
        const run=await result.json();
-       if(String(run.id)!==rid||run.event!=='workflow_dispatch'||run.display_title!=='GDA | '+b.id)return json({error:'OIDC görev eşleşmesi başarısız'},409);
+       if(String(run.id)!==rid||run.event!=='workflow_dispatch'||run.display_title!=='GDA | '+b.id||(b.id===E2E_ID&&(run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)))return json({error:'OIDC görev eşleşmesi başarısız'},409);
      }
      const acceptable=Object.keys(stages).filter(x=>!terminal.has(x)&&stages[x]<=stages[b.status]);
      // Terminal/replayed reports must not undo progression or mix distinct runs.
      const placeholders=acceptable.map(()=>'?').join(',');
      const r=await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND status IN ('+placeholders+') AND NOT EXISTS (SELECT 1 FROM jobs AS other WHERE other.run_url=? AND other.id<>?)').bind(b.status,b.detail,b.run_url,b.id,b.run_url,...acceptable,b.run_url,b.id).run();
      if(r.meta.changes)await recordEvent(env,b.id,b.status,b.detail,null);
+     // Record actual authenticated final callback even if reconciliation already reached terminal state.
+     if(oidc&&b.id===E2E_ID&&terminal.has(b.status)){
+       await env.DB.prepare("UPDATE jobs SET diagnostic_report_auth='oidc' WHERE id=? AND diagnostic=1 AND run_url=? AND status=?").bind(E2E_ID,b.run_url,b.status).run();
+     }
      return json({updated:r.meta.changes});
    }
    if(!path.startsWith('/api/'))return json({error:'Bulunamadı'},404);
    if(!env.PANEL_TOKEN)return json({error:'Cloudflare üzerinden PANEL_TOKEN ayarlanmalı.'},503);
    if(!await authorized(request,env.PANEL_TOKEN))return json({error:'Geçersiz anahtar'},401);
    if(path==='/api/summary'&&method==='GET'){
-     const r=await env.DB.prepare('SELECT status, COUNT(*) AS count FROM jobs GROUP BY status').all();
+     const r=await env.DB.prepare('SELECT status, COUNT(*) AS count FROM jobs WHERE diagnostic=0 GROUP BY status').all();
      return json({counts:r.results});
    }
    if(path==='/api/sync'&&method==='POST')return json(await syncPending(env));
-   if(path==='/api/jobs'&&method==='GET'){const r=await env.DB.prepare('SELECT * FROM jobs ORDER BY created DESC LIMIT 50').all();return json({jobs:r.results});}
+   if(path==='/api/jobs'&&method==='GET'){const r=await env.DB.prepare('SELECT * FROM jobs WHERE diagnostic=0 ORDER BY created DESC LIMIT 50').all();return json({jobs:r.results});}
    if(path==='/api/jobs'&&method==='POST'){
      const raw=await request.text();if(raw.length>8000)return json({error:'Talimat çok uzun'},413);
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz JSON'},400);}
@@ -262,7 +313,7 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
      return dispatch(env,id,inputs);
    }
 
-   if(path==='/api/projects'&&method==='GET'){const r=await env.DB.prepare("SELECT projects.*,(SELECT id FROM jobs WHERE project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_job,(SELECT run_url FROM jobs WHERE project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_run FROM projects ORDER BY updated DESC LIMIT 50").all();return json({projects:r.results});}
+   if(path==='/api/projects'&&method==='GET'){const r=await env.DB.prepare("SELECT projects.*,(SELECT id FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_job,(SELECT run_url FROM jobs WHERE diagnostic=0 AND project_id=projects.id AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1) AS last_verified_run FROM projects ORDER BY updated DESC LIMIT 50").all();return json({projects:r.results});}
    if(path==='/api/projects'&&method==='POST'){
      const b=await request.json();
      if(!b||typeof b.id!=='string'||!projectId.test(b.id)||!validSource(b.repository,b.branch)||typeof b.memory!=='string'||b.memory.length>4000)return json({error:'Proje, GitHub deposu, dal ve en çok 4000 karakter not gerekli'},400);
@@ -274,15 +325,15 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
     const id=projectHistory[1];if(!projectId.test(id))return json({error:'Proje kimliği geçersiz'},400);
     const project=await env.DB.prepare('SELECT id FROM projects WHERE id=?').bind(id).first();
     if(!project)return json({error:'Proje bulunamadı'},404);
-    const result=await env.DB.prepare('SELECT * FROM jobs WHERE project_id=? ORDER BY created DESC,rowid DESC LIMIT 50').bind(id).all();
+    const result=await env.DB.prepare('SELECT * FROM jobs WHERE diagnostic=0 AND project_id=? ORDER BY created DESC,rowid DESC LIMIT 50').bind(id).all();
     return json({jobs:result.results});
    }
    const artifactDownload=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/artifact-download$/i);
-   if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id))return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
+   if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id)||id.toLowerCase()===E2E_ID)return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
    const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue)$/);
-   if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id))return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
+   if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id)||id.toLowerCase()===E2E_ID)return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
    if(jobAction&&jobAction[2]!=='events'&&method==='POST'){
-    const [,id,action]=jobAction;if(!uuid.test(id))return json({error:'Görev kimliği geçersiz'},400);
+    const [,id,action]=jobAction;if(!uuid.test(id)||id.toLowerCase()===E2E_ID)return json({error:'Görev kimliği geçersiz'},400);
     if(action==='sync')return syncJob(env,id);
     if(action==='link'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}if(!b||typeof b.run_id!=='string'||!runId.test(b.run_id))return json({error:'Sayısal GitHub çalışma kimliği gerekli'},400);return syncJob(env,id,b.run_id);}
     if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantısı gerekli'},503);

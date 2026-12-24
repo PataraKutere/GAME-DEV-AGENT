@@ -245,3 +245,66 @@ test('private job archive requires panel auth, exact verified run identity, unex
  const result=await get();assert.equal(result.status,200);assert.deepEqual(new Uint8Array(await result.arrayBuffer()),archiveBytes);
  assert.ok(calls.every(x=>x.o.method!=='POST'));assert.equal(calls.at(-1).o.headers.Authorization,undefined);
 });
+test('0005 preserves normal historical jobs and marks only new diagnostic explicitly',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT); INSERT INTO jobs VALUES('saved','unchanged')");
+ sql.exec(readFileSync(new URL('../cloud/migrations/0005-diagnostic-jobs.sql',import.meta.url),'utf8'));
+ assert.deepEqual({...sql.prepare('SELECT * FROM jobs').get()},{id:'saved',idea:'unchanged',diagnostic:0,diagnostic_report_auth:null});
+});
+test('one-shot OIDC diagnostic rebuild is isolated, fixed, idempotent and proves late callback',async(t)=>{
+ const {env,sql}=realistic();Object.assign(env,{RUNNER_E2E_ENABLED:'1',RUNNER_OIDC_ENABLED:'1'});
+ const id='51523132-2930-4000-8000-000000000005',source='51523132293',rid='86999',control='98765';
+ const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const jwk=await crypto.subtle.exportKey('jwk',pair.publicKey);
+ const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+ const now=Math.floor(Date.now()/1000);
+ async function sign(workflow,actionRun,aud){
+  const prefix=b64({alg:'RS256',kid:'e2e'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud,repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/'+workflow+'@refs/heads/main',run_id:actionRun,iat:now-5,nbf:now-5,exp:now+240});
+  return 'OIDC '+prefix+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,Buffer.from(prefix))).toString('base64url');
+ }
+ const endpoint='/api/runner/e2e-check',origin='https://game-dev-agent.28berat28.workers.dev';
+ const diagnostic=await sign('e2e-recovered.yml',control,origin+endpoint),report=await sign('develop.yml',rid,origin+'/api/report');
+ const call=(action,auth=diagnostic,extra={},settings=env)=>worker.fetch(new Request('https://unit.test'+endpoint,{method:'POST',headers:{Authorization:auth},body:JSON.stringify({run_id:control,action,...extra})}),settings);
+ const original=crypto.randomUUID();sql.prepare("INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,?,'verified')").run(original,'user saved task','godot');
+ let nDispatch=0,blocking=true,completed=false;
+ const buildRun={id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'},status:'completed',conclusion:'success',run_attempt:1};
+ const sourceRun={...buildRun,id:Number(source),display_title:'Oyun geliştir'};
+ const stages={jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'},{name:'report',conclusion:'success'},{name:'release',conclusion:'skipped'}]};
+ const archive={id:4321,name:'verified-game-build',expired:false,size_in_bytes:6,workflow_run:{id:Number(rid)},digest:'sha256:'+'a'.repeat(64)};
+ t.mock.method(globalThis,'fetch',async(url,opts)=>{
+  if(url.endsWith('/.well-known/jwks'))return Response.json({keys:[{...jwk,kid:'e2e',alg:'RS256'}]});
+  if(url===ghRepo+'/actions/runs/'+source)return Response.json(sourceRun);
+  if(url===ghRepo+'/actions/runs/'+source+'/jobs?per_page=50')return Response.json(stages);
+  if(url===ghRepo+'/actions/runs/'+source+'/artifacts?per_page=100')return Response.json({artifacts:[{name:'verified-game-build',expired:false,size_in_bytes:6}]});
+  if(url===ghRepo+'/actions/workflows/develop.yml/runs?per_page=20')return Response.json({workflow_runs:blocking?[{status:'in_progress'}]:[]});
+  if(url.endsWith('/dispatches')){nDispatch++;assert.deepEqual(JSON.parse(opts.body).inputs,{job_id:id,idea:'One-shot verified rebuild acceptance',engine:'godot',resume_run:source,resume_mode:'rebuild',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url===ghRepo+'/actions/workflows/develop.yml/runs?event=workflow_dispatch&per_page=50')return Response.json({workflow_runs:completed?[buildRun]:[]});
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json(buildRun);
+  if(url===ghRepo+'/actions/runs/'+rid+'/jobs?per_page=50')return Response.json(stages);
+  if(url===ghRepo+'/actions/runs/'+rid+'/artifacts?per_page=100')return Response.json({artifacts:[archive]});
+  if(url===ghRepo+'/actions/artifacts/4321')return Response.json(archive);
+  if(url===ghRepo+'/actions/artifacts/4321/zip')return new Response(null,{status:302,headers:{Location:'https://productionresultssa0.blob.core.windows.net/artifacts/fixture.zip?sig=fake'}});
+  if(url.startsWith('https://productionresultssa0.blob.core.windows.net/'))return new Response(Uint8Array.of(80,75,3,4,0,0),{headers:{'Content-Type':'application/zip','Content-Length':'6'}});
+  throw Error('unexpected '+url);
+ });
+ assert.equal((await call('start',diagnostic,{}, {...env,RUNNER_E2E_ENABLED:'0'})).status,503);
+ assert.equal((await call('start','Bearer test')).status,401);
+ assert.equal((await call('start',diagnostic,{artifact_id:'1'})).status,400);
+ assert.equal((await call('start',report)).status,401);
+ assert.equal((await call('start')).status,409);assert.equal(nDispatch,0);blocking=false;
+ const start=await call('start');assert.equal(start.status,200);assert.equal((await start.json()).dispatched,true);
+ assert.equal((await call('start')).status,200);assert.equal(nDispatch,1);
+ assert.deepEqual((await(await worker.fetch(req('/api/jobs'),env)).json()).jobs.map(r=>r.id),[original]);
+ assert.deepEqual(await(await worker.fetch(req('/api/summary'),env)).json(),{counts:[{status:'verified',count:1}]});
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env)).status,400);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/artifact-download'),env)).status,400);
+ completed=true;sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);
+ const state=await(await call('status')).json();assert.equal(state.status,'verified');assert.equal(state.report_auth,null);assert.equal(state.artifact_ready,false);assert.equal(state.run_id,rid);
+ assert.equal((await call('artifact')).status,409);
+ const reportBody={id,status:'verified',detail:'verified; private artifact only',run_url:uiRun+rid};
+ assert.equal((await worker.fetch(req('/api/report','POST',reportBody,'runner'),env)).status,401);
+ const actualReport=await worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:report},body:JSON.stringify(reportBody)}),env);
+ assert.deepEqual(await actualReport.json(),{updated:0});
+ const accepted=await(await call('status')).json();assert.equal(accepted.report_auth,'oidc');assert.equal(accepted.artifact_ready,true);assert.ok(accepted.event_count>0);
+ const result=await call('artifact');assert.equal(result.status,200);assert.equal(result.headers.get('X-GDA-Artifact-Sha256'),'a'.repeat(64));assert.equal((await result.arrayBuffer()).byteLength,6);
+ assert.equal(sql.prepare('SELECT idea FROM jobs WHERE id=?').get(original).idea,'user saved task');assert.equal(nDispatch,1);
+});

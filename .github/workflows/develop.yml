@@ -80,6 +80,7 @@ jobs:
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_MODE: ${{ inputs.resume_mode }}
           PUSH_BRANCH: ${{ inputs.push_branch }}
+          PUBLISH_APK: ${{ inputs.publish_apk }}
         run: |
           set -eu
           if [ "$RESUME_MODE" = continue ] || [ -z "$RESUME_RUN" ]; then
@@ -87,6 +88,9 @@ jobs:
           fi
           if [ -n "$RESUME_RUN" ]; then
             [[ "$RESUME_RUN" =~ ^[0-9]+$ ]]
+            if [ "$RESUME_MODE" = rebuild ] && [ -n "$JOB_ID" ]; then
+              [[ "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
+            fi
           elif [ "$RESUME_MODE" = continue ]; then
             echo "Continue requires an earlier run"; exit 1
           fi
@@ -129,6 +133,10 @@ jobs:
             echo "Old artifact lacks verified target provenance"; exit 1
           else
             echo "Legacy standalone artifact; full new verification required"
+            if [ "$ENGINE" = godot ]; then
+              (cd out/game && test -s game-arm64-debug.apk.sha256 &&
+                test "$(cut -d' ' -f1 game-arm64-debug.apk.sha256)" = "$(sha256sum game-arm64-debug.apk | cut -d' ' -f1)")
+            fi
           fi
       - name: Restore verified source onto pinned target
         if: inputs.resume_run != '' && inputs.repository != ''
@@ -211,6 +219,12 @@ jobs:
             args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
+      - name: Record private rebuild input snapshot
+        if: inputs.resume_run != '' && inputs.resume_mode == 'rebuild'
+        env:
+          RESUME_RUN: ${{ inputs.resume_run }}
+          RESTORE_VERIFIED: ${{ steps.restore_verified.outcome }}
+        run: python3 -m agent.provenance rebuild-input out/game "$ENGINE" "$RESUME_RUN" "$RESTORE_VERIFIED" > out/rebuild.json
       - name: Print bounded generation report
         if: failure()
         run: |
@@ -228,6 +242,7 @@ jobs:
             out/game-report.json
             out/game-report.pending.json
             out/target.json
+            out/rebuild.json
           retention-days: 3
   verify:
     needs: generate
@@ -251,11 +266,12 @@ jobs:
           ENGINE: ${{ inputs.engine || 'godot' }}
           RESUME_RUN: ${{ inputs.resume_run }}
           RESUME_MODE: ${{ inputs.resume_mode }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_API_KEY: ${{ (inputs.resume_run == '' || inputs.resume_mode == 'continue') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
         run: |
+          set -eu
           if [ "$ENGINE" = godot ]; then
             set -o pipefail
             mkdir -p diagnostics
@@ -272,7 +288,13 @@ jobs:
             git -C out/game config user.name "Game Dev Agent"
             git -C out/game add .
             git -C out/game commit -m "Generated source checkpoint"
-            for attempt in 0 1 2 3; do
+            attempts=(0 1 2 3)
+            if [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; then
+              attempts=(0)
+              test -z "$OPENROUTER_API_KEY"
+              echo "Private recovery: no provider credentials, one build attempt, no AI generation."
+            fi
+            for attempt in "${attempts[@]}"; do
               candidate="out/build-$attempt"
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
@@ -309,6 +331,7 @@ jobs:
           set -eu
           args=()
           if [ -f out/target.json ]; then args+=(--target out/target.json); fi
+          if [ -f out/rebuild.json ]; then args+=(--rebuild out/rebuild.json); fi
           python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
           python -m agent.provenance check out/game "$ENGINE"
       - uses: actions/upload-artifact@v4

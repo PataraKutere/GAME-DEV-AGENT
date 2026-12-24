@@ -16,7 +16,7 @@ import org.json.JSONObject;
 
 public class JobNotifications extends JobService {
  private volatile JobParameters active;
- private static final String CHANNEL="gda_jobs";
+ static final String CHANNEL="gda_jobs";
  @Override public boolean onStartJob(JobParameters p){
   active=p;new Thread(()->{String polledToken=null;try{
    SharedPreferences prefs=AgentSession.preferences(this);if(!prefs.getBoolean("notify",false))return;
@@ -29,8 +29,7 @@ public class JobNotifications extends JobService {
    }
    synchronized(AgentSession.class){
     if(active!=p||!prefs.getBoolean("notify",false)||!token.equals(AgentSession.load(this)))return;
-    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return;
-    NotificationManager manager=getSystemService(NotificationManager.class);if(manager==null||(Build.VERSION.SDK_INT>=24&&!manager.areNotificationsEnabled()))return;
+    NotificationManager manager=getSystemService(NotificationManager.class);if(!AgentSession.notificationDeliveryEnabled(this,manager))return;
     String last=prefs.getString("seen",null);JSONObject before=last==null?new JSONObject():new JSONObject(last),now=AgentSession.snapshot(jobs);int changes=0;
     java.util.Iterator<String> ids=now.keys();while(ids.hasNext()){String id=ids.next();if(last!=null&&NativePolicy.changed(before.optString(id),now.optString(id)))changes++;}
     if(!prefs.edit().putString("seen",now.toString()).commit())return;
@@ -39,7 +38,7 @@ public class JobNotifications extends JobService {
   }catch(AgentSession.AuthException e){synchronized(AgentSession.class){try{if(active==p&&polledToken!=null&&polledToken.equals(AgentSession.load(this)))AgentSession.disableNotifications(this);}catch(Exception ignored){}}}catch(Exception ignored){}finally{if(active==p){active=null;jobFinished(p,false);}}},"gda-job-check").start();return true;
  }
  private void notifyUpdate(int count){
-  NotificationManager manager=getSystemService(NotificationManager.class);if(manager==null||(Build.VERSION.SDK_INT>=24&&!manager.areNotificationsEnabled()))return;
+  NotificationManager manager=getSystemService(NotificationManager.class);if(!AgentSession.notificationDeliveryEnabled(this,manager))return;
   if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Görev sonuçları",NotificationManager.IMPORTANCE_DEFAULT));
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).setAction(MainActivity.ACTION_RESULTS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   Notification.Builder builder=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);

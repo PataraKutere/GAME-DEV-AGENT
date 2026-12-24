@@ -91,7 +91,10 @@ public class MainActivity extends Activity {
     if(destroyed||attempt!=generation)return;
     authenticating=false;
     if(!restoring){AgentSession.clear(this);if(remember){try{AgentSession.save(this,token);}catch(Exception e){status.setText("Güvenli saklama başarısız; yalnız bu oturumda kullanılacak.");session=token;fillPanel();if(showResultsOnLogin){showResultsOnLogin=false;showResults();}return;}}}
-    session=token;status.setText("Giriş doğrulandı");fillPanel();if(showResultsOnLogin){showResultsOnLogin=false;showResults();}
+    session=token;
+    boolean notificationsWanted=AgentSession.preferences(this).getBoolean("notify",false);
+    boolean scheduled=!notificationsWanted||AgentSession.restoreNotificationSchedule(this);
+    status.setText(scheduled?"Giriş doğrulandı":"Giriş doğrulandı; bildirim zamanlaması kurulamadı");fillPanel();if(showResultsOnLogin){showResultsOnLogin=false;showResults();}
    });}catch(AgentSession.AuthException e){runOnUiThread(()->{if(destroyed||attempt!=generation)return;logout();status.setText("Anahtar geçersiz. Yeniden giriş yapın.");});}
    catch(Exception e){runOnUiThread(()->{if(destroyed||attempt!=generation)return;authenticating=false;status.setText("Bağlantı kurulamadı. Uygulamaya dönünce tekrar denenebilir.");});}
   });
@@ -139,7 +142,7 @@ public class MainActivity extends Activity {
   if(AgentSession.preferences(this).getBoolean("notify",false)){AgentSession.disableNotifications(this);status.setText("Bildirimler kapatıldı");return;}
   try{if(session==null||!session.equals(AgentSession.load(this))){status.setText("Bildirim için güvenli otomatik giriş açık olmalı.");return;}}catch(Exception e){status.setText("Önce yeniden giriş yapın.");return;}
   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGeneration=generation;requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_REQUEST);return;}
-  android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(Build.VERSION.SDK_INT>=24&&nm!=null&&!nm.areNotificationsEnabled()){status.setText("Android bildirimleri kapalı. Uygulama ayarlarından açabilirsiniz.");return;}
+  android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(!AgentSession.notificationDeliveryEnabled(this,nm)){status.setText("Android bildirimleri veya görev sonuçları kanalı kapalı. Uygulama ayarlarından açabilirsiniz.");return;}
   startNotifications();
  }
  private void startNotifications(){

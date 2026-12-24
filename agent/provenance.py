@@ -67,11 +67,26 @@ def target_meta(root, repository, branch):
         raise ValueError("Invalid source base commit")
     return {"repository": repository, "branch": branch, "base_sha": base}
 
-def write_receipt(root, engine, target=None):
+def rebuild_input(root, engine, run, verified):
+    if engine not in ("godot", "canvas", "three") or not re.fullmatch(r"[0-9]+", run):
+        raise ValueError("Invalid rebuild input")
+    return {"source_run":run, "source_artifact":"verified-game-build" if verified == "success" else "generated-source",
+            "engine":engine, "sources":snapshot(root)}
+
+def validate_rebuild(root, data, engine):
+    if data.get("engine") != engine or data.get("sources") != snapshot(root):
+        raise ValueError("No-AI rebuild changed restored source")
+    if not re.fullmatch(r"[0-9]+", str(data.get("source_run",""))) or data.get("source_artifact") not in ("verified-game-build","generated-source"):
+        raise ValueError("Invalid rebuild lineage")
+    return {"source_run":data["source_run"],"source_artifact":data["source_artifact"],"mode":"rebuild","source_unchanged":True}
+
+def write_receipt(root, engine, target=None, rebuild=None):
     if engine not in ("godot", "canvas", "three"):
         raise ValueError("Unknown engine")
     receipt = {"schema": 1, "engine": engine, "target": target, "sources": snapshot(root),
                "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None}
+    if rebuild is not None:
+        receipt["rebuild"] = validate_rebuild(root,rebuild,engine)
     signing = root / "game-arm64-debug.apk.signing.json"
     if engine == "godot" and signing.is_file():
         meta = json.loads(signing.read_text())
@@ -144,11 +159,19 @@ def main():
             arg.add_argument("repository"); arg.add_argument("branch")
         if name == "receipt":
             arg.add_argument("--target", type=Path)
+            arg.add_argument("--rebuild", type=Path)
         if name == "restore":
             arg.add_argument("destination", type=Path)
+    rebuild = sub.add_parser("rebuild-input")
+    rebuild.add_argument("root",type=Path); rebuild.add_argument("engine")
+    rebuild.add_argument("run"); rebuild.add_argument("verified")
     a = parser.parse_args()
+    if a.command == "rebuild-input":
+        print(json.dumps(rebuild_input(a.root,a.engine,a.run,a.verified),sort_keys=True))
+        return
     if a.command == "receipt":
-        data = write_receipt(a.root,a.engine,json.loads(a.target.read_text()) if a.target else None)
+        data = write_receipt(a.root,a.engine,json.loads(a.target.read_text()) if a.target else None,
+                             json.loads(a.rebuild.read_text()) if a.rebuild else None)
     elif a.command == "check":
         data = verify_receipt(a.root,a.engine)
     elif a.command == "restore":

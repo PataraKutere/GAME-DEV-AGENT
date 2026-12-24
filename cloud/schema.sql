@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS jobs (
  progress_json TEXT,
  diagnostics_url TEXT,
  parent_job_id TEXT,
- resume_mode TEXT
+ resume_mode TEXT,
+ diagnostic INTEGER NOT NULL DEFAULT 0 CHECK(diagnostic IN (0,1)),
+ diagnostic_report_auth TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (

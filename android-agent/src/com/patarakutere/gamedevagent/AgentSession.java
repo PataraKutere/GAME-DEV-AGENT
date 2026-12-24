@@ -50,8 +50,29 @@ final class AgentSession {
  static synchronized void clear(Context c){disableNotifications(c);preferences(c).edit().clear().commit();try{KeyStore s=KeyStore.getInstance("AndroidKeyStore");s.load(null);s.deleteEntry(ALIAS);}catch(Exception ignored){}}
  static synchronized boolean enableNotifications(Context c,JSONArray baseline)throws Exception{
   if(!preferences(c).edit().putBoolean("notify",true).putString("seen",snapshot(baseline).toString()).commit())return false;
-  JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-  if(scheduler==null||scheduler.schedule(new JobInfo.Builder(JOB_ID,new ComponentName(c,JobNotifications.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())!=JobScheduler.RESULT_SUCCESS){disableNotifications(c);return false;}return true;
+  if(!restoreNotificationSchedule(c)){disableNotifications(c);return false;}return true;
+ }
+ // Reconcile an opted-in schedule after package update/process restart without erasing its seen baseline.
+ // Never recreate a schedule for a logged-out or opted-out device.
+ static synchronized boolean restoreNotificationSchedule(Context c){
+  if(!preferences(c).getBoolean("notify",false))return false;
+  try{
+   if(load(c)==null)return false;
+   JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+   if(scheduler==null)return false;
+   for(JobInfo job:scheduler.getAllPendingJobs())if(job.getId()==JOB_ID)return true;
+   return scheduler.schedule(new JobInfo.Builder(JOB_ID,new ComponentName(c,JobNotifications.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())==JobScheduler.RESULT_SUCCESS;
+  }catch(Exception e){return false;}
+ }
+ static boolean notificationDeliveryEnabled(Context c,android.app.NotificationManager manager){
+  if(manager==null)return false;
+  if(android.os.Build.VERSION.SDK_INT>=33&&c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false;
+  if(android.os.Build.VERSION.SDK_INT>=24&&!manager.areNotificationsEnabled())return false;
+  if(android.os.Build.VERSION.SDK_INT>=26){
+   android.app.NotificationChannel channel=manager.getNotificationChannel(JobNotifications.CHANNEL);
+   if(channel!=null&&channel.getImportance()==android.app.NotificationManager.IMPORTANCE_NONE)return false;
+  }
+  return true;
  }
  static synchronized void disableNotifications(Context c){preferences(c).edit().putBoolean("notify",false).remove("seen").commit();JobScheduler js=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);if(js!=null)js.cancel(JOB_ID);android.app.NotificationManager nm=c.getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel(8001);}
  static JSONObject snapshot(JSONArray jobs)throws Exception{

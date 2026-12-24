@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from agent.provenance import copy_scoped, verify_receipt, write_receipt, restore_target, snapshot
+from agent.provenance import copy_scoped, verify_receipt, write_receipt, restore_target, snapshot, rebuild_input
 
 class SourceProvenanceTests(unittest.TestCase):
     def setUp(self):
@@ -37,6 +37,16 @@ class SourceProvenanceTests(unittest.TestCase):
         signing.write_text(json.dumps(meta))
         with self.assertRaisesRegex(ValueError,"signing metadata"):
             verify_receipt(self.new,"godot")
+    def test_rebuild_proves_source_unchanged(self):
+        prior=rebuild_input(self.new,"godot","51523132293","success")
+        self.assertEqual(prior["source_artifact"],"verified-game-build")
+        (self.new/"game-arm64-debug.apk").write_bytes(b"fresh")
+        receipt=write_receipt(self.new,"godot",rebuild=prior)
+        self.assertEqual(receipt["rebuild"],{"source_run":"51523132293","source_artifact":"verified-game-build","mode":"rebuild","source_unchanged":True})
+        verify_receipt(self.new,"godot")
+        (self.new/"src/main.gd").write_text("modified")
+        with self.assertRaisesRegex(ValueError,"changed restored source"):
+            write_receipt(self.new,"godot",rebuild=prior)
     def test_scoped_copy_with_deletion(self):
         (self.new/"src/main.gd").unlink()
         (self.new/"src/add.gd").write_text("new")

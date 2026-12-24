@@ -58,3 +58,12 @@ test('artifact probe credential is scoped to one read-only workflow and distingu
  assert.equal(await verifyDiagnosticOidc(signed,'123',jwks,now),false);
  assert.equal(await verifyArtifactProbeOidc(await sign({...probe,ref:'refs/heads/dev'}),'123',jwks,now),false);
 });
+
+test('one-shot e2e token cannot authorize any other Runner operation',async()=>{
+ const {verifyE2eOidc,verifyArtifactProbeOidc,verifyDiagnosticOidc,e2eAudience}=await import('../cloud/github-auth.mjs');
+ const e2e={...good,aud:e2eAudience,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/e2e-recovered.yml@refs/heads/main',event_name:'push'};
+ const signed=await sign(e2e);
+ assert.equal(await verifyE2eOidc(signed,'123',jwks,now),true);
+ for(const other of [verifyRunnerOidc,verifyArtifactProbeOidc,verifyDiagnosticOidc])assert.equal(await other(signed,'123',jwks,now),false);
+ assert.equal(await verifyE2eOidc(await sign({...e2e,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/runner-check.yml@refs/heads/main'}),'123',jwks,now),false);
+});

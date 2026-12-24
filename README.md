@@ -52,3 +52,8 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 - Android Agent APK'yı özel önbelleğe akışla alır, ZIP üye adlarını ve boyutlarını sınırlar, APK SHA-256 ve sertifikasını kontrol eder, önceki kurulu paket ile karşılaştırır ve yükleme için açık kullanıcı onayı bekler. Doğrudan herkese açık yayın zorunlu değildir. Geçici imza üretim imzası değildir.
 - CI, önceki doğrulanmış ve AI kullanılmadan kurtarılan gerçek APK arşivini ayrı kısa ömürlü OIDC kimliğiyle Worker üzerinden indirerek bütünlüğünü sınar. Bu kimlik oyun üretemez ve görev kaydı değiştiremez.
 - Yeni bağımsız Android oyunlarına benzersiz paket kimliği verilir; doğrulanmış kaynaktan yeni sürüm oluştururken mevcut paket korunur ve sürüm kodu artırılır. Eski debug anahtarlar yeni sürümün güncelleme uyumluluğunu garanti etmez. Kalıcı yayın imzası için kullanıcıya ait mevcut/pinlenmiş anahtarın yapılandırılması gerekir.
+
+## Tek seferlik gerçek uçtan uca doğrulama
+- Ayrı `e2e-recovered.yml` kabul işi, yalnız kısa ömürlü özel OIDC kimliği ve `RUNNER_E2E_ENABLED=1` sunucu ayarı ile sabit tanı kaydını başlatabilir.
+- Kaynak, önceki başarılı 51523132293 çalışmasının onarılmış oyunudur. Mod `rebuild`: AI oluşturma/onarım çağrısı, yeni demo, herkese açık APK yayını ve oyun deposuna push yoktur.
+- Tanı kaydı gündelik görev listesi, proje geçmişi ve bildirimlerden ayrıdır; aynı kayıt ikinci kez gönderilmez. Gerçek workflow, callback ve D1 durumu, ardından özel arşiv SHA256 doğrulaması ölçülür. Kabul bitince ayar kapatılır. Fiziksel Android kurulumu bunun dışında ayrı bir testtir.

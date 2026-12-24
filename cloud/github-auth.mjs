@@ -6,6 +6,7 @@ export const issuer='https://token.actions.githubusercontent.com';
 export const audience='https://game-dev-agent.28berat28.workers.dev/api/report';
 export const diagnosticAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/oidc-check';
 export const artifactAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/artifact-check';
+export const e2eAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/e2e-check';
 const utf8=new TextEncoder(), decoder=new TextDecoder();
 const rsa={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
 const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -80,4 +81,9 @@ export function verifyDiagnosticOidc(token,run,fetcher=fetch,now=Math.floor(Date
 
 export function verifyArtifactProbeOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
  return verifyActionsOidc(token,run,{audience:artifactAudience,events:['push','workflow_dispatch'],workflow:'runner-check.yml'},fetcher,now);
+}
+
+// Dedicated one-shot acceptance workflow only. The route is disabled after the test.
+export function verifyE2eOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+ return verifyActionsOidc(token,run,{audience:e2eAudience,events:['push','workflow_dispatch'],workflow:'e2e-recovered.yml'},fetcher,now);
 }
