@@ -6,7 +6,7 @@ import {panel} from '../cloud/panel.mjs';
 const script=panel.split('<script type="module">')[1].split('</script>')[0];
 test('console preserves native controls and valid embedded JS',()=>{
  assert.doesNotThrow(()=>new vm.Script(script));
- for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion','newTask','createTask','overview','productWork','activeStage','latestApkRows','technicalDetails','qualityDetails']){
+ for(const id of ['token','refresh','rememberLogin','panelLogout','submit','engine','idea','project','providerHint','checkQuota','jobFilter','activeTab','completedTab','activeCount','doneCount','archiveTabCount','taskCurrent','archiveFilter','archiveJobs','archiveDetails','archiveCount','archiveLink','metrics','qualityMetrics','qualitySample','liveVersion','newTask','createTask','overview','productWork','activeStage','latestApkRows','technicalDetails','qualityDetails']){
   assert.equal(panel.match(new RegExp('id="'+id+'"','g'))?.length,1,id);
  }
  assert.match(panel,/name="viewport"/);
@@ -93,8 +93,16 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.ok(all(ids.jobs).some(n=>n.textContent==='1 / 4 kod adımı statik kontrolden geçti (oynanış değil)'));
  assert.ok(all(ids.jobs).some(n=>n.textContent==='Real code edit · Deneme 2'));
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
- assert.equal(ids.jobs.children.length,3);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Repair task'));assert.equal(ids.archiveCount.textContent,'1 kayıt');
+ assert.equal(ids.jobs.children.length,2);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Repair task'));assert.equal(ids.archiveCount.textContent,'1 kayıt');
  assert.equal(ids.completedCount.textContent,'1 doğrulanmış kaynak');
+ assert.equal(ids.activeCount.textContent,'2');assert.equal(ids.doneCount.textContent,'1');assert.equal(ids.archiveTabCount.textContent,'1');
+ assert.equal(ids.jobArchive.hidden,true);assert.equal(ids.activeTab.attributes['aria-pressed'],'true');
+ ids.completedTab.onclick();assert.equal(ids.completedTab.attributes['aria-pressed'],'true');assert.equal(ids.jobs.children.length,1);assert.ok(all(ids.jobs).some(n=>n.textContent==='Verified standalone game'));assert.equal(ids.activeFilters.hidden,true);
+ await ids.refresh.onclick();assert.equal(ids.completedTab.attributes['aria-pressed'],'true');assert.ok(!all(ids.jobs).some(n=>n.textContent==='Actual task'));
+ assert.ok(!all(ids.jobs).some(n=>n.textContent==='APK indir'));verifiedJob.gate_verified=true;
+ await ids.refresh.onclick();assert.ok(all(ids.jobs).some(n=>n.textContent==='APK indir'));verifiedJob.gate_verified=false;
+ ids.activeTab.onclick();assert.equal(ids.jobs.children.length,2);
+
  ids.publish.checked=true;ids.autoResume.checked=true;ids.idea.value='Preserve unsent draft';
  const pick=all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et');assert.ok(pick);pick.onclick();
  assert.equal(ids.idea.value,'Preserve unsent draft');assert.equal(ids.publish.checked,true);assert.equal(ids.project.disabled,true);assert.equal(ids.projectField.hidden,true);
@@ -116,7 +124,7 @@ test('console renders actual progress/version and sends only explicit repair and
  await resume.onclick();assert.ok(requests.find(r=>r.path.endsWith('/resume-quota')&&r.opts.method==='POST'));
  ids.jobFilter.value='running';ids.jobFilter.onchange();const cancel=all(ids.jobs).find(n=>n.textContent==='Görevi iptal et');assert.ok(cancel);await cancel.onclick();
  assert.ok(requests.find(r=>r.path.endsWith('/cancel')&&r.opts.method==='POST'));assert.match(ids.message.textContent,/GitHub sonucu bekleniyor/);
- ids.jobFilter.value='';ids.jobFilter.onchange();ids.archiveFilter.value='cancel_requested';ids.archiveFilter.onchange();assert.equal(ids.jobs.children.length,2);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Actual task'));assert.ok(all(ids.archiveJobs).some(n=>n.textContent==='Actual task'));assert.ok(!all(ids.archiveJobs).some(n=>n.textContent==='Görevi iptal et'));
+ ids.jobFilter.value='';ids.jobFilter.onchange();ids.archiveFilter.value='cancel_requested';ids.archiveFilter.onchange();assert.equal(ids.jobs.children.length,1);assert.equal(ids.archiveJobs.children.length,1);assert.ok(!all(ids.jobs).some(n=>n.textContent==='Actual task'));assert.ok(all(ids.archiveJobs).some(n=>n.textContent==='Actual task'));assert.ok(!all(ids.archiveJobs).some(n=>n.textContent==='Görevi iptal et'));
  ids.engine.value='godot';ids.project.value='';ids.idea.value='A new bounded task';await ids.submit.onclick();
  assert.match(ids.message.textContent,/uncertain dispatch/);await ids.submit.onclick();
  const creations=requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST');

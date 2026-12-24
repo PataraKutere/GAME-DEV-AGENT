@@ -78,25 +78,37 @@ try{
  if(await page.locator('#jobs article').filter({hasText:'Fixture: engine source verification'}).count()||await page.locator('#archiveJobs').isVisible())throw Error('Failure leaked into main list or default archive is open');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: unlinked cancellation pending'}).count())throw Error('Unconfirmed cancellation remained in main tasks');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: old quota parent'}).count())throw Error('Superseded quota remained active');
+ if(!await page.locator('#taskList').isVisible()||!await page.locator('#activeTab').isVisible()||await page.locator('#jobs').getByRole('heading',{name:'Fixture: completed game source'}).count())throw Error('Primary task tabs missing or active/completed mixed');
+ await page.locator('#completedTab').click();
+ await page.locator('#jobs').getByRole('heading',{name:'Fixture: completed game source'}).waitFor({state:'visible'});
+ if(await page.locator('#jobs').getByRole('heading',{name:'Fixture: queued cancellable task'}).count())throw Error('Active task leaked into completed');
+ await page.locator('#refresh').click();
+ await page.waitForFunction(()=>document.getElementById('completedTab').getAttribute('aria-pressed')==='true');
+ if(!await page.locator('#jobs').getByRole('button',{name:'APK indir'}).isVisible())throw Error('Completed game lost direct APK action');
+ await page.locator('#activeTab').click();
+ await page.locator('#jobs').getByRole('heading',{name:'Fixture: queued cancellable task'}).waitFor({state:'visible'});
  await page.locator('#archiveLink').click();
  await page.locator('#archiveFilter').selectOption('continued');
  const old=page.locator('#archiveJobs article').filter({hasText:'Fixture: old quota parent'});
  await old.getByText('Devam edilmiş eski kayıt',{exact:true}).waitFor();
+ await old.getByText('Ayrıntılar ve görev araçları',{exact:true}).click();
  await old.getByText('Bu eski çalışma tamamlanmadı; devam kaydına geçildi.',{exact:true}).waitFor();
  if(await old.locator('progress').count())throw Error('Old failed quota parent showed a full success-like progress bar');
  if(await old.getByRole('button',{name:'Kaldığı görevden devam et (ücretsiz)'}).count())throw Error('Duplicate continue control exposed');
  await page.locator('#archiveFilter').selectOption('cancel_requested');
- await page.locator('#archiveJobs').getByText('Fixture: unlinked cancellation pending',{exact:true}).filter({visible:true}).waitFor();
+ await page.locator('#archiveJobs').getByRole('heading',{name:'Fixture: unlinked cancellation pending',exact:true}).waitFor();
  await page.locator('#archiveJobs').getByText('İptal bekleniyor',{exact:true}).waitFor();
  if(await page.locator('#archiveJobs').getByRole('button',{name:'Görevi iptal et'}).count())throw Error('Pending cancellation could be repeated');
  await page.locator('#archiveFilter').selectOption('');
- await page.locator('#archiveJobs').getByText('Fixture: engine source verification',{exact:true}).filter({visible:true}).waitFor();
+ await page.locator('#archiveJobs').getByRole('heading',{name:'Fixture: engine source verification',exact:true}).waitFor();
  const failedGen=page.locator('#archiveJobs article').filter({hasText:'Fixture: failed generation'});
  await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
  console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
  await page.locator('#sourceLibrary>summary').click();await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
  await page.locator('#completedRows').getByText('Mekanik: 1 başarılı · 0 başarısız · 1 belirsiz').waitFor();
+ await page.locator('#completedTab').click();
  const verified=page.locator('#jobs article').filter({hasText:'Fixture: completed game source'});
+ await verified.getByText('Ayrıntılar ve görev araçları',{exact:true}).click();
  await verified.getByText('Ölçülen test sonuçları',{exact:true}).click();
  await verified.getByText('Önce: 0 · Sonra: 1',{exact:true}).waitFor();
  await verified.getByText('2. Victory',{exact:true}).waitFor();
@@ -114,7 +126,9 @@ try{
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Selecting a completed project created a job');
  await page.locator('#cancelResume').click();
  if(await page.locator('#resumeBox').isVisible()||await page.locator('#engine').isDisabled())throw Error('Source selection could not be cleared');
+ await page.locator('#activeTab').click();
  const queued=page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'});
+ await queued.getByText('Ayrıntılar ve görev araçları',{exact:true}).click();
  await queued.getByRole('button',{name:'Otomatik devamı kapat'}).click();
  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('Otomatik devam kapatıldı'));
  const stopped=sql.prepare('SELECT status,auto_resume_budget FROM jobs WHERE id=?').get(queuedId);
@@ -126,23 +140,35 @@ try{
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Cancellation created a job');
  await page.waitForFunction(()=>document.getElementById('archiveCount').textContent==='5 kayıt');
  if(await page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'}).count())throw Error('Cancelled task remained in working list');
+ await page.locator('#archiveLink').click();
  await page.locator('#archiveFilter').selectOption('cancelled');
- await page.locator('#archiveJobs').getByText('Fixture: queued cancellable task',{exact:true}).filter({visible:true}).waitFor();
+ await page.locator('#archiveJobs').getByRole('heading',{name:'Fixture: queued cancellable task',exact:true}).waitFor();
  if(await page.locator('#archiveJobs').getByText('Fixture: failed generation').count())throw Error('Archive filter not applied');
  await page.locator('#archiveFilter').selectOption('');
- await page.locator('#archiveDetails summary').first().click();
+ await page.locator('#completedTab').click();
  if(await page.locator('#archiveJobs').isVisible())throw Error('Archive did not close');
  console.log('PASS real Chromium separates failures/cancellations, filters archive, preserves recovery and completed project controls');
-
- await page.locator('#newTask').click();if(await page.locator('#idea').isVisible())throw Error('Task composer remained visible');
+ await page.reload();
+ await page.waitForFunction(()=>document.getElementById('completedTab').getAttribute('aria-pressed')==='true');
+ await page.locator('#jobs').getByRole('heading',{name:'Fixture: completed game source'}).waitFor({state:'visible'});
  await page.locator('#technicalDetails>summary').click();
- if(await page.locator('#qualityMetrics').isVisible()||await page.locator('#jobs').isVisible())throw Error('Technical accordion did not collapse');
+ console.log('PASS no active jobs defaults to completed results after reload');
+
+ if(await page.locator('#idea').isVisible())await page.locator('#newTask').click();if(await page.locator('#idea').isVisible())throw Error('Task composer remained visible');
+ await page.locator('#technicalDetails>summary').click();
+ if(await page.locator('#qualityMetrics').isVisible()||!await page.locator('#jobs').isVisible())throw Error('Technical accordion hid the primary task list or exposed diagnostics');
  mkdirSync('out/panel-screens',{recursive:true});
  for(const width of [320,390,1280]){
   await page.setViewportSize({width,height:900});
-  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,buttons:[...document.querySelectorAll('button')].filter(el=>el.getBoundingClientRect().height>0).map(el=>Math.round(el.getBoundingClientRect().height)),order:['overview','productWork','technicalDetails'].map(id=>document.getElementById(id).getBoundingClientRect().top)}));
+  const geometry=await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>window.innerWidth+1,buttons:[...document.querySelectorAll('button')].filter(el=>el.getBoundingClientRect().height>0).map(el=>Math.round(el.getBoundingClientRect().height)),order:['overview','productWork','taskList','technicalDetails'].map(id=>document.getElementById(id).getBoundingClientRect().top)}));
   if(geometry.overflow||geometry.buttons.some(h=>h<48)||geometry.order.some((v,i)=>i&&v<=geometry.order[i-1]))throw Error('Product layout overflow, tiny control or invalid block order at '+width+': '+JSON.stringify(geometry));
   if(width!==320)await page.screenshot({path:'out/panel-screens/panel-'+width+'.png',fullPage:true});
+  for(const tab of ['activeTab','archiveLink']){
+   await page.locator('#'+tab).click();
+   if(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1))throw Error('Task category overflow '+tab+' at '+width);
+   if(width===390)await page.screenshot({path:'out/panel-screens/'+tab+'-390.png',fullPage:true});
+  }
+  await page.locator('#completedTab').click();
  }
  await page.evaluate(()=>document.documentElement.classList.add('gda-native'));
  if(await page.locator('header').isVisible()||await page.locator('footer').isVisible()||await page.locator('#loginBox').isVisible()||await page.locator('#rememberedBox').isVisible()||!await page.locator('#refresh').isVisible()||!await page.locator('#newTask').isVisible())throw Error('Embedded UI duplicates chrome or hides useful refresh');
