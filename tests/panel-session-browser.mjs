@@ -28,6 +28,7 @@ try{
  await page.getByText('Fixture: engine source verification',{exact:false}).first().waitFor();
  await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
  await page.locator('#idea').fill('Keep draft, improve menu and controls');
+ await page.getByText('Kaynak ve yayın seçenekleri',{exact:true}).click();
  await page.locator('#publish').check();
  const beforeJobs=sql.prepare('SELECT COUNT(*) n FROM jobs').get().n;
  await page.locator('#completedRows').getByRole('button',{name:'Geliştirmeye devam et'}).click();
