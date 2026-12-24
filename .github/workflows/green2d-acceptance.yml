@@ -1,4 +1,5 @@
 name: DemirGame one-shot green APK
+# Acceptance includes the real packaged level JSON.
 on:
   push:
     branches: [main]

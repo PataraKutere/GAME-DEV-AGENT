@@ -188,6 +188,12 @@ print("APK manifest package and launcher verified")
 PYMANIFEST
 cert="$(python3 "$script_dir/apk-signing-cert.py" "$tmp/signing.txt")"
 mv "$tmp/signed.apk" "$apk"
+# The model-selected level must actually ship, not only exist in source.
+if [[ -f "$project/demirgame-profile.json" ]]; then
+    unzip -p "$apk" assets/src/level.json > "$tmp/exported-level.json"
+    cmp "$project/src/level.json" "$tmp/exported-level.json"
+    echo "PASS locked level parameters included byte-for-byte in signed Android APK"
+fi
 (cd "$project" && sha256sum game-arm64-debug.apk > game-arm64-debug.apk.sha256)
 # A fresh Actions debug key cannot be assumed update-compatible with previous APKs.
 python3 - "$cert" "$apk.signing.json" "$apk.sha256" "$tmp/identity.json" "$source_apk_sha256" <<'PYSIGN'
