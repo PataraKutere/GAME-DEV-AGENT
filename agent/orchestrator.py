@@ -353,7 +353,7 @@ def main():
     else:
         if root.exists(): raise SystemExit("Output already exists")
         shutil.copytree(Path(__file__).resolve().parents[1]/"templates"/a.engine,root)
-        git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","Game Dev Agent")
+        git(root,"init");git(root,"config","user.email","agent@localhost");git(root,"config","user.name","DemirGame")
         git(root,"add",".");git(root,"commit","-m","Initial engine template")
     from .quota_checkpoint import mission, restore
     report=root.parent/(root.name+"-report.json")

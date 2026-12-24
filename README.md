@@ -1,4 +1,8 @@
-# GAME DEV AGENT v0.1.0 — cloud-first MVP
+# DemirGame — bulut tabanlı oyun geliştirme ajanı
+
+Güncel marka **DemirGame**. Kullanıcının Türkçe doğal dil talimatından gerçek kaynak, bağımsız doğrulama ve Android APK üretmeyi hedefler. Cloudflare Worker/D1 ve GitHub Actions mevcut altyapıdır. Ücretli hizmet veya otomatik demo üretimi etkinleştirilmez. Teknik uyumluluk için eski GitHub depo yolu, Worker adresleri, Android paket kimliği ve güvenli oturum tanımlayıcıları korunur. Gerçek karmaşık oyun üretiminin bütünleşik başarı kanıtı hâlâ bekleniyor.
+
+## v0.1.0 tarihsel başlangıç notları
 
 Bu sürüm, gerçek AI sağlayıcı adaptörleri, sınırlı plan/bağlam/patch motoru, statik doğrulama ve geri alma döngüsü içerir. Canlı AI yanıtıyla uçtan uca çalıştırma ve gerçek APK henüz doğrulanmamıştır. Her AI görevi için yeni bir oyun şablonu açılır. Mevcut oyunlarda oturumlar arası devam etme henüz yoktur.
 

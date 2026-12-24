@@ -24,7 +24,7 @@ def validate(root,engine,idea,jobs):
     # Reconstruct exactly the Git tree, not just the filenames. No provider is used.
     game=root/"game"
     def git(*args):subprocess.run(["git","-C",str(game),*args],check=True,capture_output=True)
-    git("init","-q");git("config","user.name","Game Dev Agent");git("config","user.email","agent@localhost");git("add",".");git("commit","-qm","Restore exact failed-generation checkpoint")
+    git("init","-q");git("config","user.name","DemirGame");git("config","user.email","agent@localhost");git("add",".");git("commit","-qm","Restore exact failed-generation checkpoint")
     restore(game,engine,idea)
     return True
 

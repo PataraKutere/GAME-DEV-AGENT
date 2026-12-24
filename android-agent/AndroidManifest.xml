@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.patarakutere.gamedevagent" android:versionCode="8" android:versionName="0.1.7">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.patarakutere.gamedevagent" android:versionCode="9" android:versionName="0.1.8">
 <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="35"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
@@ -6,7 +6,7 @@
 <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
 <!-- Only launcher-visible packages, needed for generated game update signature/version checks. -->
 <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
-<application android:label="Game Dev Agent" android:usesCleartextTraffic="false" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
+<application android:label="DemirGame" android:usesCleartextTraffic="false" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
 <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
 <service android:name=".JobNotifications" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
 <provider android:name=".VerifiedApkProvider" android:authorities="com.patarakutere.gamedevagent.verifiedapk" android:exported="false" android:grantUriPermissions="true"/>

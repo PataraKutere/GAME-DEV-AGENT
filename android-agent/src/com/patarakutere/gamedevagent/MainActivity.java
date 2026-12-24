@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
   getWindow().setStatusBarColor(SURFACE);getWindow().setNavigationBarColor(BASE_COLOR);
   LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);header.setPadding(dp(14),dp(6),dp(10),dp(8));header.setBackgroundColor(SURFACE);
   LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);
-  TextView title=new TextView(this);title.setText("Game Dev Agent");title.setTextColor(TEXT);title.setTextSize(19);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+  TextView title=new TextView(this);title.setText("DemirGame");title.setTextColor(TEXT);title.setTextSize(19);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
   bar.addView(title,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
   resultsButton=toolButton("APK'lar",true);resultsButton.setContentDescription("Doğrulanmış APK sonuçları");resultsButton.setOnClickListener(v->{if(pendingApk!=null&&pendingApk.file.isFile())offerInstall(pendingApk);else showResults();});
   settingsButton=toolButton("⋮",false);settingsButton.setContentDescription("Uygulama ayarları ve çıkış");settingsButton.setOnClickListener(v->showSettings());settingsButton.setTextSize(24);settingsButton.setMinWidth(dp(48));

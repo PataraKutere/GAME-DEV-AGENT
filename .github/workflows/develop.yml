@@ -192,8 +192,8 @@ jobs:
           mv out/game out/previous-verified
           git -c core.hooksPath=/dev/null clone --single-branch --branch "$TARGET_BRANCH" -- "https://github.com/$TARGET_REPO.git" out/game
           python -m agent.provenance restore out/previous-verified "$ENGINE" "$TARGET_REPO" "$TARGET_BRANCH" out/game > out/target.json
-          git -C out/game -c user.name="Game Dev Agent" -c user.email="agent@localhost" add src
-          git -C out/game -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Restore verified source" || test -z "$(git -C out/game status --porcelain)"
+          git -C out/game -c user.name="DemirGame" -c user.email="agent@localhost" add src
+          git -C out/game -c user.name="DemirGame" -c user.email="agent@localhost" commit -m "Restore verified source" || test -z "$(git -C out/game status --porcelain)"
       - name: Discard prior binary outputs before new verification
         if: inputs.resume_run != ''
         run: |
@@ -320,7 +320,7 @@ jobs:
             if [ ! -d out/game/.git ]; then
               git -C out/game init
               git -C out/game config user.email agent@localhost
-              git -C out/game config user.name "Game Dev Agent"
+              git -C out/game config user.name "DemirGame"
               git -C out/game add .
               git -C out/game commit -m "Restored source checkpoint"
             fi
@@ -457,7 +457,7 @@ jobs:
             python3 scripts/apk-identity.py prepare out/game/export_presets.cfg "$identity_mode" "$identity_run" > out/apk-identity.json
             git -C out/game init
             git -C out/game config user.email agent@localhost
-            git -C out/game config user.name "Game Dev Agent"
+            git -C out/game config user.name "DemirGame"
             git -C out/game add .
             git -C out/game commit -m "Generated source checkpoint"
             attempts=(0 1 2 3)
@@ -634,7 +634,7 @@ jobs:
           cd target
           git -c core.hooksPath=/dev/null add -- src
           python -c 'import subprocess; paths=subprocess.check_output(["git","diff","--cached","--name-only","-z"]).split(bytes([0])); assert all(p.startswith(b"src/") for p in paths if p)'
-          git -c core.hooksPath=/dev/null -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Verified agent development"
+          git -c core.hooksPath=/dev/null -c user.name="DemirGame" -c user.email="agent@localhost" commit -m "Verified agent development"
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   release:
     if: inputs.publish_apk && inputs.engine == 'godot'

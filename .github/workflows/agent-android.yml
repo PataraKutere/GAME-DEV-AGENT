@@ -1,4 +1,4 @@
-name: Android Agent APK
+name: DemirGame Android APK
 on:
   push:
     paths:
@@ -25,7 +25,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Build Android agent
+      - name: Build DemirGame Android
         run: |
           set -euo pipefail
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
@@ -52,10 +52,38 @@ jobs:
           bash android-agent/sign-wrapper.sh "$SIGNING_MODE" out/aligned.apk out/published "$ANDROID_HOME/build-tools/36.0.0"
       - uses: actions/upload-artifact@v4
         with:
-          name: GAME-DEV-AGENT-app-${{ inputs.signing_mode || 'test' }}
+          name: DemirGame-app-${{ inputs.signing_mode || 'test' }}
           path: |
             out/published/*.apk
             out/published/*.apk.sha256
             out/published/*.apk.signing.json
           retention-days: 30
           if-no-files-found: error
+
+  install-test:
+    needs: build
+    if: github.event_name == 'push' || inputs.signing_mode == 'test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: DemirGame-app-test
+          path: out/agent
+      - name: Verify signed APK integrity and application label
+        run: |
+          (cd out/agent && sha256sum -c DemirGame-test.apk.sha256)
+          bt=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -Vr | head -1)
+          "$bt/aapt" dump badging out/agent/DemirGame-test.apk | grep -Fx "application-label:'DemirGame'"
+      - name: Android 16 launch and brand verification
+        run: bash scripts/android16-install-test.sh out/agent/DemirGame-test.apk out/agent-install com.patarakutere.gamedevagent com.patarakutere.gamedevagent/.MainActivity 0.1.8 DemirGame
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DemirGame-android16-evidence
+          path: out/agent-install/
+          if-no-files-found: warn
+          retention-days: 7

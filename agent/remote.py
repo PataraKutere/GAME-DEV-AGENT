@@ -17,7 +17,7 @@ def clone(repository, branch, root):
         raise ValueError("Invalid branch")
     subprocess.run(["git","-c","core.hooksPath=/dev/null","-c","protocol.file.allow=never","clone","--single-branch","--branch",branch,"--",url,str(root)],check=True,timeout=180)
     git(root,"config","core.hooksPath","/dev/null")
-    git(root,"config","user.name","Game Dev Agent")
+    git(root,"config","user.name","DemirGame")
     git(root,"config","user.email","agent@localhost")
 
 def publish(root, repository, branch, verified_commit):

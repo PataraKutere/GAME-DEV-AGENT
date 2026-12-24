@@ -7,6 +7,7 @@ logdir="$(realpath -m "$2")"
 package="${3:-org.gamedevagent.game}"
 component="${4:-org.gamedevagent.game/com.godot.game.GodotAppLauncher}"
 expected_version="${5:-}"
+expected_label="${6:-}"
 [[ "$package" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
 [[ "$component" == "$package/"* ]]
 [[ -z "$expected_version" || "$expected_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -74,6 +75,7 @@ if [ -n "$expected_version" ]; then
   "$adb" pull /sdcard/gda-smoke.xml "$logdir/ui.xml" >/dev/null
   grep -F "APK $expected_version" "$logdir/ui.xml" >/dev/null
   grep -F "Güvenli giriş" "$logdir/ui.xml" >/dev/null
+  if [[ -n "$expected_label" ]]; then grep -F "$expected_label" "$logdir/ui.xml" >/dev/null; fi
   echo "PASS native APK version header and signed-out UI verified on API 36 emulator."
 fi
 echo "PASS exact existing APK was installed and launched on Android API 36 emulator (not a physical phone)."

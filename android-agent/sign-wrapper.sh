@@ -13,10 +13,10 @@ case "$mode" in
   : "${AGENT_CERT_SHA256:?Expected production signer SHA256 missing}"
   expected="${AGENT_CERT_SHA256,,}"
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid pinned certificate SHA256"; exit 1; }
-  filename=GAME-DEV-AGENT-release.apk
+  filename=DemirGame-release.apk
   kind=configured-stable-key;;
  test)
-  filename=GAME-DEV-AGENT-test.apk
+  filename=DemirGame-test.apk
   kind=debug-test;;
  *) echo "Unknown signing mode"; exit 1;;
 esac
@@ -33,7 +33,7 @@ if [[ "$mode" == production ]]; then
 else
  # Deliberately do not read or use production secrets when generating a test package.
  unset AGENT_KEYSTORE_B64 AGENT_KEYSTORE_PASSWORD AGENT_CERT_SHA256 AGENT_KEY_ALIAS
- keytool -genkeypair -keystore "$tmp/debug.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Game Dev Agent temporary CI test,O=Android,C=US"
+ keytool -genkeypair -keystore "$tmp/debug.jks" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=DemirGame temporary CI test,O=Android,C=US"
  "$bt/apksigner" sign --ks "$tmp/debug.jks" --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$input"
 fi
 "$bt/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$tmp/signed.apk" > "$tmp/verify.txt"

@@ -39,11 +39,11 @@ public class JobNotifications extends JobService {
  }
  private void notifyUpdate(int count,int quotaCount){
   NotificationManager manager=getSystemService(NotificationManager.class);if(!AgentSession.notificationDeliveryEnabled(this,manager))return;
-  if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(new NotificationChannel(CHANNEL,"Görev sonuçları",NotificationManager.IMPORTANCE_DEFAULT));
+  if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(new NotificationChannel(CHANNEL,"DemirGame görev sonuçları",NotificationManager.IMPORTANCE_DEFAULT));
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).setAction(quotaCount>0?Intent.ACTION_MAIN:MainActivity.ACTION_RESULTS).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
   Notification.Builder builder=Build.VERSION.SDK_INT>=26?new Notification.Builder(this,CHANNEL):new Notification.Builder(this);
   String message=quotaCount>0?quotaCount+" görev ücretsiz kota bekliyor. Otomatik olarak yeniden başlatılmayacak."+(count>0?" "+count+" başka görev sonucu güncellendi.":""):count+" görev sonucu güncellendi. Ayrıntı için dokunun.";
-  manager.notify(8001,builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Game Dev Agent").setContentText(message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build());
+  manager.notify(8001,builder.setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("DemirGame").setContentText(message).setStyle(new Notification.BigTextStyle().bigText(message)).setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build());
  }
  @Override public boolean onStopJob(JobParameters p){if(active==p)active=null;return false;}
 }

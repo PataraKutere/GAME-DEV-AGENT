@@ -39,6 +39,7 @@ try{
  await page.locator('#rememberedBox').waitFor({state:'visible'});if(await page.locator('#token').inputValue()!=='')throw Error('raw token retained');
  await page.reload();await page.locator('#rememberedBox').waitFor({state:'visible'});
  if(await page.locator('#loginBox').isVisible())throw Error('login box visible after reload');
+ await page.getByRole('heading',{name:'DemirGame',exact:true}).waitFor();
  await page.locator('#acceptanceCard').getByText('LOST STATION',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Henüz doğrulanmış APK yok.',{exact:true}).waitFor();
  await page.locator('#acceptanceBody').getByText('Continue actual pending code with production orchestrator',{exact:false}).waitFor();
