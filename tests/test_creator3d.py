@@ -122,8 +122,8 @@ class Creator3DTests(unittest.TestCase):
                 assert kwargs.get("schema",{}).get("type")=="object"
                 if role=="plan":
                     return json.dumps({"tasks":[{"title":"World movement","acceptance":"Create working 3D world and movement"}]})
-                if calls.count("code")==1:return json.dumps({"edits":[{"old":(c.TEMPLATE/"src/main.gd").read_text(),"new":"extends Node3D\nfunc _ready(): OS.execute(\"whoami\", [])\n"}]})
-                return json.dumps({"edits":[{"old":(c.TEMPLATE/"src/main.gd").read_text(),"new":FIXTURE}]})
+                if calls.count("code")==1:return json.dumps({"source":"extends Node3D\nfunc _ready(): OS.execute(\"whoami\", [])\n"})
+                return json.dumps({"source":FIXTURE})
         env={"GDA_TEMPLATE_PROFILE":"creator3d","GDA_TEMPLATE_VERSION":c.VERSION,"GDA_GREEN_TEMPLATE":"1","GDA_SCOPE_RECEIPT":str(scope),"GDA_CANCEL_ENFORCE":"0","GDA_PROGRESS_TOKEN":""}
         argv=["orchestrator","--engine","godot","--idea","Build a playable original scene.","--provider","auto","--planner","","--coder","","--output",str(destination)]
         with patch.dict(os.environ,env),patch.object(sys,"argv",argv),patch.object(orchestrator,"select_provider",return_value=FixtureProvider()):
@@ -132,7 +132,7 @@ class Creator3DTests(unittest.TestCase):
         self.assertEqual((destination/"src/main.gd").read_text(),FIXTURE)
         self.assertEqual(check(destination,json.loads(scope.read_text())),["src/main.gd"])
         record=json.loads((destination.parent/(destination.name+"-report.json")).read_text())[0]
-        self.assertEqual(record["status"],"static_pass");self.assertEqual(record["attempt"],2)
+        self.assertEqual(record["status"],"static_pass");self.assertEqual(record["attempt"],2);self.assertEqual(record["edit_mode"],"creator_bootstrap")
         self.assertEqual(orchestrator.git(destination,"rev-list","--count","HEAD").strip(),"2")
 
     def test_patch_allows_creator_gdscript_not_locked_config_only(self):

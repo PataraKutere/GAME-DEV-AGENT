@@ -113,7 +113,7 @@ def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=Non
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
     if git(root,"status","--porcelain").strip(): raise ValueError("Workspace not clean")
-    from .creator3d import is_creator,validate as validate_creator,VERSION as CREATOR_VERSION
+    from .creator3d import is_creator,validate as validate_creator,VERSION as CREATOR_VERSION,TEMPLATE as CREATOR_TEMPLATE
     creator=engine=="godot" and is_creator(root)
     existing_missing=missing_dependencies(root) if engine=="godot" else set()
     checkpoint=report.with_suffix(".pending.json")
@@ -207,8 +207,20 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         for attempt in range(3):
             emit("coding",counts(1),task["title"],attempt+1)
             try:
-                use_compact=(prefer_compact or any(x in error.lower() for x in ("truncat","context too large","context limit","compact range"))) and compact_edits.available(root,task,engine)
-                if use_compact:
+                initial_creator=creator and task["files"]==["src/main.gd"] and (root/"src/main.gd").read_bytes()==(CREATOR_TEMPLATE/"src/main.gd").read_bytes()
+                use_compact=not initial_creator and (prefer_compact or any(x in error.lower() for x in ("truncat","context too large","context limit","compact range"))) and compact_edits.available(root,task,engine)
+                if initial_creator:
+                    # First source is an immutable, deliberately empty file.
+                    # Require model-authored code only, not a guessed old text
+                    # or line ranges. The trusted tool binds the exact old file.
+                    original=(root/"src/main.gd").read_text()
+                    context={"files":{"src/main.gd":original},"tree":["src/main.gd"]}
+                    system='Return ONLY JSON {"source":"complete Godot 4 GDScript with escaped newlines"}. The file is a previously empty Node3D root at src/main.gd. Implement the assigned playable first task using real nodes, active Camera3D, collision-bearing player, input-responsive movement in _physics_process, visible geometry and on-screen control. Begin with extends Node3D. No fake test output, commands, external assets or networking. Keep code concise and self-contained; no old code or path fields.'
+                    schema={"type":"object","additionalProperties":False,"required":["source"],"properties":{"source":{"type":"string"}}}
+                    answer=decode(provider.ask("code",system,json.dumps({"idea":idea,"task":task,"previous_error":error[:600]},ensure_ascii=False),schema=schema))
+                    if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not 1<=len(answer["source"])<=16000 or not re.search(r"(?m)^\s*extends\s+Node3D\b",answer["source"]):raise ValueError("Creator bootstrap must return complete Node3D source")
+                    edits=[{"path":"src/main.gd","old":original,"new":answer["source"]}]
+                elif use_compact:
                     if not prefer_compact:
                         pending.insert(0,(task,depth))
                         checkpoint_now(True)
@@ -262,7 +274,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"edit_mode":"compact_ranges" if use_compact else "exact_blocks","previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"edit_mode":"creator_bootstrap" if initial_creator else "compact_ranges" if use_compact else "exact_blocks","previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
                 planner_receipts=[]
                 emit("task_pass",counts(),task["title"],attempt+1)
                 break
