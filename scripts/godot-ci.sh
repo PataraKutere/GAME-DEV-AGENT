@@ -63,8 +63,9 @@ done < <(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort
 apk="$project/game-arm64-debug.apk"
 source_apk_sha256="$(sha256sum "$apk" | cut -d' ' -f1)"
 if [ "$#" -ge 2 ]; then cp "$2" "$tmp/identity.json"; else python3 "$script_dir/apk-identity.py" prepare "$project/export_presets.cfg" preserve 0 > "$tmp/identity.json"; fi
-# Align before signing; re-sign with the runner debug key.
-"$build_tools/zipalign" -P 16 -f 4 "$apk" "$tmp/aligned.apk"
+# Repair known malformed Godot 4.8 non-Gradle manifests before alignment and signing.
+python3 "$script_dir/apk-manifest-repair.py" "$apk" "$tmp/repaired.apk"
+"$build_tools/zipalign" -P 16 -f 4 "$tmp/repaired.apk" "$tmp/aligned.apk"
 "$build_tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
 "$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$tmp/signed.apk" | tee "$tmp/signing.txt"
 grep -q "Verified using v2 scheme.*: true" "$tmp/signing.txt"
@@ -73,6 +74,7 @@ grep -q "Verified using v3 scheme.*: true" "$tmp/signing.txt"
 python3 "$script_dir/apk-native-check.py" "$tmp/signed.apk"
 "$build_tools/aapt2" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
 python3 "$script_dir/apk-identity.py" verify "$tmp/badging.txt" "$tmp/identity.json"
+if [[ -x "$build_tools/aapt" ]]; then "$build_tools/aapt" dump badging "$tmp/signed.apk" > "$tmp/badging-legacy.txt"; fi
 grep -Eq "^package: name='[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+'" "$tmp/badging.txt"
 # aapt2 does not report Godot's activity-alias as launchable-activity.
 # Independently validate the actual MAIN/LAUNCHER intent and exported component.
@@ -116,6 +118,14 @@ apps = children(root, "application")
 check(len(apps) == 1, "single application")
 app = apps[0]
 check(app["attrs"].get("enabled", "true") == "true", "application enabled")
+providers = [authority for provider in children(app, "provider") for authority in provider["attrs"].get("authorities", "").split(";")]
+check(all(providers) and len(providers) == len(set(providers)) or not providers, "unique nonempty provider authorities")
+for feature in children(root, "uses-feature"):
+    attrs = feature["attrs"]
+    if attrs.get("name") in ("android.hardware.vulkan.level", "android.hardware.vulkan.version"):
+        check(attrs.get("required", "true") in ("true", "false", "0xffffffff", "0x0"), "Vulkan boolean required")
+        check(re.fullmatch(r"(?:0x[0-9a-fA-F]+|[0-9]+)", attrs.get("version", "0")), "Vulkan numeric version")
+
 
 def full_name(name):
     if not name:

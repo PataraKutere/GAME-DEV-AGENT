@@ -35,6 +35,11 @@ class ApkManifestGateTests(unittest.TestCase):
         self.validate(MANIFEST, 0)
         self.assertIn("aapt2", GATE.read_text())
 
+    def test_duplicate_authorities_rejected(self):
+        provider = '          E: provider (line=80)\n            A: http://schemas.android.com/apk/res/android:authorities(0x01010018)="org.example.shared"\n'
+        self.validate(MANIFEST + provider + provider, 1)
+        self.validate(MANIFEST + provider + provider.replace("org.example.shared", "org.example.distinct"), 0)
+
     def test_bad_package(self):
         self.validate(MANIFEST.replace('package="org.gamedevagent.game"', 'package="bad"'), 1)
 
