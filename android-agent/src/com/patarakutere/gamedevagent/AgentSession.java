@@ -53,7 +53,7 @@ final class AgentSession {
   JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
   if(scheduler==null||scheduler.schedule(new JobInfo.Builder(JOB_ID,new ComponentName(c,JobNotifications.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())!=JobScheduler.RESULT_SUCCESS){disableNotifications(c);return false;}return true;
  }
- static synchronized void disableNotifications(Context c){preferences(c).edit().putBoolean("notify",false).remove("seen").commit();JobScheduler js=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);if(js!=null)js.cancel(JOB_ID);}
+ static synchronized void disableNotifications(Context c){preferences(c).edit().putBoolean("notify",false).remove("seen").commit();JobScheduler js=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);if(js!=null)js.cancel(JOB_ID);android.app.NotificationManager nm=c.getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel(8001);}
  static JSONObject snapshot(JSONArray jobs)throws Exception{
   JSONObject seen=new JSONObject();for(int i=0;i<jobs.length();i++){JSONObject row=jobs.getJSONObject(i);String id=row.optString("id");if(NativePolicy.isJobId(id))seen.put(id,NativePolicy.snapshot(row.optString("status"),row.optString("apk_url"),row.optString("artifact_url")));}return seen;
  }

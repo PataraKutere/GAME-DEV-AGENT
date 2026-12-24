@@ -15,6 +15,11 @@ on:
         description: Existing generated-source workflow run ID (optional)
         required: false
         type: string
+      resume_mode:
+        description: Rebuild previous source, or apply the new instruction
+        type: choice
+        options: [rebuild, continue]
+        default: rebuild
       repository:
         description: Existing public GitHub owner/repository (optional)
         required: false
@@ -47,13 +52,11 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-latest
-    outputs:
-      duplicate: ${{ steps.dedup.outputs.duplicate }}
     timeout-minutes: 30
     env:
       TARGET_REPO: ${{ inputs.repository }}
       TARGET_BRANCH: ${{ inputs.branch }}
-      IDEA: ${{ inputs.idea || 'Create an original offline 3D crystal collection arena with touch movement, obstacles, score, timer, win and restart. Use Godot native 3D, no external assets. Preserve project configuration.' }}
+      IDEA: ${{ inputs.idea }}
       ENGINE: ${{ inputs.engine || 'godot' }}
       JOB_ID: ${{ inputs.job_id }}
       PROVIDER: ${{ vars.AI_PROVIDER || 'auto' }}
@@ -72,66 +75,32 @@ jobs:
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: python3 scripts/runner-report.py --running || echo 'Callback unavailable; GitHub reconciliation remains available'
-      - name: Restore previous AI source
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
-        uses: actions/download-artifact@v4
-        with:
-          name: generated-source
-          path: out
-          run-id: 51444564403
-          github-token: ${{ github.token }}
-      - name: Restore repaired source checkpoint
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
-        uses: actions/download-artifact@v4
-        with:
-          name: repair-checkpoint
-          path: out/checkpoint
-          run-id: 51446272962
-          github-token: ${{ github.token }}
-      - name: Apply restored checkpoint
-        if: github.event_name == 'push' && github.event.head_commit.message == 'Resume first AI source artifact'
-        run: |
-          test -d out/checkpoint/game/src
-          cp -a out/checkpoint/game/src/. out/game/src/
-          cp out/checkpoint/game-report.json out/game-report.json
-      - name: Check prior scheduled verified build
-        id: dedup
-        if: github.event_name == 'schedule'
+      - name: Validate explicit continuation mode
         env:
-          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+          RESUME_MODE: ${{ inputs.resume_mode }}
+          PUSH_BRANCH: ${{ inputs.push_branch }}
         run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, subprocess
-          from agent.recovery import has_verified_build
-          def pages(path, key):
-              raw = subprocess.check_output(["gh","api","--paginate","--slurp",path])
-              return [item for page in json.loads(raw) for item in page[key]]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          current = int(os.environ["GITHUB_RUN_ID"])
-          since = "2026-12-24T00:00:00Z"
-          runs = pages(f"repos/{repo}/actions/workflows/develop.yml/runs?event=schedule&per_page=100","workflow_runs")
-          artifacts = {r["id"]:pages(f"repos/{repo}/actions/runs/{r['id']}/artifacts?per_page=100","artifacts") for r in runs if r["id"] != current and r["created_at"] >= since}
-          if has_verified_build(runs, artifacts, current, since):
-              with open(os.environ["GITHUB_OUTPUT"],"a") as output:
-                  output.write("duplicate=true\n")
-          PY
-      - name: Check scheduled free quota
-        if: github.event_name == 'schedule' && steps.dedup.outputs.duplicate != 'true'
-        env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: |
-          python -c 'import os; from agent.providers import free_remaining; n=free_remaining(os.environ["OPENROUTER_API_KEY"]); print("Free remaining:",n); assert n is not None and n > 0, "Free quota unavailable"'
-      - name: Restore partial native 3D production
-        if: (github.event_name == 'schedule' && steps.dedup.outputs.duplicate != 'true') || (github.event_name == 'push' && github.event.head_commit.message == 'Resume partial native 3D production')
-        uses: actions/download-artifact@v4
-        with:
-          name: generated-source
-          path: out
-          run-id: 51448434127
-          github-token: ${{ github.token }}
+          set -eu
+          if [ "$RESUME_MODE" = continue ] || [ -z "$RESUME_RUN" ]; then
+            [[ -n "${IDEA//[[:space:]]/}" ]]
+          fi
+          if [ -n "$RESUME_RUN" ]; then
+            [[ "$RESUME_RUN" =~ ^[0-9]+$ ]]
+          elif [ "$RESUME_MODE" = continue ]; then
+            echo "Continue requires an earlier run"; exit 1
+          fi
+          if [ "$PUSH_BRANCH" = true ]; then
+            test -n "$TARGET_REPO"
+          fi
+          if [ -n "$TARGET_REPO" ]; then
+            [[ "$TARGET_REPO" =~ ^PataraKutere/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$ ]]
+            [[ "${TARGET_REPO,,}" != patarakutere/game-dev-agent ]]
+            [[ "$TARGET_BRANCH" != -* ]]
+            git check-ref-format --branch "$TARGET_BRANCH"
+          fi
       - name: Restore verified repaired source when available
-        if: inputs.resume_run != '' && inputs.engine == 'godot' && inputs.repository == ''
+        if: inputs.resume_run != ''
         id: restore_verified
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -148,11 +117,34 @@ jobs:
           path: out
           run-id: ${{ inputs.resume_run }}
           github-token: ${{ github.token }}
+      - name: Validate prior verified receipt when present
+        if: inputs.resume_run != '' && steps.restore_verified.outcome == 'success'
+        run: |
+          set -eu
+          if [ -f out/game/build-provenance.json ]; then
+            python -m agent.provenance check out/game "$ENGINE"
+            # Keep the original target pin as provenance even for detached follow-ups.
+            python -c 'import json,pathlib; meta=json.loads(pathlib.Path("out/game/build-provenance.json").read_text()).get("target"); meta is not None and pathlib.Path("out/target.json").write_text(json.dumps(meta))'
+          elif [ -n "$TARGET_REPO" ]; then
+            echo "Old artifact lacks verified target provenance"; exit 1
+          else
+            echo "Legacy standalone artifact; full new verification required"
+          fi
+      - name: Restore verified source onto pinned target
+        if: inputs.resume_run != '' && inputs.repository != ''
+        run: |
+          set -eu
+          test -f out/game/build-provenance.json
+          mv out/game out/previous-verified
+          git -c core.hooksPath=/dev/null clone --single-branch --branch "$TARGET_BRANCH" -- "https://github.com/$TARGET_REPO.git" out/game
+          python -m agent.provenance restore out/previous-verified "$ENGINE" "$TARGET_REPO" "$TARGET_BRANCH" out/game > out/target.json
+          git -C out/game -c user.name="Game Dev Agent" -c user.email="agent@localhost" add src
+          git -C out/game -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Restore verified source" || test -z "$(git -C out/game status --porcelain)"
       - name: Discard prior binary outputs before new verification
         if: inputs.resume_run != ''
         run: |
           test -d out/game/src
-          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig
+          rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json
       - name: Restore requested repair checkpoint
         if: inputs.resume_run != ''
         id: restore_checkpoint
@@ -178,8 +170,17 @@ jobs:
           cp -a out/resume-checkpoint/game/src out/game/src
           cp out/resume-checkpoint/game-report.json out/game-report.json
           rm -rf out/resume-checkpoint
+      - name: Validate restored engine
+        if: inputs.resume_run != ''
+        run: |
+          case "$ENGINE" in
+            godot) test -f out/game/project.godot ;;
+            canvas) test -f out/game/index.html && test ! -f out/game/project.godot ;;
+            three) test -f out/game/package.json && test ! -f out/game/project.godot ;;
+            *) exit 1 ;;
+          esac
       - name: Generate scoped patches
-        if: inputs.resume_run == '' && steps.dedup.outputs.duplicate != 'true' && (github.event_name != 'push' || github.event.head_commit.message != 'Resume first AI source artifact')
+        if: inputs.resume_run == '' || inputs.resume_mode == 'continue'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -196,26 +197,28 @@ jobs:
         run: |
           python -c 'import os; from agent.providers import Provider, ModelRouter; p=ModelRouter() if os.environ["PROVIDER"]=="auto" else Provider(os.environ["PROVIDER"],os.environ["PLANNER"],os.environ["CODER"]); print("AI configuration validated locally")'
           args=()
-          if [ -n "$TARGET_REPO" ]; then args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH"); fi
           if [ -d out/game/src ]; then
-            git -C out/game init
-            git -C out/game config user.email agent@localhost
-            git -C out/game config user.name "Game Dev Agent"
-            git -C out/game add .
-            git -C out/game commit -m "Restored partial source"
+            if [ ! -d out/game/.git ]; then
+              git -C out/game init
+              git -C out/game config user.email agent@localhost
+              git -C out/game config user.name "Game Dev Agent"
+              git -C out/game add .
+              git -C out/game commit -m "Restored source checkpoint"
+            fi
             args+=(--resume)
-            if [ -f out/game-report.pending.json ]; then args+=(--continue-tasks); fi
+            rm -f out/game-report.pending.json
+          elif [ -n "$TARGET_REPO" ]; then
+            args+=(--repository "$TARGET_REPO" --branch "$TARGET_BRANCH")
           fi
           python -m agent.orchestrator --engine "$ENGINE" --idea "$IDEA" --provider "$PROVIDER" --planner "$PLANNER" --coder "$CODER" --output out/game "${args[@]}"
       - name: Print bounded generation report
         if: failure()
         run: |
           if [ -f out/game-report.json ]; then python -c 'import json; d=json.load(open("out/game-report.json")); print(json.dumps([{"status":x.get("status"),"error":str(x.get("error",""))[:500]} for x in d]))'; fi
-      - name: Export scoped Git patch
+      - name: Record pinned target branch
         if: success() && inputs.repository != ''
         run: |
-          git -C out/game diff --binary "origin/$TARGET_BRANCH" HEAD -- src > out/remote.patch
-          git -C out/game rev-parse "origin/$TARGET_BRANCH" > out/base.sha
+          python -m agent.provenance target out/game "$TARGET_REPO" "$TARGET_BRANCH" > out/target.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -224,12 +227,10 @@ jobs:
             out/game
             out/game-report.json
             out/game-report.pending.json
-            out/remote.patch
-            out/base.sha
+            out/target.json
           retention-days: 3
   verify:
     needs: generate
-    if: needs.generate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -248,6 +249,8 @@ jobs:
       - name: Verify syntax and build
         env:
           ENGINE: ${{ inputs.engine || 'godot' }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+          RESUME_MODE: ${{ inputs.resume_mode }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
@@ -269,7 +272,10 @@ jobs:
                 cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" out/game/
                 exit 0
               fi
-              if [ "$attempt" = 3 ]; then exit 1; fi
+              if [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then
+                echo "Build still fails; rebuild mode does not silently request new code."
+                exit 1
+              fi
               checkpoint=$(git -C out/game rev-parse HEAD)
               if ! python -m agent.orchestrator --engine godot --idea "Repair reported Godot 4 errors; inspect main.tscn and main.gd together. Every node reference must exist with correct type and path, including Joystick. Create missing ScoreLabel, Timer and crystal resources or use explicit runtime construction. Never instantiate a node as PackedScene. Preserve gameplay." --provider auto --planner "" --coder "" --output out/game --resume --build-log "diagnostics/godot-$attempt.log"; then
                 git -C out/game reset --hard "$checkpoint"
@@ -288,6 +294,15 @@ jobs:
             trap 'kill "$server" || true' EXIT
             PLAYWRIGHT_MODULE=/tmp/gda-test/node_modules/playwright node scripts/browser-smoke.cjs
           fi
+      - name: Record verified source and APK provenance
+        env:
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          set -eu
+          args=()
+          if [ -f out/target.json ]; then args+=(--target out/target.json); fi
+          python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
+          python -m agent.provenance check out/game "$ENGINE"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -315,15 +330,19 @@ jobs:
     permissions:
       contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: generated-source
-          path: out
+          name: verified-game-build
+          path: verified
       - name: Publish verified scoped patch
         env:
           TARGET: ${{ inputs.repository }}
           SOURCE_BRANCH: ${{ inputs.branch }}
           GH_TOKEN: ${{ secrets.GAME_PUSH_TOKEN }}
+          ENGINE: ${{ inputs.engine }}
         run: |
           set -eu
           [[ "$TARGET" =~ ^PataraKutere/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]
@@ -332,15 +351,14 @@ jobs:
           test -n "$GH_TOKEN"
           gh auth setup-git
           git -c core.hooksPath=/dev/null clone --single-branch --branch "$SOURCE_BRANCH" -- "https://github.com/$TARGET.git" target
+          python -m agent.provenance restore verified "$ENGINE" "$TARGET" "$SOURCE_BRANCH" target
           cd target
-          test "$(git rev-parse HEAD)" = "$(cat ../out/base.sha)"
-          git -c core.hooksPath=/dev/null apply --index --check ../out/remote.patch
-          git -c core.hooksPath=/dev/null apply --index ../out/remote.patch
+          git -c core.hooksPath=/dev/null add -- src
           python -c 'import subprocess; paths=subprocess.check_output(["git","diff","--cached","--name-only","-z"]).split(bytes([0])); assert all(p.startswith(b"src/") for p in paths if p)'
           git -c core.hooksPath=/dev/null -c user.name="Game Dev Agent" -c user.email="agent@localhost" commit -m "Verified agent development"
           git -c core.hooksPath=/dev/null push origin "HEAD:refs/heads/agent/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
   release:
-    if: github.event_name == 'schedule' || github.event_name == 'push' || (inputs.publish_apk && inputs.engine == 'godot')
+    if: inputs.publish_apk && inputs.engine == 'godot'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -353,6 +371,8 @@ jobs:
         with:
           name: verified-game-build
           path: build
+      - name: Verify build provenance before signing
+        run: python3 -m agent.provenance check build godot
       - name: Sign with explicitly configured stable key
         id: stable_sign
         env:
@@ -389,7 +409,7 @@ jobs:
           expected=$(cut -d " " -f1 "$apk.sha256")
           actual=$(sha256sum "$apk" | cut -d " " -f1)
           test "$expected" = "$actual"
-          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" "$apk.signing.json" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SIGNING_KIND Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; physical Android installation and gameplay acceptance pending. Updates require matching signer certificate and package ID."
+          gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" "$apk.signing.json" build/build-provenance.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$SIGNING_KIND Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; physical Android installation and gameplay acceptance pending. Updates require matching signer certificate and package ID."
   report:
     if: always() && inputs.job_id != ''
     needs: [generate, verify, release]

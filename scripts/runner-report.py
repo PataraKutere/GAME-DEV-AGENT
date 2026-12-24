@@ -10,6 +10,7 @@ import urllib.request
 WORKER = 'https://game-dev-agent.28berat28.workers.dev'
 PAGES = 'https://game-dev-agent.pages.dev'
 AUDIENCE = WORKER + '/api/report'
+DIAGNOSTIC_AUDIENCE = WORKER + '/api/runner/oidc-check'
 ALLOWED = {WORKER, PAGES}
 
 
@@ -25,14 +26,14 @@ def configured_origins(value):
     return [value, PAGES if value == WORKER else WORKER]
 
 
-def oidc_token(env, opener):
+def oidc_token(env, opener, audience=AUDIENCE):
     # GitHub supplies these URLs/credentials only in the isolated report job.
     url = env.get('ACTIONS_ID_TOKEN_REQUEST_URL', '')
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.endswith('.actions.githubusercontent.com') or parsed.username or parsed.password:
         raise ValueError('Invalid GitHub OIDC endpoint')
     query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    query = [(k,v) for k,v in query if k != 'audience'] + [('audience', AUDIENCE)]
+    query = [(k,v) for k,v in query if k != 'audience'] + [('audience', audience)]
     url = urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(query)))
     req = urllib.request.Request(url, headers={'Authorization': 'Bearer '+env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'], 'User-Agent':'GameDevAgent-Runner/1.1'})
     with opener.open(req, timeout=12) as reply:
@@ -99,8 +100,34 @@ def send(env, data=None, check=False, opener=None):
     return False
 
 
+def check_oidc(env, opener=None):
+    opener=opener or urllib.request.build_opener(NoRedirect)
+    run=env.get('GITHUB_RUN_ID','')
+    if not re.fullmatch(r'[0-9]{1,20}',run):
+        return False
+    try:
+        auth=oidc_token(env,opener,DIAGNOSTIC_AUDIENCE)
+        request=urllib.request.Request(DIAGNOSTIC_AUDIENCE,data=json.dumps({'run_id':run}).encode(),headers={'Authorization':auth,'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.2'})
+        with opener.open(request,timeout=60) as reply:
+            result=json.loads(reply.read(4096))
+        if result.get('oidc')!='accepted' or not isinstance(result.get('sync'),dict):
+            return False
+        counts=result['sync']
+        for key in ('checked','failed','matched','unmatched'):
+            if key in counts and (type(counts[key])!=int or not 0<=counts[key]<=2):return False
+        print('Real GitHub OIDC verified; bounded D1 reconciliation: checked=%d failed=%d matched=%d unmatched=%d'%(counts.get('checked',0),counts.get('failed',0),counts.get('matched',0),counts.get('unmatched',0)))
+        return counts.get('failed')==0
+    except urllib.error.HTTPError as error:
+        print('OIDC diagnostic HTTP '+str(error.code))
+    except (OSError,KeyError,ValueError):
+        print('OIDC diagnostic unavailable')
+    return False
+
+
 def main():
     env=os.environ
+    if '--oidc-check' in sys.argv:
+        return 0 if check_oidc(env) else 1
     if '--check' in sys.argv:
         return 0 if send(env,check=True) else 1
     if not re.fullmatch(r'[a-fA-F0-9-]{36}',env.get('JOB_ID','')):

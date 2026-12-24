@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS jobs (
  synced_at INTEGER,
  recovered_by TEXT,
  progress_json TEXT,
- diagnostics_url TEXT
+ diagnostics_url TEXT,
+ parent_job_id TEXT,
+ resume_mode TEXT
 );
 
 CREATE TABLE IF NOT EXISTS projects (

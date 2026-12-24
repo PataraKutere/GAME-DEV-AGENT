@@ -15,6 +15,13 @@ public class NativePolicyTest {
   check(NativePolicy.isTerminal("cancelled"));check(!NativePolicy.isTerminal("static_pass"));
   check("verified:apk".equals(NativePolicy.snapshot("verified",apk,artifact)));check("verified:artifact".equals(NativePolicy.snapshot("verified","",artifact)));check("verified".equals(NativePolicy.snapshot("verified","",null)));check("running".equals(NativePolicy.snapshot("running",apk,artifact)));
   check(NativePolicy.changed("running","verified"));check(NativePolicy.changed("verified","verified:apk"));check(!NativePolicy.changed("verified:apk","verified:apk"));check(!NativePolicy.changed("running","static_pass"));check(!NativePolicy.changed("verified:apk","verified"));check(!NativePolicy.changed("verified:apk","verified:artifact"));
+  String hash=new String(new char[64]).replace('\0','a');String name="game-arm64-debug.apk";
+  check(NativePolicy.isReleaseAsset(apk+".sha256"));check(NativePolicy.isReleaseAsset(apk+".signing.json"));
+  check(!NativePolicy.isReleaseAsset(apk+".other"));check(!NativePolicy.isReleaseAsset(artifact+".sha256"));
+  check(NativePolicy.isAssetRedirect("https://release-assets.githubusercontent.com/a/b?signature=x"));check(NativePolicy.isAssetRedirect("https://objects.githubusercontent.com/x"));
+  check(!NativePolicy.isAssetRedirect("https://objects.githubusercontent.com.evil.test/x"));check(!NativePolicy.isAssetRedirect("http://objects.githubusercontent.com/x"));check(!NativePolicy.isAssetRedirect("https://user@release-assets.githubusercontent.com/x"));
+  check(hash.equals(NativePolicy.expectedHash(hash+"  "+name+"\n",name)));check(hash.equals(NativePolicy.expectedHash(hash.toUpperCase()+" *"+name,name)));check(NativePolicy.expectedHash(hash+" other.apk",name)==null);check(NativePolicy.expectedHash("short "+name,name)==null);
+  check(NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.apk"));check(!NativePolicy.isCacheName("../evil.apk"));check(!NativePolicy.isCacheName("00000000-0000-0000-0000-000000000000.part"));
   System.out.println("NativePolicy "+passes+" assertions passed.");
  }
 }

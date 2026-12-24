@@ -1,0 +1,146 @@
+"""Bounded source receipts and safe application of a verified source tree."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from .context import allowed, resolve
+
+RECEIPT = "build-provenance.json"
+BUILD_FILES = {RECEIPT, "game-arm64-debug.apk", "game-arm64-debug.apk.sha256",
+               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig"}
+IGNORED_DIRS = {".git", ".godot", "node_modules", "dist", "__pycache__"}
+MAX_FILES = 5000
+MAX_BYTES = 256 * 1024 * 1024
+
+def sha(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def snapshot(root, only_src=False):
+    root = root.resolve()
+    scope = root / "src" if only_src else root
+    if not scope.is_dir() or scope.is_symlink():
+        raise ValueError("Missing source directory")
+    result = {}
+    total = 0
+    import os
+    for base, dirs, files in os.walk(scope, followlinks=False):
+        for name in dirs:
+            if (Path(base) / name).is_symlink():
+                raise ValueError("Symlink directory is not supported")
+        dirs[:] = sorted(d for d in dirs if d not in IGNORED_DIRS and not d.startswith(".") )
+        for name in sorted(files):
+            path = Path(base) / name
+            rel = path.relative_to(root).as_posix()
+            if rel in BUILD_FILES or name.startswith("."):
+                continue
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Unsupported source file type")
+            if any(not re.fullmatch(r"[A-Za-z0-9_.-]+", part) for part in Path(rel).parts):
+                raise ValueError("Invalid source path")
+            total += path.stat().st_size
+            if len(result) >= MAX_FILES or total > MAX_BYTES:
+                raise ValueError("Source snapshot exceeds free build limits")
+            result[rel] = sha(path)
+    return result
+
+def git(path, *args):
+    return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+
+def target_meta(root, repository, branch):
+    if not re.fullmatch(r"PataraKutere/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", repository):
+        raise ValueError("Target repository outside configured ownership")
+    if repository.lower() == "pataraKutere/game-dev-agent".lower() or branch.startswith("-"):
+        raise ValueError("Unsafe target repository or branch")
+    subprocess.run(["git","check-ref-format","--branch",branch],check=True,capture_output=True)
+    expected = f"https://github.com/{repository}.git"
+    if git(root, "remote", "get-url", "origin") != expected:
+        raise ValueError("Target origin mismatch")
+    base = git(root, "rev-parse", f"refs/remotes/origin/{branch}")
+    if not re.fullmatch("[0-9a-f]{40}", base):
+        raise ValueError("Invalid source base commit")
+    return {"repository": repository, "branch": branch, "base_sha": base}
+
+def write_receipt(root, engine, target=None):
+    if engine not in ("godot", "canvas", "three"):
+        raise ValueError("Unknown engine")
+    receipt = {"schema": 1, "engine": engine, "target": target, "sources": snapshot(root),
+               "apk_sha256": sha(root / "game-arm64-debug.apk") if engine == "godot" else None}
+    (root / RECEIPT).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+def verify_receipt(root, engine):
+    receipt = json.loads((root / RECEIPT).read_text())
+    if receipt.get("schema") != 1 or receipt.get("engine") != engine:
+        raise ValueError("Artifact engine/schema mismatch")
+    if receipt.get("sources") != snapshot(root):
+        raise ValueError("Verified source receipt mismatch")
+    if engine == "godot" and receipt.get("apk_sha256") != sha(root / "game-arm64-debug.apk"):
+        raise ValueError("Verified APK receipt mismatch")
+    return receipt
+
+def copy_scoped(source, destination):
+    """Only modify model-editable src paths; never apply build infrastructure or links."""
+    old, new = snapshot(destination, True), snapshot(source, True)
+    for name in sorted(set(old) | set(new)):
+        if old.get(name) == new.get(name):
+            continue
+        if not allowed(name):
+            raise ValueError("Non-editable file changed: " + name)
+        resolve(destination, name)
+        resolve(source, name)
+    for name in sorted(set(old) | set(new)):
+        if old.get(name) == new.get(name):
+            continue
+        path = destination / name
+        if name not in new:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, path)
+
+def restore_target(source, destination, engine, repository, branch):
+    receipt = verify_receipt(source, engine)
+    expected = target_meta(destination, repository, branch)
+    if receipt.get("target") != expected or git(destination, "rev-parse", "HEAD") != expected["base_sha"]:
+        raise ValueError("Target branch moved or verified artifact belongs to another target")
+    # Engine configuration and every other tracked source file must remain from the target.
+    old, new = snapshot(destination), snapshot(source)
+    if {k:v for k,v in old.items() if not k.startswith("src/")} != {k:v for k,v in new.items() if not k.startswith("src/")}:
+        raise ValueError("Verified non-src files differ from target branch")
+    copy_scoped(source, destination)
+    return expected
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("receipt", "check", "restore", "target"):
+        arg = sub.add_parser(name)
+        arg.add_argument("root", type=Path)
+        if name != "target":
+            arg.add_argument("engine")
+        if name in ("target","restore"):
+            arg.add_argument("repository"); arg.add_argument("branch")
+        if name == "receipt":
+            arg.add_argument("--target", type=Path)
+        if name == "restore":
+            arg.add_argument("destination", type=Path)
+    a = parser.parse_args()
+    if a.command == "receipt":
+        data = write_receipt(a.root,a.engine,json.loads(a.target.read_text()) if a.target else None)
+    elif a.command == "check":
+        data = verify_receipt(a.root,a.engine)
+    elif a.command == "restore":
+        data = restore_target(a.root,a.destination,a.engine,a.repository,a.branch)
+    else:
+        data = target_meta(a.root,a.repository,a.branch)
+    print(json.dumps(data if a.command in ("restore","target") else {"engine":data["engine"],"sources":len(data["sources"]),"apk_sha256":data["apk_sha256"]}))
+
+if __name__ == "__main__":
+    main()

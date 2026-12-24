@@ -9,6 +9,22 @@ final class NativePolicy {
   try{URI u=new URI(value);if(!"https".equals(u.getScheme())||!"github.com".equals(u.getHost())||u.getRawUserInfo()!=null||(u.getPort()!=-1&&u.getPort()!=443)||u.getRawQuery()!=null||u.getRawFragment()!=null)return null;return u;}catch(Exception e){return null;}
  }
  static boolean isDownload(String u){URI uri=github(u);return uri!=null&&uri.getRawPath().matches(REPO+"/releases/download/game-[0-9]{1,20}-[0-9]{1,20}/game-arm64-(?:debug|release)\\.apk");}
+ static boolean isReleaseAsset(String u){
+  if(isDownload(u))return true;
+  if(u!=null&&u.endsWith(".sha256"))return isDownload(u.substring(0,u.length()-7));
+  if(u!=null&&u.endsWith(".signing.json"))return isDownload(u.substring(0,u.length()-13));
+  return false;
+ }
+ static boolean isAssetRedirect(String value){
+  try{URI u=new URI(value);String host=u.getHost();return "https".equals(u.getScheme())&&u.getRawUserInfo()==null&&(u.getPort()==-1||u.getPort()==443)&&u.getRawFragment()==null&&("release-assets.githubusercontent.com".equals(host)||"objects.githubusercontent.com".equals(host));}catch(Exception e){return false;}
+ }
+ static boolean isFingerprint(String s){return s!=null&&s.matches("[0-9a-fA-F]{64}");}
+ static String expectedHash(String line,String filename){
+  if(line==null||filename==null)return null;
+  String[] pieces=line.trim().split("\\s+",2);
+  return pieces.length==2&&isFingerprint(pieces[0])&&(filename.equals(pieces[1])||("*"+filename).equals(pieces[1]))?pieces[0].toLowerCase(java.util.Locale.ROOT):null;
+ }
+ static boolean isCacheName(String name){return name!=null&&name.matches("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\.apk");}
  static boolean isArtifact(String u){URI uri=github(u);return uri!=null&&uri.getRawPath().matches(REPO+"/actions/runs/[0-9]{1,20}/artifacts/[0-9]{1,20}");}
  static boolean isRun(String u){URI uri=github(u);return uri!=null&&uri.getRawPath().matches(REPO+"/actions(?:/runs/[0-9]{1,20})?");}
  static boolean isAllowedExternal(String u){return isDownload(u)||isArtifact(u)||isRun(u);}

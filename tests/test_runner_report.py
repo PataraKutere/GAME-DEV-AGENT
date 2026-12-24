@@ -35,3 +35,21 @@ class RunnerReportTest(unittest.TestCase):
         self.assertIsNone(r.NoRedirect().redirect_request(None,None,302,'',{},'https://evil.example'))
     def test_no_credential_no_http(self):
         self.assertFalse(r.send({},check=True,opener=Transport([])))
+
+class OidcProbeTest(unittest.TestCase):
+    def test_credential_sent_to_exact_audience_and_fixed_origin_only(self):
+        class Probe:
+            def __init__(self):self.requests=[]
+            def open(self,req,timeout):
+                self.requests.append(req)
+                if len(self.requests)==1:return Reply(b'{"value":"signed.fixture.jwt"}')
+                return Reply(b'{"oidc":"accepted","sync":{"checked":2,"matched":1,"failed":0}}')
+        p=Probe()
+        env={'GITHUB_RUN_ID':'123','ACTIONS_ID_TOKEN_REQUEST_URL':'https://pipelines.actions.githubusercontent.com/token?api-version=test','ACTIONS_ID_TOKEN_REQUEST_TOKEN':'gh-fixture'}
+        self.assertTrue(r.check_oidc(env,p))
+        self.assertIn(r.urllib.parse.quote(r.DIAGNOSTIC_AUDIENCE,safe=''),p.requests[0].full_url)
+        self.assertEqual(p.requests[1].full_url,r.DIAGNOSTIC_AUDIENCE)
+        self.assertEqual(p.requests[1].get_header('Authorization'),'OIDC signed.fixture.jwt')
+        self.assertEqual(json.loads(p.requests[1].data),{'run_id':'123'})
+    def test_unsafe_oidc_endpoint_is_rejected_without_fetch(self):
+        self.assertFalse(r.check_oidc({'GITHUB_RUN_ID':'123','ACTIONS_ID_TOKEN_REQUEST_URL':'https://evil.test/'},Transport([])))

@@ -23,3 +23,39 @@ jobs:
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: python3 scripts/runner-report.py --check
+
+  oidc-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify actual GitHub OIDC and existing task reconciliation without AI
+        run: python3 scripts/runner-report.py --oidc-check
+  signing-config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Check signing configuration without exposing key material
+        env:
+          AGENT_KEY: ${{ secrets.AGENT_KEYSTORE_B64 != '' }}
+          AGENT_PASS: ${{ secrets.AGENT_KEYSTORE_PASSWORD != '' }}
+          AGENT_PIN: ${{ vars.AGENT_CERT_SHA256 != '' }}
+          GAME_KEY: ${{ secrets.GAME_APK_KEYSTORE_B64 != '' }}
+          GAME_STORE_PASS: ${{ secrets.GAME_APK_STORE_PASSWORD != '' }}
+          GAME_KEY_PASS: ${{ secrets.GAME_APK_KEY_PASSWORD != '' }}
+          GAME_ALIAS: ${{ secrets.GAME_APK_KEY_ALIAS != '' }}
+          GAME_PIN: ${{ vars.GAME_APK_CERT_SHA256 != '' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          for label, fields in [('Agent', ['AGENT_KEY','AGENT_PASS','AGENT_PIN']),('Game', ['GAME_KEY','GAME_STORE_PASS','GAME_KEY_PASS','GAME_ALIAS','GAME_PIN'])]:
+              have=[os.environ.get(key)=='true' for key in fields]
+              state='complete configuration (certificate validation pending)' if all(have) else 'incomplete configuration' if any(have) else 'not configured'
+              print(label+' signing: '+state)
+          PY

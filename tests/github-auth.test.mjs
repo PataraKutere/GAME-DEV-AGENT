@@ -38,3 +38,13 @@ test('OIDC only trusts fixed issuer, audience, immutable repo, workflow, ref, ru
  const [h,p,s]=(await sign()).split('.');assert.equal(await verifyRunnerOidc(h+'.'+p+'.'+s.replace(/^./,s[0]==='A'?'B':'A'),'123',jwks,now),false);
  assert.equal(await verifyRunnerOidc(await sign(good,{alg:'RS256',kid:'real',jku:'https://evil.test'}),'123',jwks,now),false);
 });
+
+test('diagnostic OIDC identity cannot access the runner report and vice versa',async()=>{
+ const {verifyDiagnosticOidc,diagnosticAudience}=await import('../cloud/github-auth.mjs');
+ const diag={...good,aud:diagnosticAudience,workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/runner-check.yml@refs/heads/main',event_name:'push'};
+ const signed=await sign(diag);
+ assert.equal(await verifyDiagnosticOidc(signed,'123',jwks,now),true);
+ assert.equal(await verifyRunnerOidc(signed,'123',jwks,now),false);
+ assert.equal(await verifyDiagnosticOidc(await sign(),'123',jwks,now),false);
+ assert.equal(await verifyDiagnosticOidc(await sign({...diag,event_name:'pull_request'}),'123',jwks,now),false);
+});

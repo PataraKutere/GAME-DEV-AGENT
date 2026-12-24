@@ -22,11 +22,15 @@ public class MainActivity extends Activity {
  private String session;
  private boolean pageLoaded;
  private boolean logoutNavigation;
- private int generation;
+ private volatile int generation;
  private final ExecutorService network = Executors.newSingleThreadExecutor();
- private boolean destroyed;
+ private volatile boolean destroyed;
+ private ApkDelivery.Result pendingApk;
+ private boolean downloadBusy;
+ private volatile int downloadGeneration;
  private boolean authenticating,notificationEnabling,resumeReady,showResultsOnLogin;
  private int notificationGeneration;
+ private int permissionGeneration=-1;
  static final String ACTION_RESULTS="com.patarakutere.gamedevagent.RESULTS";
  private static final int NOTIFICATION_REQUEST = 53;
  @Override public void onCreate(Bundle state){
@@ -36,7 +40,7 @@ public class MainActivity extends Activity {
   Button login = new Button(this); login.setText("Giriş"); login.setOnClickListener(v -> login());
   Button notifications = new Button(this); notifications.setText("Bildirim"); notifications.setOnClickListener(v -> toggleNotifications());
   Button logout = new Button(this); logout.setText("Çıkış"); logout.setOnClickListener(v -> logout());
-  Button results=new Button(this);results.setText("Sonuç");results.setOnClickListener(v->showResults());
+  Button results=new Button(this);results.setText("Sonuç");results.setOnClickListener(v->{if(pendingApk!=null&&pendingApk.file.isFile())offerInstall(pendingApk);else showResults();});
   for(Button b : new Button[]{login,notifications,results,logout}) {b.setTextSize(12);bar.addView(b,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));}
   status = new TextView(this); status.setText("Giriş bekleniyor");
   frame.addView(bar); frame.addView(status);
@@ -73,15 +77,15 @@ public class MainActivity extends Activity {
   try{String saved=AgentSession.load(this);if(saved!=null)authenticate(saved,true,true);}catch(Exception e){AgentSession.clear(this);status.setText("Güvenli giriş geri yüklenemedi. Yeniden giriş yapın.");}
  }
  private void login(){
-  EditText input=new EditText(this);input.setSingleLine(true);input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+  EditText input=new EditText(this);input.setSingleLine(true);input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);if(Build.VERSION.SDK_INT>=26)input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
   CheckBox remember=new CheckBox(this);remember.setText("Bu cihazda güvenli sakla (otomatik giriş)");
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(24,8,24,8);box.addView(input);box.addView(remember);
-  new AlertDialog.Builder(this).setTitle("Panel erişim anahtarı").setView(box).setNegativeButton("İptal",null).setPositiveButton("Giriş",(d,w)->{
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Panel erişim anahtarı").setView(box).setNegativeButton("İptal",null).setPositiveButton("Giriş",(d,w)->{
    String token=input.getText().toString();input.setText("");if(token.isEmpty()||token.length()>4096||token.contains("\r")||token.contains("\n")){status.setText("Geçerli bir anahtar girin.");return;}authenticate(token,remember.isChecked(),false);
-  }).show();
+  }).create();if(dialog.getWindow()!=null)dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);dialog.show();
  }
  private void authenticate(String token,boolean remember,boolean restoring){
-  notificationGeneration++;notificationEnabling=false;int attempt=++generation;authenticating=true;status.setText("Giriş doğrulanıyor…");
+  notificationGeneration++;notificationEnabling=false;cancelDownload();int attempt=++generation;authenticating=true;status.setText("Giriş doğrulanıyor…");
   network.execute(()->{
    try{AgentSession.jobs(token);runOnUiThread(()->{
     if(destroyed||attempt!=generation)return;
@@ -96,24 +100,52 @@ public class MainActivity extends Activity {
   if(session==null||!pageLoaded||web.getUrl()==null||!AgentSession.isPanel(Uri.parse(web.getUrl())))return;
   web.evaluateJavascript("(function(){if(location.origin!=="+JSONObject.quote(AgentSession.BASE)+")return;var t=document.getElementById('token'),r=document.getElementById('refresh');if(t&&r){t.value="+JSONObject.quote(session)+";r.click();}})()",null);
  }
- private void logout(){generation++;notificationGeneration++;notificationEnabling=false;authenticating=false;showResultsOnLogin=false;session=null;AgentSession.clear(this);status.setText("Çıkış yapıldı");web.stopLoading();web.clearHistory();logoutNavigation=true;web.loadUrl(AgentSession.BASE+"/");}
+ private void logout(){cancelDownload();generation++;notificationGeneration++;notificationEnabling=false;authenticating=false;showResultsOnLogin=false;session=null;AgentSession.clear(this);status.setText("Çıkış yapıldı");web.stopLoading();web.clearHistory();logoutNavigation=true;web.loadUrl(AgentSession.BASE+"/");}
  private void openExternal(String url){if(!NativePolicy.isAllowedExternal(url))return;try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(android.content.ActivityNotFoundException ignored){status.setText("Bağlantıyı açacak tarayıcı bulunamadı.");}}
  private void showResults(){
   final String token=session;if(token==null){status.setText("Sonuçları görmek için giriş yapın.");return;}final int attempt=generation;status.setText("Görev sonuçları alınıyor…");
-  network.execute(()->{try{org.json.JSONArray data=AgentSession.jobs(token);runOnUiThread(()->{if(destroyed||attempt!=generation)return;java.util.ArrayList<String> labels=new java.util.ArrayList<>(),urls=new java.util.ArrayList<>();for(int i=0;i<data.length();i++){JSONObject j=data.optJSONObject(i);if(j==null||!"verified".equals(j.optString("status")))continue;String url=j.optString("apk_url"),label="APK indir (test imzası olabilir)";if(!NativePolicy.isDownload(url)){url=j.optString("artifact_url");label="GitHub doğrulanmış arşivi (ZIP)";if(!NativePolicy.isArtifact(url))continue;}String id=j.optString("id");labels.add(label+" · "+(id.length()>8?id.substring(0,8):id));urls.add(url);}status.setText(labels.isEmpty()?"Henüz doğrulanmış indirilebilir sonuç yok.":"Doğrulanmış sonuçlar hazır");if(!labels.isEmpty())new AlertDialog.Builder(this).setTitle("Doğrulanmış sonuçlar").setItems(labels.toArray(new String[0]),(d,i)->{if(!destroyed&&attempt==generation)openExternal(urls.get(i));}).setNegativeButton("Kapat",null).show();});}catch(AgentSession.AuthException e){runOnUiThread(()->{if(!destroyed&&attempt==generation)logout();});}catch(Exception e){runOnUiThread(()->{if(!destroyed&&attempt==generation)status.setText("Sonuçlar alınamadı; tekrar deneyin.");});}});
+  network.execute(()->{try{org.json.JSONArray data=AgentSession.jobs(token);runOnUiThread(()->{if(destroyed||attempt!=generation)return;java.util.ArrayList<String> labels=new java.util.ArrayList<>(),urls=new java.util.ArrayList<>();for(int i=0;i<data.length();i++){JSONObject j=data.optJSONObject(i);if(j==null||!"verified".equals(j.optString("status")))continue;String url=j.optString("apk_url"),label="APK doğrula ve indir";if(!NativePolicy.isDownload(url)){url=j.optString("artifact_url");label="GitHub doğrulanmış arşivi (ZIP)";if(!NativePolicy.isArtifact(url))continue;}String id=j.optString("id");labels.add(label+" · "+(id.length()>8?id.substring(0,8):id));urls.add(url);}status.setText(labels.isEmpty()?"Henüz doğrulanmış indirilebilir sonuç yok.":"Doğrulanmış sonuçlar hazır");if(!labels.isEmpty())new AlertDialog.Builder(this).setTitle("Doğrulanmış sonuçlar").setItems(labels.toArray(new String[0]),(d,i)->{if(!destroyed&&attempt==generation){String selected=urls.get(i);if(NativePolicy.isDownload(selected))confirmDownload(selected);else openExternal(selected);}}).setNegativeButton("Kapat",null).show();});}catch(AgentSession.AuthException e){runOnUiThread(()->{if(!destroyed&&attempt==generation)logout();});}catch(Exception e){runOnUiThread(()->{if(!destroyed&&attempt==generation)status.setText("Sonuçlar alınamadı; tekrar deneyin.");});}});
+ }
+ private void cancelDownload(){downloadGeneration++;downloadBusy=false;pendingApk=null;ApkDelivery.purge(this);}
+ private void confirmDownload(String url){
+  if(downloadBusy){status.setText("APK indirme sürüyor");return;}
+  new AlertDialog.Builder(this).setTitle("APK indir ve doğrula").setMessage("GitHub üzerinden oyun APK’sı ve doğrulama dosyaları indirilecek. En çok 512 MB. Panel anahtarı GitHub’a gönderilmez. Kurulum ancak tekrar onayınızla açılır.").setNegativeButton("İptal",null).setPositiveButton("İndir",(d,w)->startDownload(url)).show();
+ }
+ private void startDownload(String url){
+  if(session==null||downloadBusy||!NativePolicy.isDownload(url))return;
+  cancelDownload();final int attempt=generation,download=++downloadGeneration;downloadBusy=true;status.setText("APK indiriliyor, SHA256 ve sertifika karşılaştırılıyor…");
+  network.execute(()->{try{ApkDelivery.Result result=ApkDelivery.download(this,url,()->!destroyed&&attempt==generation&&download==downloadGeneration);runOnUiThread(()->{
+   if(destroyed||attempt!=generation||download!=downloadGeneration){result.file.delete();return;}downloadBusy=false;pendingApk=result;status.setText("APK indirildi; kurulum onayınıza hazır");offerInstall(result);
+  });}catch(Exception e){runOnUiThread(()->{if(destroyed||attempt!=generation||download!=downloadGeneration)return;downloadBusy=false;String message=e instanceof SecurityException?e.getMessage():"APK veya doğrulama dosyası indirilemedi; GitHub bağlantısını ve erişimi kontrol edin.";status.setText(message);new AlertDialog.Builder(this).setTitle("APK işlemi tamamlanamadı").setMessage(message).setPositiveButton("Kapat",null).setNeutralButton("GitHub’da aç",(d,w)->openExternal(url)).show();});}});
+ }
+ private void offerInstall(ApkDelivery.Result result){
+  if(session==null||pendingApk!=result||!result.file.isFile())return;
+  String label="configured-stable-key".equals(result.signing)?"Yapılandırılmış imza":"Test imzası; sonraki sürümün üzerine kurulması garanti değil";
+  new AlertDialog.Builder(this).setTitle("APK doğrulandı").setMessage("Paket: "+result.packageName+"\nSürüm kodu: "+result.version+"\nİmza: "+label+"\nSHA256 sertifika: "+result.certificate+"\n"+result.diagnostic+"\nFiziksel kurulum henüz doğrulanmadı. Uygulama Android kurulum ekranını açacaktır.").setNegativeButton("Sonra",null).setPositiveButton("Kurulumu aç",(d,w)->openInstaller(result)).setNeutralButton("İndirilen dosyayı sil",(d,w)->{cancelDownload();status.setText("APK dosyası silindi");}).show();
+ }
+ private void openInstaller(ApkDelivery.Result result){
+  if(session==null||pendingApk!=result||!result.file.isFile())return;
+  if(Build.VERSION.SDK_INT>=26&&!getPackageManager().canRequestPackageInstalls()){
+   new AlertDialog.Builder(this).setTitle("Android kurulum izni gerekli").setMessage("Sadece bu uygulama için bilinmeyen uygulama yükleme izni Android ayarlarında sizin seçiminizle açılabilir. Döndüğünüzde Sonuç düğmesinden kurulumu tekrar açın.").setNegativeButton("İptal",null).setPositiveButton("İzin ayarını aç",(d,w)->{try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(android.content.ActivityNotFoundException e){status.setText("Android izin ekranı açılamadı");}}).show();return;
+  }
+  Uri uri=Uri.parse("content://"+VerifiedApkProvider.AUTHORITY+"/"+result.file.getName());
+  Intent install=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,VerifiedApkProvider.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+  install.setClipData(android.content.ClipData.newRawUri("Game APK",uri));
+  try{startActivity(install);status.setText("Android kurulum ekranı açıldı; kurulumu siz onaylayın.");}catch(android.content.ActivityNotFoundException|SecurityException e){status.setText("Android kurulum ekranı açılamadı");}
  }
  private void toggleNotifications(){
   if(notificationEnabling){notificationGeneration++;notificationEnabling=false;AgentSession.disableNotifications(this);status.setText("Bildirim açma iptal edildi");return;}
   if(AgentSession.preferences(this).getBoolean("notify",false)){AgentSession.disableNotifications(this);status.setText("Bildirimler kapatıldı");return;}
   try{if(session==null||!session.equals(AgentSession.load(this))){status.setText("Bildirim için güvenli otomatik giriş açık olmalı.");return;}}catch(Exception e){status.setText("Önce yeniden giriş yapın.");return;}
-  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_REQUEST);return;}
+  if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){permissionGeneration=generation;requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_REQUEST);return;}
+  android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(Build.VERSION.SDK_INT>=24&&nm!=null&&!nm.areNotificationsEnabled()){status.setText("Android bildirimleri kapalı. Uygulama ayarlarından açabilirsiniz.");return;}
   startNotifications();
  }
  private void startNotifications(){
   final String token=session;final int attempt=generation,request=++notificationGeneration;if(token==null)return;notificationEnabling=true;status.setText("Bildirim başlangıç durumu alınıyor…");
   network.execute(()->{try{org.json.JSONArray baseline=AgentSession.jobs(token);runOnUiThread(()->{if(destroyed||attempt!=generation||request!=notificationGeneration)return;notificationEnabling=false;try{if(!token.equals(AgentSession.load(this)))throw new IllegalStateException();status.setText(AgentSession.enableNotifications(this,baseline)?"Bildirimler açık (yaklaşık 15 dk veya daha geç)":"Bildirim başlatılamadı");}catch(Exception e){status.setText("Bildirim başlatılamadı.");}});}catch(Exception e){runOnUiThread(()->{if(destroyed||attempt!=generation||request!=notificationGeneration)return;notificationEnabling=false;status.setText("Bildirim başlatılamadı; bağlantıyı tekrar deneyin.");});}});
  }
- @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==NOTIFICATION_REQUEST){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED&&session!=null)startNotifications();else status.setText("Bildirim izni verilmedi");}}
+ @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==NOTIFICATION_REQUEST){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED&&session!=null&&permissionGeneration==generation)startNotifications();else status.setText("Bildirim izni verilmedi");}}
  @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
- @Override public void onDestroy(){destroyed=true;generation++;session=null;network.shutdownNow();web.stopLoading();web.destroy();super.onDestroy();}
+ @Override public void onDestroy(){destroyed=true;generation++;downloadGeneration++;session=null;network.shutdownNow();web.stopLoading();web.destroy();super.onDestroy();}
 }

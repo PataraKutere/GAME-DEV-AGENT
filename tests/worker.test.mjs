@@ -51,7 +51,7 @@ test('runner callback cannot roll back completed job, or overwrite another run',
 });
 test('explicit source recovery validates artifact and avoids duplicate dispatch',async(t)=>{
  const {env,sql}=realistic();const id=crypto.randomUUID();sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'original game task','godot','failed',uiRun+'123');
- let input;let count=0;t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'generated-source',size_in_bytes:50,expired:false}]});count++;input=JSON.parse(o.body).inputs;return new Response(null,{status:204})});
+ let input;let count=0;t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/runs/123'))return Response.json({id:123,event:'workflow_dispatch',status:'completed',display_title:'GDA | '+id});if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'generated-source',size_in_bytes:50,expired:false}]});count++;input=JSON.parse(o.body).inputs;return new Response(null,{status:204})});
  const recover=await worker.fetch(req('/api/jobs/'+id+'/recover','POST'),env);assert.equal(recover.status,201);assert.equal(input.resume_run,'123');assert.equal(input.publish_apk,'false');assert.equal(sql.prepare('SELECT COUNT(*) AS total FROM jobs').get().total,2);assert.equal((await worker.fetch(req('/api/jobs/'+id+'/recover','POST'),env)).status,409);assert.equal(count,1);
 });
 test('report callback 403 does not invalidate verified build, but a skipped verify cannot verify',async(t)=>{
@@ -98,7 +98,7 @@ test('real step progress persisted; failure diagnostics linked, event history au
 test('automatic bounded sync uses no dispatch and records denied GitHub status without false failure',async(t)=>{
  const {env,sql}=realistic();for(let ix=0;ix<3;ix++)sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(crypto.randomUUID(),'test game task','godot','running',uiRun+(700+ix));
  let calls=0;t.mock.method(globalThis,'fetch',async(url,o)=>{calls++;assert.match(url,/\/actions\/runs\/70\d$/);assert.equal(o.method,undefined);return new Response('{}',{status:403});});
- const result=await worker.fetch(req('/api/sync','POST'),env);assert.deepEqual(await result.json(),{checked:2,failed:2});assert.equal(calls,2);assert.equal(sql.prepare("SELECT COUNT(*) n FROM jobs WHERE status='running'").get().n,3);assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_events WHERE detail LIKE ?').get('%403%').n,2);
+ const result=await worker.fetch(req('/api/sync','POST'),env);assert.deepEqual(await result.json(),{checked:2,failed:2,matched:0,unmatched:0});assert.equal(calls,2);assert.equal(sql.prepare("SELECT COUNT(*) n FROM jobs WHERE status='running'").get().n,3);assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_events WHERE detail LIKE ?').get('%403%').n,2);
  const next=await worker.fetch(req('/api/sync','POST'),env);assert.equal((await next.json()).checked,1);assert.equal(calls,3);
  const empty=await worker.fetch(req('/api/sync','POST'),env);assert.equal((await empty.json()).checked,0);assert.equal(calls,3);
 });
@@ -131,4 +131,61 @@ test('configured stable APK is preferred over debug release without inventing a 
  });
  const result=await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);
  assert.equal((await result.json()).job.apk_url,base+'game-arm64-release.apk');
+});
+test('0004 preserves legacy jobs and adds nullable continuation lineage',()=>{
+ const sql=new DatabaseSync(':memory:');sql.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,idea TEXT,engine TEXT,status TEXT,created TEXT,run_url TEXT,detail TEXT); INSERT INTO jobs(id,idea,engine,status) VALUES('old','keep source','godot','verified')");
+ for(const file of ['0002-job-progress.sql','0003-progress-events.sql','0004-job-lineage.sql'])sql.exec(readFileSync(new URL('../cloud/migrations/'+file,import.meta.url),'utf8'));
+ const old=sql.prepare('SELECT * FROM jobs').get();assert.equal(old.status,'verified');assert.equal(old.idea,'keep source');assert.equal(old.parent_job_id,null);assert.equal(old.resume_mode,null);
+});
+test('unlinked legacy jobs cannot be guessed; explicit run requires canonical title and same numeric ID',async(t)=>{
+ const {env,sql}=realistic();const id=crypto.randomUUID(),other=crypto.randomUUID();sql.prepare('INSERT INTO jobs(id,idea,engine,status) VALUES(?,?,?,?)').run(id,'old task source','godot','queued');
+ let title='Oyun geliştir',returned='123',jobsCalls=0;
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.includes('/workflows/develop.yml/runs'))return Response.json({workflow_runs:[{id:123,display_title:title,event:'workflow_dispatch'}]});
+  if(url.endsWith('/runs/123'))return Response.json({id:Number(returned),display_title:title,path:'.github/workflows/develop.yml',event:'workflow_dispatch',status:'in_progress'});
+  if(url.endsWith('/jobs?per_page=50')){jobsCalls++;return Response.json({jobs:[]});}
+  throw Error('unexpected '+url);
+ });
+ const request=async(path,body)=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return worker.fetch(req('/api/jobs/'+id+'/'+path,'POST',body),env);};
+ const auto=await request('sync');assert.equal((await auto.json()).found,false);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,null);
+ assert.equal((await request('link',{run_id:'123'})).status,409);
+ title='GDA | '+other;assert.equal((await request('link',{run_id:'123'})).status,409);
+ title='GDA | '+id;returned='999';assert.equal((await request('link',{run_id:'123'})).status,409);
+ returned='123';sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(other,'other task','godot','running',uiRun+'123');
+ assert.equal((await request('link',{run_id:'123'})).status,409);assert.equal(jobsCalls,0);
+ // Different task is not altered, testing new proof with a cleared fixture only.
+ sql.prepare('DELETE FROM jobs WHERE id=?').run(other);
+ const linked=await request('link',{run_id:'123'});assert.equal(linked.status,200);assert.equal((await linked.json()).found,true);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,uiRun+'123');assert.equal(jobsCalls,1);
+});
+test('explicit continuation uses verified source, project context and idempotent request identity, no default publish',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),next=crypto.randomUUID();
+ sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('iron','PataraKutere/IRON-KINGDOM','main','Keep offline Vulkan');
+ sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url,project_id) VALUES(?,?,?,?,?,?)').run(id,'original task','godot','verified',uiRun+'123','iron');
+ let calls=0,inputs;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/runs/123'))return Response.json({id:123,event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed'});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'generated-source',expired:true,size_in_bytes:100},{name:'verified-game-build',expired:false,size_in_bytes:200},{name:'repair-checkpoint',expired:false,size_in_bytes:20}]});
+  if(url.endsWith('/dispatches')){calls++;inputs=JSON.parse(o.body).inputs;return new Response(null,{status:204});}throw Error('unexpected '+url);
+ });
+ const b={request_id:next,idea:'Add polished menu and persist camera'};
+ const first=await worker.fetch(req('/api/jobs/'+id+'/continue','POST',b),env);assert.equal(first.status,201);assert.equal(inputs.resume_mode,'continue');assert.equal(inputs.resume_run,'123');assert.match(inputs.idea,/Keep offline Vulkan/);assert.equal(inputs.publish_apk,'false');assert.equal(inputs.repository,undefined);
+ let task=sql.prepare('SELECT * FROM jobs WHERE id=?').get(next);assert.equal(task.parent_job_id,id);assert.equal(task.resume_mode,'continue');assert.equal(task.idea,b.idea);assert.equal(task.project_id,'iron');
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',b),env)).status,200);assert.equal(calls,1);
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',{...b,idea:'Different valid instruction'}),env)).status,409);
+ const history=await (await worker.fetch(req('/api/projects/iron/jobs'),env)).json();assert.equal(history.jobs.length,2);
+ assert.equal((await worker.fetch(req('/api/projects/iron/jobs','GET',null,'bad'),env)).status,401);
+});
+test('continuation rejects expired source and skipped verification without dispatch or new row',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID();sql.prepare('INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,?,?)').run(id,'old task','godot','verified',uiRun+'123');let pass=false;
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/runs/123'))return Response.json({id:123,event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed'});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:pass?'success':'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'repair-checkpoint',size_in_bytes:100,expired:false},{name:'generated-source',size_in_bytes:50,expired:true}]});
+  throw Error('dispatch should not happen');
+ });
+ const body={request_id:crypto.randomUUID(),idea:'Continue with updated graphics'};
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',body),env)).status,409);pass=true;
+ assert.equal((await worker.fetch(req('/api/jobs/'+id+'/continue','POST',body),env)).status,409);
+ assert.equal(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n,1);
 });

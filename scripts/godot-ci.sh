@@ -140,10 +140,10 @@ cert="$(python3 "$script_dir/apk-signing-cert.py" "$tmp/signing.txt")"
 mv "$tmp/signed.apk" "$apk"
 (cd "$project" && sha256sum game-arm64-debug.apk > game-arm64-debug.apk.sha256)
 # A fresh Actions debug key cannot be assumed update-compatible with previous APKs.
-python3 - "$cert" "$apk.signing.json" <<'PYSIGN'
+python3 - "$cert" "$apk.signing.json" "$apk.sha256" <<'PYSIGN'
 import json, sys
 cert = sys.argv[1]
 with open(sys.argv[2], "w", encoding="utf-8") as out:
-    json.dump({"signing": "debug-test", "certificate_sha256": cert, "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
+    json.dump({"signing": "debug-test", "certificate_sha256": cert, "apk_sha256": open(sys.argv[3], encoding="utf-8").read().split()[0], "update_compatibility": "requires matching previous certificate", "device_install_verified": False}, out, indent=2)
     out.write("\n")
 PYSIGN

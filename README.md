@@ -41,3 +41,6 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 - Geri alma: App ve OIDC seçeneklerini kapatınca eski token tabanlı bağlantı kullanılabilir. D1 ilerleme tabloları eklemelidir; eski Worker sürümü bunları kullanmadan çalışır. Yalnızca doğrulanan indirmeler gösterilir; test imzalı APK üretim imzası veya cihazda kurulum garantisi değildir.
 
 - 0.1.7: Worker, mevcut Cloudflare uyumluluk tarihiyle desteklenen manual redirect modunda GitHub yanıtlarını işler; yönlendirmeler izlenmez. APK sertifika doğrulaması yeni ve eski Android build-tools çıktı biçimlerini destekler.
+
+## OIDC canlı bağlantı denetimi
+`Runner bağlantı kontrolü` içindeki ayrı `oidc-check` işi, uzun ömürlü RUNNER_TOKEN kullanmadan GitHub imzalı kısa ömürlü kimliği doğrular. Denetim kimliği rapor yazamaz, görev başlatamaz, yalnızca en fazla iki mevcut görevin GitHub durumunu kontrol eder; özel görev içeriği yerine toplam sayıları döndürür. Sonuç raporu için ayrı workflow/audience kuralı geçerlidir.

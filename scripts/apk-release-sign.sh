@@ -44,10 +44,12 @@ python3 "$script_dir/apk-native-check.py" "$temp/signed.apk"
 unzip -tq "$temp/signed.apk"
 mv "$temp/signed.apk" "$out"
 (cd "$(dirname "$out")" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
-python3 - "$actual" "$out.signing.json" <<'PYMETA'
+python3 - "$actual" "$out.signing.json" "$apk.sha256" "$out.sha256" <<'PYMETA'
 import json, sys
 with open(sys.argv[2], "w", encoding="utf-8") as stream:
     json.dump({"signing":"configured-stable-key","certificate_sha256":sys.argv[1],
+               "source_apk_sha256":open(sys.argv[3], encoding="utf-8").read().split()[0],
+               "apk_sha256":open(sys.argv[4], encoding="utf-8").read().split()[0],
                "update_compatibility":"requires matching previous certificate and package ID",
                "device_install_verified":False},stream,indent=2)
     stream.write("\n")

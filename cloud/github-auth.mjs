@@ -4,6 +4,7 @@ const repo='PataraKutere/GAME-DEV-AGENT';
 const repoId='1509208619', ownerId='349989376';
 export const issuer='https://token.actions.githubusercontent.com';
 export const audience='https://game-dev-agent.28berat28.workers.dev/api/report';
+export const diagnosticAudience='https://game-dev-agent.28berat28.workers.dev/api/runner/oidc-check';
 const utf8=new TextEncoder(), decoder=new TextDecoder();
 const rsa={name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'};
 const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
@@ -46,15 +47,15 @@ export async function githubToken(env,fetcher=fetch){
  return env[scopedToken]??(env[scopedToken]=mint(env,fetcher));
 }
 export function isOidcEnabled(env){return env.RUNNER_OIDC_ENABLED==='1';}
-export async function verifyRunnerOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+async function verifyActionsOidc(token,run,scope,fetcher=fetch,now=Math.floor(Date.now()/1000)){
  try{
   if(typeof token!=='string'||token.length>16000||!id(run))return false;
   const parts=token.split('.');if(parts.length!==3||parts.some(p=>!/^[A-Za-z0-9_-]+$/.test(p)))return false;
   const [h,p,s]=parts,header=JSON.parse(decoder.decode(unb64(h))),claims=JSON.parse(decoder.decode(unb64(p)));
   // Validate fixed trust boundaries; never fetch a token-provided key URL.
-  if(header.alg!=='RS256'||typeof header.kid!=='string'||header.kid.length>128||header.jku||header.x5u)return false;
-  if(claims.iss!==issuer||claims.aud!==audience||claims.repository!==repo||claims.repository_id!==repoId||claims.repository_owner_id!==ownerId||
-     claims.ref!=='refs/heads/main'||claims.event_name!=='workflow_dispatch'||claims.workflow_ref!==repo+'/.github/workflows/develop.yml@refs/heads/main'||
+  if(header.alg!=='RS256'||typeof header.kid!=='string'||header.kid.length>128||header.jku||header.x5u||header.crit)return false;
+  if(claims.iss!==issuer||claims.aud!==scope.audience||claims.repository!==repo||claims.repository_id!==repoId||claims.repository_owner_id!==ownerId||
+     claims.ref!=='refs/heads/main'||!scope.events.includes(claims.event_name)||claims.workflow_ref!==repo+'/.github/workflows/'+scope.workflow+'@refs/heads/main'||
      claims.run_id!==run||!Number.isInteger(claims.exp)||!Number.isInteger(claims.iat)||!Number.isInteger(claims.nbf)||
      claims.nbf>now+30||claims.iat>now+30||claims.iat<now-600||claims.exp<=now||claims.exp-claims.iat>600)return false;
   const r=await fetcher(issuer+'/.well-known/jwks',{redirect:'manual',signal:AbortSignal.timeout(8000)});
@@ -65,4 +66,13 @@ export async function verifyRunnerOidc(token,run,fetcher=fetch,now=Math.floor(Da
   const key=await crypto.subtle.importKey('jwk',keys[0],rsa,false,['verify']);
   return await crypto.subtle.verify(rsa,key,unb64(s),utf8.encode(h+'.'+p));
  }catch{return false;}
+}
+
+// Probe tokens deliberately have a different audience and workflow scope.
+// They cannot authorize build callbacks or dispatch a workflow.
+export function verifyRunnerOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+ return verifyActionsOidc(token,run,{audience,events:['workflow_dispatch'],workflow:'develop.yml'},fetcher,now);
+}
+export function verifyDiagnosticOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+ return verifyActionsOidc(token,run,{audience:diagnosticAudience,events:['push','workflow_dispatch'],workflow:'runner-check.yml'},fetcher,now);
 }
