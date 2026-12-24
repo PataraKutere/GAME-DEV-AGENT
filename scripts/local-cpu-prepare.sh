@@ -11,6 +11,15 @@ curl --fail --location --proto '=https' --connect-timeout 15 --max-time 180 --ma
 echo "$sha  $model.partial" | sha256sum -c -
 mv "$model.partial" "$model"
 # Official project PyPI source; CPU only. Bounded compiler parallelism, no GPU service.
-CMAKE_ARGS="-DGGML_CUDA=OFF -DGGML_NATIVE=OFF" CMAKE_BUILD_PARALLEL_LEVEL=2 timeout 420 python -m pip install --disable-pip-version-check --no-cache-dir 'llama-cpp-python==0.3.38'
+# Prefer the project's official CPU wheel; if there is no compatible wheel,
+# use the previously verified pinned PyPI source build. No third-party wheel index.
+mkdir -p "$dir/wheel"
+if timeout 45 python -m pip download --no-deps --only-binary=:all: --index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -d "$dir/wheel" 'llama-cpp-python==0.3.38'; then
+  wheels=("$dir"/wheel/*.whl)
+  test "${#wheels[@]}" -eq 1
+  timeout 90 python -m pip install --disable-pip-version-check --no-cache-dir "${wheels[0]}"
+else
+  CMAKE_ARGS="-DGGML_CUDA=OFF -DGGML_NATIVE=OFF" CMAKE_BUILD_PARALLEL_LEVEL=2 timeout 420 python -m pip install --disable-pip-version-check --no-cache-dir 'llama-cpp-python==0.3.38'
+fi
 python -c 'from llama_cpp import Llama; print("Local llama runtime available")'
 printf 'GDA_LOCAL_MODEL_PATH=%s\n' "$model" >> "${GITHUB_ENV:?}"

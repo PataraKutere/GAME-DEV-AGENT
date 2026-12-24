@@ -29,11 +29,12 @@ def main():
     if not tasks or any(task["files"]!=[FILE] for task in tasks):
         raise ValueError("Local planner exceeded exact requested file")
     error=""
+    hud_blocks=[line for line in original.splitlines() if "score_label.text =" in line]
     # The model proposes all edits itself, constrained to the specified source and exact replacements.
     for attempt in range(3):
         try:
-            reply=model.ask("code","Return ONLY a top-level JSON array of {path,old,new}. Three small exact replacements for the HUD: start text, live text, finish text. Keep spaces and indentation exactly. Use src/main.gd only; do not rewrite entire source. No markdown. No commands.",
-                json.dumps({"goal":GOAL,"plan":tasks,"source":original,"previous_error":error},ensure_ascii=False))
+            reply=model.ask("code","Return ONLY a top-level JSON array of {path,old,new}. Make three small exact replacements of the three provided HUD assignment lines: start, live, finish. For finish, a valid GDScript conditional expression can select the win or timeout string by score. Keep spaces and indentation exactly. Use src/main.gd only. No markdown. No commands.",
+                json.dumps({"goal":GOAL,"plan":tasks,"exact_original_hud_lines":hud_blocks,"context":"score is int, timer.time_left is seconds, _finish runs either on timeout or after all crystals are collected; Godot 4 uses Python-style inline conditional expressions.","previous_error":error},ensure_ascii=False))
             edits=decode(reply)
             if not isinstance(edits,list) or len(edits)>3:
                 raise ValueError("Expected no more than three exact HUD edits")
