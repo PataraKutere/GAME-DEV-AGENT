@@ -46,7 +46,11 @@ jobs:
           GDA_CRYSTAL_ACCEPTANCE: '1'
         run: |
           set -o pipefail
-          bash scripts/godot-ci.sh out/game out/apk-identity.json | tee out/runtime.log
+          # Export from a disposable copy, matching the production workflow.
+          # Godot import creates .uid metadata; keep the actual AI-edited source receipt unchanged.
+          cp -a out/game out/build
+          bash scripts/godot-ci.sh out/build out/apk-identity.json | tee out/runtime.log
+          cp out/build/game-arm64-debug.apk out/build/game-arm64-debug.apk.sha256 out/build/game-arm64-debug.apk.signing.json out/game/
       - name: Verify real local AI APK lineage and objective proof
         run: PYTHONPATH=. python scripts/local-crystal-run-final.py out/game out/local-ai-receipt.json out/runtime.log
       - uses: actions/upload-artifact@v4
