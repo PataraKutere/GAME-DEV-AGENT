@@ -1,0 +1,74 @@
+"""Optional, keyless CPU inference on a standard runner; no inference service or billing."""
+import hashlib
+import os
+import time
+from pathlib import Path
+
+MODEL = "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF:Q4_K_M"
+MODEL_SHA256 = "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
+CONTEXT = 8192
+CALL_LIMIT = 8
+TOTAL_SECONDS = 600
+
+def verify_model(path):
+    p = Path(path)
+    if not p.is_file() or p.stat().st_size > 1_500_000_000:
+        raise ValueError("Missing or oversized local GGUF model")
+    with p.open("rb") as stream:
+        if stream.read(4) != b"GGUF":
+            raise ValueError("Not a GGUF model")
+        stream.seek(0)
+        if hashlib.file_digest(stream, "sha256").hexdigest() != MODEL_SHA256:
+            raise ValueError("Local GGUF checksum mismatch")
+    return p
+
+class LocalCpuProvider:
+    name = "local_cpu"
+    models = {"plan": MODEL, "code": MODEL}
+    def __init__(self, path, factory=None):
+        self.path=verify_model(path)
+        self.factory=factory
+        self.engine=None
+        self.calls=0
+        self.response_metadata=[]
+        self.started=None
+
+    def ask(self, role, system, prompt):
+        if role not in self.models:
+            raise ValueError("Unknown local inference role")
+        if self.calls >= CALL_LIMIT:
+            raise RuntimeError("Local CPU call budget exhausted")
+        if self.started is None:
+            self.started=time.monotonic()
+        if time.monotonic()-self.started >= TOTAL_SECONDS:
+            raise RuntimeError("Local CPU time budget exhausted")
+        # Long contexts cannot be silently cut: incorrect partial source is unsafe.
+        if len(system)+len(prompt)>24000:
+            raise ValueError("Local CPU context too large; split the task")
+        self.calls+=1
+        if self.engine is None:
+            if self.factory is None:
+                try:
+                    from llama_cpp import Llama
+                except ImportError as exc:
+                    raise RuntimeError("Local CPU runtime not installed") from exc
+                self.factory=Llama
+            self.engine=self.factory(model_path=str(self.path),n_ctx=CONTEXT,n_gpu_layers=0,
+                n_threads=max(1,min(4,os.cpu_count() or 1)),verbose=False,seed=42,chat_format="chatml")
+        max_tokens=1536 if role=="code" else 768
+        if len(self.engine.tokenize((system+"\n"+prompt).encode())) + max_tokens + 128 > CONTEXT:
+            raise ValueError("Local CPU context too large; split the task")
+        start=time.monotonic()
+        # llama_cpp accepts stopping criteria with input_ids / scores, boolean return.
+        deadline=min(self.started+TOTAL_SECONDS,start+150)
+        result=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
+            max_tokens=max_tokens,temperature=0.0,stream=False,
+            stopping_criteria=lambda _ids,_scores: time.monotonic()>=deadline)
+        choice=result["choices"][0]
+        if time.monotonic()>=deadline or choice.get("finish_reason")!="stop":
+            raise ValueError("Local CPU response truncated; use smaller edits")
+        content=choice.get("message",{}).get("content")
+        if not isinstance(content,str) or not content.strip():
+            raise ValueError("Empty local CPU response")
+        self.response_metadata.append({"role":role,"model":MODEL,"cost":0,"local":True})
+        return content

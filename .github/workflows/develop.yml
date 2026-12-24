@@ -216,6 +216,10 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=100" --jq '.jobs[].steps[] | select(.name == "Record quota deferred" and .conclusion == "success") | .name' | grep -Fx "Record quota deferred"
           python3 -m agent.quota_checkpoint out/game-report.json
           test -s out/game-mission.json
+      - name: Prepare optional local CPU fallback
+        if: vars.LOCAL_CPU_AI == '1' && (vars.AI_PROVIDER == '' || vars.AI_PROVIDER == 'auto') && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        continue-on-error: true
+        run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
         if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks') && inputs.job_id != '51541173-2920-4000-8000-000000000006'

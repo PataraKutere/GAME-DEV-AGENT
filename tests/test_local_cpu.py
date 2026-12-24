@@ -1,0 +1,46 @@
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from agent.local_cpu import LocalCpuProvider
+from agent.providers import ModelRouter
+
+class FakeEngine:
+    def __init__(self, **kwargs):
+        assert kwargs["n_gpu_layers"]==0 and kwargs["verbose"] is False
+    def tokenize(self, data): return list(data)
+    def create_chat_completion(self, **kwargs):
+        return {"choices":[{"finish_reason":"stop","message":{"content":"[]"}}]}
+
+class LocalCpuTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.path=Path(self.temp.name)/"model.gguf"
+        self.path.write_bytes(b"GGUF fixture only, not a model")
+        self.checksum=hashlib.sha256(self.path.read_bytes()).hexdigest()
+    def tearDown(self): self.temp.cleanup()
+    def test_reject_tampered_model(self):
+        with self.assertRaisesRegex(ValueError, "checksum"): LocalCpuProvider(self.path)
+    def test_lazy_local_only_no_key(self):
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum):
+            p=LocalCpuProvider(self.path,FakeEngine)
+            self.assertIsNone(p.engine)
+            self.assertEqual(p.ask("plan","short","short"),"[]")
+            self.assertEqual(p.response_metadata[0]["cost"],0)
+            self.assertTrue(p.response_metadata[0]["local"])
+    def test_context_refusal(self):
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum):
+            p=LocalCpuProvider(self.path,FakeEngine)
+            with self.assertRaisesRegex(ValueError,"context"):
+                p.ask("plan","short","x"*25000)
+    def test_router_uses_local_on_zero_quota(self):
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum),patch.dict(os.environ,{"OPENROUTER_API_KEY":"fixture","GDA_LOCAL_MODEL_PATH":str(self.path)},clear=True),patch("agent.providers.free_remaining",return_value=0):
+            r=ModelRouter()
+            self.assertEqual([x.name for x in r.providers],["openrouter","local_cpu"])
+            r.providers[-1].factory=FakeEngine
+            self.assertEqual(r.ask("plan","short","short"),"[]")
+    def test_no_model_not_implicitly_downloaded(self):
+        with patch.dict(os.environ,{},clear=True):
+            with self.assertRaises(ValueError): ModelRouter()

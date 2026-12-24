@@ -1,0 +1,26 @@
+name: Local CPU AI acceptance
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'agent/local_cpu.py'
+      - 'scripts/local-cpu-prepare.sh'
+      - 'scripts/local-cpu-smoke.py'
+      - '.github/workflows/local-cpu-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare checksum-pinned free local CPU model
+        run: bash scripts/local-cpu-prepare.sh
+      - name: Verify actual planning and source patch without inference API
+        run: PYTHONPATH=. timeout 360 python scripts/local-cpu-smoke.py

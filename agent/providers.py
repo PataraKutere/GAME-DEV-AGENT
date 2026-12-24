@@ -118,6 +118,14 @@ class ModelRouter:
                 if any(p.name == "openrouter" and p.models == {"plan":model,"code":model} for p in self.providers):
                     continue
                 self.providers.append(Provider("openrouter", model, model))
+        # An explicitly prepared, checksum-pinned local model is the last free fallback.
+        # Never download models or use an external inference endpoint implicitly here.
+        if os.getenv("GDA_LOCAL_MODEL_PATH"):
+            from .local_cpu import LocalCpuProvider
+            try:
+                self.providers.append(LocalCpuProvider(os.environ["GDA_LOCAL_MODEL_PATH"]))
+            except (ValueError, OSError):
+                pass
         if not self.providers:
             raise ValueError('No explicitly configured free AI provider')
         self.calls = 0
