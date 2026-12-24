@@ -4,6 +4,7 @@ on:
     paths:
       - 'android-agent/**'
       - '.github/workflows/agent-android.yml'
+      - 'scripts/android16-install-test.sh'
   workflow_dispatch:
     inputs:
       signing_mode:

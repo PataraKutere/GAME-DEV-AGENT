@@ -128,7 +128,7 @@ if [ -n "${GDA_NOTIFICATION_PROBE_APK:-}" ]; then
   [[ "$package" = com.patarakutere.demirgame ]]
   "$adb" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
   "$adb" install -t "$GDA_NOTIFICATION_PROBE_APK" | tee "$logdir/notification-probe-install.txt" | grep -qx Success
-  timeout 60 "$adb" shell am instrument -w com.patarakutere.demirgame.probe/com.patarakutere.gamedevagent.NotificationScheduleProbe | tee "$logdir/notification-probe.txt"
+  timeout 60 "$adb" shell am instrument -w -r com.patarakutere.demirgame.probe/com.patarakutere.gamedevagent.NotificationScheduleProbe | tee "$logdir/notification-probe.txt"
   grep -F 'PASS notification scheduler accepted persisted network-constrained work and opt-out cancelled it' "$logdir/notification-probe.txt"
   grep -F 'INSTRUMENTATION_CODE: -1' "$logdir/notification-probe.txt"
 fi
