@@ -17,7 +17,7 @@ MAX_SRC_FILES = 12
 MAX_SRC_BYTES = 512 * 1024
 FIXED = {"main.tscn", "project.godot", "export_presets.cfg"}
 SRC_SUFFIXES = {".gd", ".tscn", ".tres", ".json"}
-FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "GDA_CREATOR3D_TOUCH", "GDA_CREATOR3D_CAMERA", "PASS isolated Godot compiler per-patch check", "green-apk-proof.json", "game-runtime-probe.json")
+FORBIDDEN_PROOF_TEXT = ("GDA_RUNTIME_PROBE", "GDA_CREATOR3D_PROBE", "GDA_CREATOR3D_TOUCH", "GDA_CREATOR3D_CAMERA", "PASS isolated Godot compiler per-patch check", "PASS isolated Godot runtime per-patch check", "GDA_TRUSTED_STAGE=smoke", "green-apk-proof.json", "game-runtime-probe.json")
 # Defense in depth for obvious external process, network and native extension
 # APIs. It is not a substitute for the existing restricted runtime namespace.
 EXTERNAL_API = re.compile(r"\bOS\s*\.\s*(?:execute(?:_with_pipe)?|create_process|create_instance|shell_open|shell_show_in_file_manager)\b|\b(?:HTTPRequest|HTTPClient|TCPServer|StreamPeerTCP|PacketPeerUDP|UDPServer|WebSocketPeer|WebSocketMultiplayerPeer|ENetMultiplayerPeer|WebRTCPeerConnection|WebRTCMultiplayerPeer|GDExtensionManager|GDExtension|JavaScriptBridge)\b|https?://",re.I)

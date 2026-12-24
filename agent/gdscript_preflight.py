@@ -8,12 +8,12 @@ import re
 # Read-only Godot 4 class/API guidance from concrete compiler regression.
 GODOT4_GUIDE = (
     "Godot 4 ONLY: use CharacterBody3D with velocity and move_and_slide(), "
-    "CollisionShape3D child of a physics body, Camera3D (current=true), keep mesh attached to the moving body in third person. Position the camera after add_child then look_at the actor; for first person parent the camera to the body and frame visible world geometry. "
+    "CollisionShape3D child of a physics body; assign size to BoxShape3D or BoxMesh, NEVER CharacterBody3D. Declare player: CharacterBody3D and camera: Camera3D so invalid properties fail compilation. Camera3D (current=true), keep mesh attached to the moving body in third person. Position the camera after add_child then look_at the actor; for first person parent the camera to the body and frame visible world geometry. "
     "DirectionalLight3D, StandardMaterial3D, BoxMesh, BoxShape3D.size (not extents). "
     "InputMap is a singleton: InputMap.add_action(), InputEventKey.new(), "
-    "physical_keycode=KEY_D, InputMap.action_add_event(). "
+     "physical_keycode=KEY_D, InputMap.action_add_event(). Call InputMap.add_action before reading a custom action; OR use an existing ui_right action. Assign velocity once from combined inputs, not two overwriting if/else blocks. "
     "Never use Godot 3 SpatialMaterial, CubeMesh, Quat, InputMap.new or unfinished expressions. "
-    "Use rotation=Vector3(...), player.velocity = Vector3(...), then player.move_and_slide() with zero arguments. On Node3D use get_viewport().get_visible_rect() and type-check event is InputEventScreenTouch before event.position. Use BoxShape3D.size, not extents. Finish every function, bracket and string."
+    "A requested movement touch button must be a visible TouchScreenButton with a RectangleShape2D or texture_normal, action set to the same registered movement action, and positioned inside viewport. Use rotation=Vector3(...), player.velocity = Vector3(...), then player.move_and_slide() with zero arguments. On Node3D use get_viewport().get_visible_rect() and type-check event is InputEventScreenTouch before event.position. Use BoxShape3D.size, not extents. Finish every function, bracket and string."
 )
 
 def code_mask(source):

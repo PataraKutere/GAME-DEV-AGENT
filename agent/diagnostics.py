@@ -18,7 +18,7 @@ def first_build_error(path):
             line=re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",line).strip()
             if first is not None:
                 return first+"\n"+line[:500] if line.startswith("at:") else first
-            if re.search(r"script error|parse error|^error:|^curl:|^timeout:",line,re.I):
+            if re.search(r"script error|parse error|^error:|^curl:|^timeout:|^Creator3D (?:probe cannot|active root|active camera|has no supported|input caused|moving body)",line,re.I):
                 first=line[:500]
         return first or "Build failed without a concrete compiler diagnostic."
 

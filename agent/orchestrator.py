@@ -4,7 +4,7 @@ from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
 from .context import collect, excerpt_context, enforce_visible_edits, source_symbols, resolve
 from .patch import apply_blocks
-from .verifier import verify
+from .verifier import verify,touch_button_requested
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 from .dependency_order import prerequisite_move, MAX_MOVES
 from . import compact_edits, asset_catalog
@@ -292,7 +292,10 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     # regressions before committing or spending more on build.
                     for path in {e["path"] for e in edits if e["path"].endswith(".gd")}:
                         check_source(resolve(root,path).read_text(),path,bootstrap=initial_creator and path=="src/main.gd")
-                ok,error=verify(root,engine,existing_missing=existing_missing)
+                # Once an explicit movement touch button is accepted, keep
+                # that observed behavior on subsequent patches and resumes.
+                require_touch=creator and (touch_button_requested(task) or any(row.get("status")=="static_pass" and touch_button_requested(row.get("task",{})) for row in results))
+                ok,error=verify(root,engine,existing_missing=existing_missing,require_touch=require_touch)
                 if not ok:
                     if engine=="godot":
                         move=prerequisite_move(task,pending,missing_dependencies(root)-existing_missing,dependency_moves)
