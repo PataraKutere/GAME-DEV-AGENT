@@ -4,6 +4,12 @@
 set -euo pipefail
 apk="$(realpath "$1")"
 logdir="$(realpath -m "$2")"
+package="${3:-org.gamedevagent.game}"
+component="${4:-org.gamedevagent.game/com.godot.game.GodotAppLauncher}"
+expected_version="${5:-}"
+[[ "$package" =~ ^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$ ]]
+[[ "$component" == "$package/"* ]]
+[[ -z "$expected_version" || "$expected_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 mkdir -p "$logdir"
 export ANDROID_USER_HOME="${RUNNER_TEMP:?}/gda-android-user"
 export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -52,11 +58,22 @@ if [ "$status" -ne 0 ]; then
   exit 1
 fi
 grep -qx 'Success' "$logdir/install.txt" || { echo "No verified install success"; exit 1; }
-"$adb" shell pm path org.gamedevagent.game | tee "$logdir/package.txt" | grep -q '^package:'
-"$adb" shell am start -W -n org.gamedevagent.game/com.godot.game.GodotAppLauncher | tee "$logdir/launch.txt"
+"$adb" shell pm path "$package" | tee "$logdir/package.txt" | grep -q '^package:'
+"$adb" shell am start -W -n "$component" | tee "$logdir/launch.txt"
 sleep 8
-"$adb" shell pidof org.gamedevagent.game | tee "$logdir/process.txt" | grep -Eq '[0-9]+'
+"$adb" shell pidof "$package" | tee "$logdir/process.txt" | grep -Eq '[0-9]+'
 "$adb" logcat -d -s AndroidRuntime >"$logdir/runtime-logcat.txt" || true
-if grep -q 'Process: org.gamedevagent.game,' "$logdir/runtime-logcat.txt"; then echo "Game runtime crash"; exit 1; fi
+if grep -Fq "Process: $package," "$logdir/runtime-logcat.txt"; then echo "Game runtime crash"; exit 1; fi
 "$adb" exec-out screencap -p > "$logdir/launch.png"
-echo "PASS exact existing ARM64 APK was installed and launched on Android API 36 emulator (not a physical phone)."
+if [ -n "$expected_version" ]; then
+  "$adb" shell dumpsys package "$package" > "$logdir/package-metadata.txt"
+  grep -F "versionName=$expected_version" "$logdir/package-metadata.txt"
+  # Agent version header and signed-out entry are actual native UI evidence;
+  # never enter a real panel access key or touch user jobs in smoke testing.
+  "$adb" shell uiautomator dump /sdcard/gda-smoke.xml
+  "$adb" pull /sdcard/gda-smoke.xml "$logdir/ui.xml" >/dev/null
+  grep -F "APK $expected_version" "$logdir/ui.xml" >/dev/null
+  grep -F "Güvenli giriş" "$logdir/ui.xml" >/dev/null
+  echo "PASS native APK version header and signed-out UI verified on API 36 emulator."
+fi
+echo "PASS exact existing APK was installed and launched on Android API 36 emulator (not a physical phone)."

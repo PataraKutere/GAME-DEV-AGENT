@@ -7,7 +7,12 @@ version_dir=4.8.stable
 base="https://github.com/godotengine/godot-builds/releases/download/$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "$tmp/godot.zip"
+if [ -n "${GDA_ENGINE_ARCHIVE:-}" ]; then
+    test -s "$GDA_ENGINE_ARCHIVE"
+    cp "$GDA_ENGINE_ARCHIVE" "$tmp/godot.zip"
+else
+    curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_linux.x86_64.zip" -o "$tmp/godot.zip"
+fi
 unzip -q "$tmp/godot.zip" -d "$tmp"
 godot="$tmp/Godot_v${version}_linux.x86_64"
 timeout 180 "$godot" --headless --path "$project" --editor --import --quit 2>&1 | tee "$tmp/import.log"
@@ -28,7 +33,12 @@ if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR:' "$tmp/crystal.log"; then exit 1; fi
 fi
 # Export debug APK using matching official templates and runner SDK.
-curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
+if [ -n "${GDA_TEMPLATES_ARCHIVE:-}" ]; then
+    test -s "$GDA_TEMPLATES_ARCHIVE"
+    cp "$GDA_TEMPLATES_ARCHIVE" "$tmp/templates.zip"
+else
+    curl --fail --location --connect-timeout 20 --max-time 300 --retry 2 "$base/Godot_v${version}_export_templates.tpz" -o "$tmp/templates.zip"
+fi
 unzip -q "$tmp/templates.zip" -d "$tmp"
 mkdir -p "$HOME/.local/share/godot/export_templates/$version_dir"
 cp -a "$tmp/templates/." "$HOME/.local/share/godot/export_templates/$version_dir/"
