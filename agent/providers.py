@@ -5,7 +5,9 @@ class TransientProviderError(RuntimeError):
     pass
 
 class QuotaDeferred(RuntimeError):
-    pass
+    def __init__(self,message,reason="unknown"):
+        super().__init__(message)
+        self.reason=reason if reason in ("local_cpu_budget","free_model_budget","remote_quota") else "unknown"
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -168,7 +170,7 @@ class ModelRouter:
                     continue
             for attempt in range(2):
                 if self.calls >= 25:
-                    raise RuntimeError('Router call limit reached')
+                    raise QuotaDeferred('Per-run free router call budget exhausted; preserve checkpoint','free_model_budget')
                 if quota == 0 and getattr(provider, 'name', None) == 'openrouter':
                     deferred = True
                     break
@@ -218,12 +220,12 @@ class ModelRouter:
             raise RuntimeError("Model response truncated or context too large; split task")
         if local_problem:
             if "work budget exhausted" in local_problem:
-                raise QuotaDeferred(local_problem)
+                raise QuotaDeferred(local_problem,"local_cpu_budget")
             raise RuntimeError(local_problem)
         if deferred:
             local_attempted=any(getattr(p,"name",None)=="local_cpu" for p in self.providers)
             reason="; local CPU fallback did not complete the request" if local_attempted else "; local CPU fallback not prepared"
-            raise QuotaDeferred('Free quota exhausted'+reason+'; checkpoint retained')
+            raise QuotaDeferred('Free quota exhausted'+reason+'; checkpoint retained','remote_quota')
         raise RuntimeError('All configured free providers unavailable: ' + ', '.join(failures))
 
 

@@ -1,0 +1,79 @@
+// Only explicitly opted-in new missions may resume in the background.
+// No paid provider, no automatic restart of an old/failed/cancelled job,
+// no duplicate dispatch after an ambiguous response.
+import {requestProviderReadiness} from './provider-readiness.mjs';
+export const AUTO_BUDGET=2;
+export const AUTO_WINDOW_MS=24*60*60*1000;
+export const AUTO_PAUSE_MS=15*60*1000;
+const PROBE_INTERVAL_MS=2*60*60*1000;
+const REMOTE_FRESH_MS=30*60*1000;
+const kinds=new Set(['local_cpu_budget','free_model_budget','remote_quota','unknown']);
+export function quotaKind(s){return kinds.has(s)?s:'unknown';}
+export function autoPreference(enabled,now=Date.now()){return enabled===true?[AUTO_BUDGET,now+AUTO_WINDOW_MS]:[0,null];}
+export async function markWaitingQuota(env,id,reason,now=Date.now()){
+ // Signed late callbacks may improve an earlier sync-only unknown reason,
+ // but never reset the existing deadline or extend original opt-in.
+ await env.DB.prepare("UPDATE jobs SET quota_reason=CASE WHEN ?='unknown' THEN COALESCE(quota_reason,'unknown') ELSE ? END,quota_deferred_at=COALESCE(quota_deferred_at,?),auto_resume_due_at=CASE WHEN auto_resume_budget>0 AND auto_resume_until>? THEN COALESCE(auto_resume_due_at,?) ELSE auto_resume_due_at END WHERE id=? AND status='waiting_quota' AND cancel_requested_at IS NULL").bind(quotaKind(reason),quotaKind(reason),now,now,now+AUTO_PAUSE_MS,id).run();
+}
+async function note(env,row,detail,due,budget=null){
+ await env.DB.prepare("UPDATE jobs SET auto_resume_detail=?,auto_resume_due_at=?,auto_resume_budget=COALESCE(?,auto_resume_budget) WHERE id=? AND status='waiting_quota' AND cancel_requested_at IS NULL AND recovered_by IS NULL").bind(detail,due,budget,row.id).run();
+}
+function positiveFresh(row,readiness,now){
+ if(!readiness)return false;
+ let data;try{data=JSON.parse(readiness.details)}catch{return false;}
+ const checked=Date.parse(String(readiness.checked_at).replace(' ','T')+'Z');
+ return Number.isFinite(checked)&&checked>=row.quota_deferred_at&&checked<=now&&now-checked<=REMOTE_FRESH_MS&&data.openrouter?.state==='known'&&Number.isInteger(data.openrouter.remaining)&&data.openrouter.remaining>=2;
+}
+async function githubIdle(env,gh){
+ for(const status of ['queued','in_progress']){
+  const r=await gh(env,'/actions/workflows/develop.yml/runs?event=workflow_dispatch&status='+status+'&per_page=1');
+  if(!r.ok)return false;
+  const body=await r.json();
+  if(!Number.isSafeInteger(body.total_count)||body.total_count!==0||!Array.isArray(body.workflow_runs)||body.workflow_runs.length!==0)return false;
+ }
+ return true;
+}
+export async function processAutoResume(env,gh,resume,now=Date.now()){
+ const row=await env.DB.prepare("SELECT * FROM jobs WHERE diagnostic=0 AND status='waiting_quota' AND auto_resume_budget>0 AND auto_resume_until>? AND auto_resume_due_at<=? AND recovered_by IS NULL AND cancel_requested_at IS NULL AND quota_deferred_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM job_resume_requests r WHERE r.job_id=jobs.id) ORDER BY auto_resume_due_at,created LIMIT 1").bind(now,now).first();
+ if(!row)return {state:'none'};
+ const delay=now+AUTO_PAUSE_MS;
+ // Atomic due-time lease. Concurrent cron and manual requests cannot create
+ // a second continuation; resumeQuotaJob also claims recovered_by atomically.
+ const leased=await env.DB.prepare("UPDATE jobs SET auto_resume_due_at=? WHERE id=? AND status='waiting_quota' AND auto_resume_budget>0 AND auto_resume_until>? AND auto_resume_due_at<=? AND recovered_by IS NULL AND cancel_requested_at IS NULL").bind(delay,row.id,now,now).run();
+ if(!leased.meta.changes)return {state:'leased'};
+ try{
+  if(row.quota_reason!=='local_cpu_budget'){
+   const readiness=await env.DB.prepare('SELECT checked_at,details FROM provider_readiness WHERE id=1').first();
+   if(!positiveFresh(row,readiness,now)){
+    await note(env,row,'Ücretsiz uzak kota henüz doğrulanmadı; yeni üretim başlatılmadı.',now+30*60*1000);
+    await requestProviderReadiness(env,gh,PROBE_INTERVAL_MS);
+    return {state:'waiting_free_budget'};
+   }
+  }
+  // Avoid replacing a user's pending Actions run in the single concurrency group.
+  // Unknown provider/Actions state is not permission to start more work.
+  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first();
+  if(active||!await githubIdle(env,gh)){
+   await note(env,row,'GitHub başka bir görev çalıştırıyor veya durumu doğrulanamıyor; bekleniyor.',delay);
+   return {state:'busy'};
+  }
+  const fresh=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
+  if(!fresh||fresh.cancel_requested_at!=null||fresh.status!=='waiting_quota'||fresh.recovered_by||fresh.auto_resume_budget<1||fresh.auto_resume_until<=now)return {state:'changed'};
+  const id=crypto.randomUUID();
+  const result=await resume(env,fresh,{request_id:id},true);
+  const body=await result.json();
+  if(result.ok&&body.dispatched===true)return {state:'resumed',id};
+  const current=await env.DB.prepare('SELECT recovered_by FROM jobs WHERE id=?').bind(row.id).first();
+  if(current?.recovered_by)return {state:'dispatch_uncertain',id:current.recovered_by};
+  if(body.busy===true){await note(env,row,'Bir kullanıcı görevi başlatıldı; otomatik devam sırada kalıyor.',delay);return {state:'busy'};}
+  if(result.status===409||result.status===400){
+   await note(env,row,'Otomatik devam için kesin kaynak veya durum doğrulanamadı; otomatik deneme durduruldu.',null,0);
+   return {state:'blocked'};
+  }
+  await note(env,row,'Devam isteği bağlantısı doğrulanamadı; daha sonra tekrar denetlenecek.',now+30*60*1000);
+  return {state:'retry_later'};
+ }catch{
+  await note(env,row,'Devam denetimi geçici olarak başarısız; yeni çalışma durumu belirsiz.',now+30*60*1000);
+  return {state:'retry_later'};
+ }
+}

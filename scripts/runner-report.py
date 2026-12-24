@@ -171,6 +171,10 @@ def main():
         status='waiting_quota'
         detail='Free AI quota or compute budget reached; exact source checkpoint preserved; no verified build.'
     data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
+    if status=="waiting_quota" and env.get("RUNNER_OIDC_ENABLED")=="1":
+        reason=env.get("QUOTA_REASON","unknown")
+        data["quota_reason"]=reason if reason in ("local_cpu_budget","free_model_budget","remote_quota") else "unknown"
+
     if verified and not running and env.get("RUNNER_OIDC_ENABLED")=="1" and env.get("GAMEPLAY_SUMMARY"):
         try:
             raw=env["GAMEPLAY_SUMMARY"]

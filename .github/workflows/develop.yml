@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
+      quota_reason: ${{ steps.quota.outputs.quota_reason }}
     env:
       TARGET_REPO: ${{ inputs.repository }}
       TARGET_BRANCH: ${{ inputs.branch }}
@@ -375,6 +376,7 @@ jobs:
     timeout-minutes: 120
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
+      quota_reason: ${{ steps.quota.outputs.quota_reason }}
       gameplay_summary: ${{ steps.gameplay.outputs.gameplay }}
     permissions:
       contents: read
@@ -700,6 +702,7 @@ jobs:
           GENERATE: ${{ needs.generate.result }}
           VERIFY: ${{ needs.verify.result }}
           QUOTA_DEFERRED: ${{ needs.generate.outputs.quota_deferred == 'true' || needs.verify.outputs.quota_deferred == 'true' }}
+          QUOTA_REASON: ${{ needs.generate.outputs.quota_reason || needs.verify.outputs.quota_reason || 'unknown' }}
           RELEASE: ${{ needs.release.result }}
           GAMEPLAY_SUMMARY: ${{ needs.verify.outputs.gameplay_summary }}
           RUNNER_TOKEN: ${{ vars.RUNNER_OIDC_ENABLED == '0' && secrets.RUNNER_TOKEN || '' }}

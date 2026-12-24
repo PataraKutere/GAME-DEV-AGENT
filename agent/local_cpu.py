@@ -77,7 +77,10 @@ class LocalCpuProvider:
         reason=None
         try:
             for frame in stream:
-                if time.monotonic()>=deadline:
+                now=time.monotonic()
+                if now>=self.started+TOTAL_SECONDS:
+                    raise RuntimeError("Local CPU time budget exhausted")
+                if now>=deadline:
                     raise ValueError("Local CPU response truncated; time budget reached")
                 for choice in frame.get("choices",[]):
                     part=choice.get("delta",{}).get("content")
@@ -86,7 +89,10 @@ class LocalCpuProvider:
         finally:
             close=getattr(stream,"close",None)
             if close: close()
-        if time.monotonic()>=deadline or reason!="stop":
+        now=time.monotonic()
+        if now>=self.started+TOTAL_SECONDS:
+            raise RuntimeError("Local CPU time budget exhausted")
+        if now>=deadline or reason!="stop":
             raise ValueError("Local CPU response truncated; use smaller edits")
         content="".join(chunks)
         if not isinstance(content,str) or not content.strip():

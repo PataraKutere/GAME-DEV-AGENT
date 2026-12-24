@@ -266,3 +266,21 @@ The panel shows actual passed, failed and unverified cases with observed
 before/after values and repair outcome, and clearly labels an absent report.
 Existing task rows are unchanged by additive migration 0012. This report is
 not a full game acceptance or physical Android performance assessment.
+
+## 0.4.2: opt-in bounded automatic quota continuation
+New tasks started with the visible automatic-continuation option get up to
+two automatic continuations within a fixed 24-hour window. Existing jobs
+remain unenrolled. A real per-run local CPU budget exhaustion (typed in the
+signed final callback) can retry on a fresh runner after 15 minutes; remote
+quota waits for a recent positive free quota counter measured after deferral.
+Only eligible opted-in waiting tasks trigger a read-only quota probe (at
+most once per two hours for automatic checks). There is no paid fallback.
+A cron lease plus atomic recovered-by claim prevent duplicate dispatch. The
+same exact source checkpoint and original context are required, the retry
+budget and expiry are inherited by the child, and automatic continuation
+waits if a user task is queued/running or Actions state cannot be verified.
+A missing source blocks automatic retry rather than creating a new game.
+Cancellation and the separate stop-auto-resume button prevent future
+automatic starts; existing active work is not cancelled by the latter.
+Continuation uses private verified output, not an automatic public release.
+Migration 0013 defaults all existing tasks to zero automatic retries.

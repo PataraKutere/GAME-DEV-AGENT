@@ -358,6 +358,7 @@ test('signed OIDC quota report persists exact run and legacy callback alone cann
  const {env,sql}=realistic();env.RUNNER_OIDC_ENABLED='1';
  const id=crypto.randomUUID(),legacyId=crypto.randomUUID(),rid='9867',legacyRid='9868';
  for(const [key,r] of [[id,rid],[legacyId,legacyRid]])sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,?,'running',?)").run(key,'real task','godot',uiRun+r);
+ sql.prepare('UPDATE jobs SET auto_resume_budget=2,auto_resume_until=? WHERE id=?').run(Date.now()+3600000,id);
  const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
  const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),jwk=await crypto.subtle.exportKey('jwk',pair.publicKey),now=Math.floor(Date.now()/1000);
  const prefix=b64({alg:'RS256',kid:'quota'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud:'https://game-dev-agent.28berat28.workers.dev/api/report',repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/develop.yml@refs/heads/main',run_id:rid,iat:now-5,nbf:now-5,exp:now+240});
@@ -369,12 +370,13 @@ test('signed OIDC quota report persists exact run and legacy callback alone cann
   if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[]});
   throw Error('unexpected '+url);
  });
- const body=(key,r)=>({id:key,status:'waiting_quota',detail:'free quota deferred',run_url:uiRun+r});
+ const body=(key,r)=>({id:key,status:'waiting_quota',detail:'free quota deferred',run_url:uiRun+r,quota_reason:'local_cpu_budget'});
  const sync=async(key)=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(key);return (await(await worker.fetch(req('/api/jobs/'+key+'/sync','POST'),env)).json()).job;};
  assert.equal((await sync(id)).status,'failed');
  const actual=await worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:auth},body:JSON.stringify(body(id,rid))}),env);
  assert.equal((await actual.json()).updated,1);
  assert.equal((await sync(id)).status,'waiting_quota');assert.equal(sql.prepare('SELECT quota_report_run FROM jobs WHERE id=?').get(id).quota_report_run,rid);
+ const typed=sql.prepare('SELECT quota_reason,quota_deferred_at,auto_resume_due_at FROM jobs WHERE id=?').get(id);assert.equal(typed.quota_reason,'local_cpu_budget');assert.ok(typed.auto_resume_due_at>typed.quota_deferred_at);
  assert.equal((await(await worker.fetch(req('/api/report','POST',body(legacyId,legacyRid),'runner'),env)).json()).updated,1);
  assert.equal((await sync(legacyId)).status,'failed');assert.equal(sql.prepare('SELECT quota_report_run FROM jobs WHERE id=?').get(legacyId).quota_report_run,null);
 });
@@ -703,4 +705,71 @@ test('OIDC gameplay summary accepts only exact successful verify attempt, persis
  sql.prepare("UPDATE jobs SET cancel_requested_at=1,status='cancelled' WHERE id=?").run(id);attempt=3;
  assert.equal((await(await report({...summary,run_attempt:3},await auth(3))).json()).gameplay,'not_stored');
  assert.equal(sql.prepare('SELECT gameplay_summary_attempt FROM jobs WHERE id=?').get(id).gameplay_summary_attempt,2);
+});
+
+test('new auto-resume preference is explicit, idempotent, and stop does not cancel current job',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),old=crypto.randomUUID();let dispatches=[];
+ t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/dispatches')){dispatches.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}throw Error('unexpected '+url);});
+ const b={request_id:id,idea:'Build a real Android puzzle game',engine:'godot',auto_resume:true};
+ assert.equal((await worker.fetch(req('/api/jobs','POST',b),env)).status,201);
+ assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(id).auto_resume_budget,2);
+ assert.equal(dispatches[0].auto_resume,undefined);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{...b,auto_resume:false}),env)).status,409);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',{request_id:old,idea:'Build another game with old client',engine:'godot'}),env)).status,201);
+ assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(old).auto_resume_budget,0);
+ assert.equal((await(await worker.fetch(req('/api/jobs/'+id+'/auto-resume-stop','POST'),env)).json()).stopped,true);
+ const stopped=sql.prepare('SELECT status,auto_resume_budget FROM jobs WHERE id=?').get(id);assert.equal(stopped.status,'dispatched');assert.equal(stopped.auto_resume_budget,0);assert.equal(dispatches.length,2);
+});
+
+test('local-budget automatic resume preserves exact mission, spends at most two retry rights and does not touch legacy or cancelled jobs',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),old=crypto.randomUUID(),now=Date.now(),rid='78123';
+ const baseIdea='Build a complete adventure; preserve existing source';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,auto_resume_budget,auto_resume_until,auto_resume_due_at,quota_reason,quota_deferred_at) VALUES(?,?,'godot','waiting_quota',?,?,2,?,?,?,?)").run(id,baseIdea,uiRun+rid,JSON.stringify({idea:baseIdea,engine:'godot',publish_apk:'true'}),now+3600000,now-1,'local_cpu_budget',now-60000);
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,'godot','waiting_quota',?)").run(old,'Legacy task',uiRun+'78124');
+ let dispatched=[],sourceId=id,sourceRid=rid,busy=false;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.includes('/workflows/develop.yml/runs?event=workflow_dispatch&status='))return Response.json({total_count:busy?1:0,workflow_runs:busy?[{id:999}]:[]});
+  if(url.endsWith('/actions/runs/'+sourceRid))return Response.json({id:Number(sourceRid),event:'workflow_dispatch',display_title:'GDA | '+sourceId,status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure',steps:[{name:'Record quota deferred',conclusion:'success'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'generated-source',expired:false,size_in_bytes:123}]});
+  if(url.endsWith('/dispatches')){dispatched.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}
+  throw Error('unexpected '+url);
+ });
+ const cron=()=>{let pending;worker.scheduled({},env,{waitUntil(p){pending=p}});return pending;};
+ busy=true;await cron();assert.equal(dispatched.length,0);
+ busy=false;sql.prepare('UPDATE jobs SET auto_resume_due_at=? WHERE id=?').run(Date.now()-1,id);
+ await Promise.all([cron(),cron()]);assert.equal(dispatched.length,1);
+ const child=dispatched[0].job_id;
+ assert.equal(dispatched[0].resume_run,rid);assert.equal(dispatched[0].idea,baseIdea);assert.equal(dispatched[0].resume_mode,'resume_tasks');assert.equal(dispatched[0].publish_apk,'false');
+ const row=sql.prepare('SELECT auto_resume_budget,auto_resume_until,parent_job_id FROM jobs WHERE id=?').get(child);
+ assert.equal(row.auto_resume_budget,1);assert.equal(row.parent_job_id,id);assert.equal(row.auto_resume_until,now+3600000);
+ sourceId=child;sourceRid='78125';sql.prepare("UPDATE jobs SET status='waiting_quota',run_url=?,quota_reason='local_cpu_budget',quota_deferred_at=?,auto_resume_due_at=? WHERE id=?").run(uiRun+sourceRid,Date.now()-60000,Date.now()-1,child);
+ await cron();assert.equal(dispatched.length,2);const grand=dispatched[1].job_id;
+ assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(grand).auto_resume_budget,0);
+ sql.prepare("UPDATE jobs SET status='waiting_quota',quota_reason='local_cpu_budget',quota_deferred_at=?,auto_resume_due_at=? WHERE id=?").run(Date.now()-60000,Date.now()-1,grand);
+ await cron();assert.equal(dispatched.length,2);assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(old).recovered_by,null);
+});
+
+test('remote free quota resumes only with a fresh positive measured quota and never if cancelled',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),rid='72123',now=Date.now();let probes=0,dispatches=0;
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,auto_resume_budget,auto_resume_until,auto_resume_due_at,quota_reason,quota_deferred_at) VALUES(?,?,'godot','waiting_quota',?,?,2,?,?,?,?)").run(id,'Original game mission',uiRun+rid,JSON.stringify({idea:'Original game mission',engine:'godot'}),now+3600000,now-1,'remote_quota',now-60000);
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/workflows/quota-check.yml/dispatches')){probes++;return new Response(null,{status:204});}
+  if(url.includes('/workflows/develop.yml/runs?event=workflow_dispatch&status='))return Response.json({total_count:0,workflow_runs:[]});
+  if(url.endsWith('/actions/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure',steps:[{name:'Record quota deferred',conclusion:'success'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'generated-source',expired:false,size_in_bytes:123}]});
+  if(url.endsWith('/dispatches')){dispatches++;return new Response(null,{status:204});}
+  throw Error('unexpected '+url);
+ });
+ const cron=()=>{let pending;worker.scheduled({},env,{waitUntil(p){pending=p}});return pending;};
+ await cron();assert.equal(probes,1);assert.equal(dispatches,0);
+ sql.prepare('UPDATE jobs SET auto_resume_due_at=? WHERE id=?').run(Date.now()-1,id);
+ await cron();assert.equal(probes,1);assert.equal(dispatches,0);
+ sql.prepare("INSERT INTO provider_readiness(id,run_id,checked_at,details) VALUES(1,'99',datetime('now'),?)").run(JSON.stringify({openrouter:{state:'known',remaining:3}}));
+ sql.prepare('UPDATE jobs SET auto_resume_due_at=? WHERE id=?').run(Date.now()-1,id);
+ await cron();assert.equal(dispatches,1);
+ const child=sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(id).recovered_by;
+ sql.prepare("UPDATE jobs SET status='waiting_quota',cancel_requested_at=?,auto_resume_due_at=?,quota_deferred_at=?,quota_reason='local_cpu_budget' WHERE id=?").run(Date.now(),Date.now()-1,Date.now()-60000,child);
+ await cron();assert.equal(dispatches,1);
 });

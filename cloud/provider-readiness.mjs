@@ -38,9 +38,9 @@ export async function getProviderReadiness(env){
 }
 
 // Owner explicitly clicks the check. No cron or AI generation is attached to this endpoint.
-export async function requestProviderReadiness(env,gh){
+export async function requestProviderReadiness(env,gh,minInterval=60000){
  const now=Date.now();
- const result=await env.DB.prepare('INSERT INTO provider_readiness_requests(id,requested_at) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET requested_at=excluded.requested_at WHERE requested_at<=?').bind(now,now-60000).run();
+ const result=await env.DB.prepare('INSERT INTO provider_readiness_requests(id,requested_at) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET requested_at=excluded.requested_at WHERE requested_at<=?').bind(now,now-Math.max(60000,minInterval)).run();
  if(!result.meta?.changes)return json({requested:false,already_requested:true},202);
  try{
   const response=await gh(env,'/actions/workflows/quota-check.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main'})});

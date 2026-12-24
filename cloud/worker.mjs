@@ -1,3 +1,4 @@
+import {autoPreference,markWaitingQuota,processAutoResume,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
@@ -214,6 +215,7 @@ async function syncJob(env,id,candidateId=null){
  if(cancelling&&state==='waiting_quota'){state='cancelled';detail='GitHub çalışma kota nedeniyle durdu; kullanıcı devam isteğini iptal etti.';}
  await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,apk_url=?,artifact_url=?,diagnostics_url=?,progress_json=? WHERE id=? AND (run_url IS NULL OR run_url=?) AND (status NOT IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\') OR ? IN (\'verified\',\'failed\',\'cancelled\',\'waiting_quota\')) AND NOT (status=\'waiting_quota\' AND quota_report_run IS NOT NULL AND ?=\'failed\') AND status<>\'cancelled\' AND (status<>\'cancel_requested\' OR ?=1)').bind(state,cancelling?('İptal talebinden önce GitHub çalışması sonuçlandı · '+detail).slice(0,1000):detail,runBase+rid,apk,artifact,diagnostics,progress?JSON.stringify(progress):null,id,runBase+rid,state,state,cancelling&&run.status==='completed'?1:0).run();
  const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+ if(updated?.status==='waiting_quota')await markWaitingQuota(env,id,'unknown');
  if(updated?.status===state&&(row.status!==state||row.detail!==updated.detail||row.progress_json!==JSON.stringify(progress)))await recordEvent(env,id,state,updated.detail,progress);
  return json({job:updated,found:true});
  }catch{return syncFailure(env,row,'GitHub eşitleme bağlantısı başarısız. Durum korunuyor.');}
@@ -272,7 +274,7 @@ function projectContext(idea,project,previous){
  return context;
 }
 async function jobFingerprint(b){
- const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true});
+ const body=JSON.stringify({idea:b.idea.trim(),engine:b.engine,project_id:b.project_id||null,publish_apk:b.publish_apk===true,use_repository_base:b.use_repository_base===true,...(b.auto_resume===true?{auto_resume:true}:{})});
  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body))),x=>x.toString(16).padStart(2,'0')).join('');
 }
 function sameCreatedJob(row,fingerprint){
@@ -280,14 +282,14 @@ function sameCreatedJob(row,fingerprint){
  return snapshot?.request_fingerprint===fingerprint?json({id:row.id,existing:true,status:row.status,dispatched:!['queued','dispatching','cancel_requested','cancelled'].includes(row.status)}):json({error:'İstek kimliği başka bir görevde kullanılmış'},409);
 }
 async function continueJob(env,row,b){
- if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000||(b.publish_apk!==undefined&&typeof b.publish_apk!=='boolean'))return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
+ if(!b||typeof b.request_id!=='string'||!uuid.test(b.request_id)||typeof b.idea!=='string'||b.idea.trim().length<10||b.idea.length>4000||(b.publish_apk!==undefined&&typeof b.publish_apk!=='boolean')||(b.auto_resume!==undefined&&typeof b.auto_resume!=='boolean'))return json({error:'Geçerli talimat (10–4000 karakter) ve istek kimliği gerekiyor'},400);
  if(!row||row.diagnostic||row.status!=='verified')return json({error:'Sadece doğrulanmış bir yapıdan yeni geliştirme başlatılabilir'},409);
  const idea=b.idea.trim(),id=b.request_id,publish=b.publish_apk===true&&row.engine==='godot'?'true':'false';
  if(reservedDiagnostic(id))return json({error:'Ayrılmış görev kimliği'},400);
  const replay=previous=>{
   if(previous.parent_job_id!==row.id||previous.resume_mode!=='continue'||previous.idea!==idea)return json({error:'İstek kimliği başka bir işlemde kullanılmış'},409);
   let snapshot;try{snapshot=JSON.parse(previous.dispatch_inputs_json||'null');}catch{}
-  if(snapshot?.publish_apk!==undefined&&snapshot.publish_apk!==publish)return json({error:'Aynı devam isteğinin yayın tercihi değiştirilemez'},409);
+  if(snapshot?.publish_apk!==undefined&&snapshot.publish_apk!==publish||((snapshot?.auto_resume===true)!==(b.auto_resume===true)))return json({error:'Aynı devam isteğinin yayın veya otomatik devam tercihi değiştirilemez'},409);
   return json({id,existing:true,status:previous.status,dispatched:!['queued','dispatching','cancel_requested','cancelled'].includes(previous.status)});
  };
  const previous=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
@@ -300,7 +302,7 @@ async function continueJob(env,row,b){
  // A project or the same selected standalone source may have only one active
  // continuation. Prevent double branches even when two devices submit at once.
  const active="status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested')";
- const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,?,?,?,?,?,'continue',?,'ready' WHERE EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='verified' AND run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND "+active+" AND ((? IS NOT NULL AND project_id=?) OR parent_job_id=?))").bind(id,idea,row.engine,row.project_id||null,source.rid,row.id,JSON.stringify(inputs),row.id,row.run_url,row.project_id||null,row.project_id||null,row.id).run();
+ const claim=await env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,?,?,?,?,?,'continue',?,'ready',?,? WHERE EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='verified' AND run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND "+active+" AND ((? IS NOT NULL AND project_id=?) OR parent_job_id=?))").bind(id,idea,row.engine,row.project_id||null,source.rid,row.id,JSON.stringify({...inputs,auto_resume:b.auto_resume===true}),...autoPreference(b.auto_resume),row.id,row.run_url,row.project_id||null,row.project_id||null,row.id).run();
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?replay(prior):json({error:'Bu kaynak veya proje için aktif bir geliştirme var; önceki görev tamamlanmadan yeni işlem başlatılmadı'},409);}
  return dispatch(env,id,inputs);
 }
@@ -329,9 +331,10 @@ async function rebuildVerifiedJob(env,row,b){
  if(child?.parent_job_id!==row.id||child.resume_mode!=='rebuild')return json({error:'Yeniden paketleme isteği doğrulanamadı'},409);
  return dispatch(env,id,inputs);
 }
-async function resumeQuotaJob(env,row,b){
+async function resumeQuotaJob(env,row,b,automatic=false){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
  if(!row||row.diagnostic||row.status!=='waiting_quota'||row.cancel_requested_at!=null)return json({error:'Yalnız ücretsiz kota bekleyen görev devam ettirilebilir'},409);
+ if(automatic&&(row.auto_resume_budget<1||row.auto_resume_until<=Date.now()))return json({error:'Otomatik devam süresi veya hakkı doldu'},409);
  const id=b.request_id;
  if(row.recovered_by){
   const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.recovered_by).first();
@@ -361,10 +364,15 @@ async function resumeQuotaJob(env,row,b){
  if(!snapshot||snapshot.engine!==row.engine||typeof snapshot.idea!=='string'||!snapshot.idea.trim()||snapshot.idea.length>8000)return json({error:'Özgün görev talimatı kaydı eksik; güvenli devam başlatılmadı'},409);
  const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_tasks',publish_apk:'false',push_branch:'false'};
  const [claim]=await env.DB.batch([
-  env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='waiting_quota' AND recovered_by IS NULL AND diagnostic=0 AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)").bind(id,row.id,id),
-  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',?,'ready' FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
+  env.DB.prepare("UPDATE jobs SET recovered_by=?,auto_resume_detail=CASE WHEN ?=1 THEN 'Saklanan kaynaktan otomatik devam başlatılıyor.' ELSE auto_resume_detail END WHERE id=? AND status='waiting_quota' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?) AND (?=0 OR (auto_resume_budget>0 AND auto_resume_until>? AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-2 hours'))))").bind(id,automatic?1:0,row.id,id,automatic?1:0,Date.now()),
+  env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,idea,engine,project_id,?,id,'resume_tasks',?,'ready',MAX(0,auto_resume_budget-?),auto_resume_until FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),automatic?1:0,row.id,id)
  ]);
- if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Devam isteği zaten kaydedildi'},409);}
+ if(!claim.meta.changes){
+  const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+  if(prior?.parent_job_id===row.id&&prior.resume_mode==='resume_tasks')return json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)});
+  if(automatic&&await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first())return json({error:'Aktif kullanıcı görevi var',busy:true},409);
+  return json({error:'Devam isteği zaten kaydedildi'},409);
+ }
  return dispatch(env,id,inputs);
 }
 // Explicit recovery of a real failed Godot build. Preserve original mission, exact
@@ -505,11 +513,11 @@ async function authorized(request,secret){
  const b=await crypto.subtle.digest('SHA-256',enc.encode('Bearer '+secret));
  let n=0;const aa=new Uint8Array(a),bb=new Uint8Array(b);for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;
 }
-export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil(Promise.allSettled([syncPending(config),processResumeRequest(config)]));},async fetch(request,bindings){
+export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{await Promise.allSettled([syncPending(config),processResumeRequest(config)]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.2',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -581,6 +589,8 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      const r=await env.DB.prepare('UPDATE jobs SET status=?,detail=?,run_url=?,quota_report_run=COALESCE(?,quota_report_run) WHERE id=? AND (run_url IS NULL OR run_url=?) AND status IN ('+placeholders+') AND NOT EXISTS (SELECT 1 FROM jobs AS other WHERE other.run_url=? AND other.id<>?)').bind(b.status,b.detail,b.run_url,oidc&&b.status==='waiting_quota'?decodeRun(b.run_url):null,b.id,b.run_url,...acceptable,b.run_url,b.id).run();
      if(oidc&&b.status==='waiting_quota'){
        await env.DB.prepare("UPDATE jobs SET quota_report_run=? WHERE id=? AND run_url=? AND status='waiting_quota'").bind(decodeRun(b.run_url),b.id,b.run_url).run();
+       const current=await env.DB.prepare('SELECT run_url,status FROM jobs WHERE id=?').bind(b.id).first();
+       if(current?.run_url===b.run_url&&current.status==='waiting_quota')await markWaitingQuota(env,b.id,quotaKind(b.quota_reason));
      }
      if(r.meta.changes)await recordEvent(env,b.id,b.status,b.detail,null);
      // Record actual authenticated final callback even if reconciliation already reached terminal state.
@@ -614,6 +624,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(b.project_id!==undefined&&(typeof b.project_id!=='string'||!projectId.test(b.project_id)))return json({error:'Proje kimliği geçersiz'},400);
      if(b.request_id!==undefined&&(typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id)))return json({error:'Geçerli istek kimliği gerekli'},400);
      if(b.use_repository_base!==undefined&&(typeof b.use_repository_base!=='boolean'||!b.project_id))return json({error:'Kaynak seçimi kayıtlı proje gerektirir'},400);
+     if(b.auto_resume!==undefined&&typeof b.auto_resume!=='boolean')return json({error:'Otomatik devam tercihi geçersiz'},400);
      const id=b.request_id||crypto.randomUUID(),fingerprint=b.request_id?await jobFingerprint(b):null;
      if(b.request_id){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();if(existing)return sameCreatedJob(existing,fingerprint);}
      const inputs={idea:b.idea.trim(),engine:b.engine,publish_apk:b.engine==='godot'&&b.publish_apk===true?'true':'false'};
@@ -633,12 +644,12 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
       }else{inputs.repository=project.repository;inputs.branch=project.branch;}
       inputs.idea=projectContext(inputs.idea,project,previous);
      }
-     const snapshot={...inputs,...(project?{project_repository:project.repository,project_branch:project.branch}:{}),...(fingerprint?{request_fingerprint:fingerprint}:{})};
-     const insertArgs=[id,b.idea.trim(),b.engine,b.project_id||null,inputs.resume_run||null,parent,inputs.resume_mode||null,JSON.stringify(snapshot)];
+     const snapshot={...inputs,...(project?{project_repository:project.repository,project_branch:project.branch}:{}),...(fingerprint?{request_fingerprint:fingerprint}:{}),auto_resume:b.auto_resume===true};
+     const insertArgs=[id,b.idea.trim(),b.engine,b.project_id||null,inputs.resume_run||null,parent,inputs.resume_mode||null,JSON.stringify(snapshot),...autoPreference(b.auto_resume)];
      const guarded=!!project&&!b.use_repository_base;
      // Atomic check+insert prevents two distinct simultaneous requests from
      // branching the same mutable project checkpoint unintentionally.
-     const insert=guarded?"INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) SELECT ?,?,?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested')) AND COALESCE((SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1),'')=?":'INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase) VALUES(?,?,?,?,?,?,?,?,\'ready\')';
+     const insert=guarded?"INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,?,?,?,?,?,?,?,'ready',?,? WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE diagnostic=0 AND project_id=? AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested')) AND COALESCE((SELECT id FROM jobs WHERE diagnostic=0 AND project_id=? AND status='verified' ORDER BY created DESC,rowid DESC LIMIT 1),'')=?":'INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) VALUES(?,?,?,?,?,?,?,?,\'ready\',?,?)';
      const created=await env.DB.prepare(insert).bind(...insertArgs,...(guarded?[project.id,project.id,previous?.id||'']:[])).run();
      if(!created.meta.changes){const existing=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return existing&&fingerprint?sameCreatedJob(existing,fingerprint):json({error:guarded?'Bu projede başka görev başlatıldı; aynı kaynakla çakışan iş açılmadı':'Görev kimliği çakıştı'},409);}
      return dispatch(env,id,inputs);
@@ -661,11 +672,19 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
    }
    const artifactDownload=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/artifact-download$/i);
    if(artifactDownload&&method==='GET'){const id=artifactDownload[1];if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);return jobArtifactDownload(env,id);}
-   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified|repair-failed|cancel)$/);
+   const jobAction=path.match(/^\/api\/jobs\/([a-f0-9-]+)\/(sync|recover|events|link|continue|resume-quota|rebuild-verified|repair-failed|cancel|auto-resume-stop)$/);
    if(jobAction&&jobAction[2]==='events'&&method==='GET'){const [,id]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Geçersiz görev kimliği'},400);const rows=await env.DB.prepare('SELECT status,detail,progress_json,created_at FROM job_events WHERE job_id=? ORDER BY created_at DESC,rowid DESC LIMIT 30').bind(id).all();return json({events:rows.results});}
    if(jobAction&&jobAction[2]!=='events'&&method==='POST'){
     const [,id,action]=jobAction;if(!uuid.test(id)||reservedDiagnostic(id))return json({error:'Görev kimliği geçersiz'},400);
     if(action==='cancel')return await cancelJob(env,id);
+    if(action==='auto-resume-stop'){
+      const stopped=await env.DB.prepare("UPDATE jobs SET auto_resume_budget=0,auto_resume_due_at=NULL,auto_resume_detail='Kullanıcı otomatik devamı kapattı.' WHERE id=? AND diagnostic=0 AND recovered_by IS NULL AND cancel_requested_at IS NULL AND auto_resume_budget>0").bind(id).run();
+      const row=await env.DB.prepare('SELECT id,auto_resume_budget,recovered_by,status FROM jobs WHERE id=? AND diagnostic=0').bind(id).first();
+      if(!row)return json({error:'Görev bulunamadı'},404);
+      if(row.recovered_by)return json({error:'Devam görevi açıldı; otomatik devamı yeni görevden durdurun.',id:row.recovered_by},409);
+      if(stopped.meta.changes)await recordEvent(env,id,row.status,'Kullanıcı otomatik devamı kapattı; mevcut görev iptal edilmedi.',null);
+      return json({stopped:row.auto_resume_budget===0});
+    }
     if(action==='sync')return syncJob(env,id);
     if(action==='link'){const raw=await request.text();if(raw.length>300)return json({error:'İstek çok uzun'},413);let b;try{b=JSON.parse(raw);}catch{return json({error:'Geçersiz JSON'},400);}if(!b||typeof b.run_id!=='string'||!runId.test(b.run_id))return json({error:'Sayısal GitHub çalışma kimliği gerekli'},400);return syncJob(env,id,b.run_id);}
     if(!githubConfigured(env)||(!env.RUNNER_TOKEN&&!isOidcEnabled(env)))return json({error:'GitHub ve Runner bağlantısı gerekli'},503);

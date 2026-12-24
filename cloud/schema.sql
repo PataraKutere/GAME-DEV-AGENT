@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS jobs (
  cancel_sent_at INTEGER,
  dispatch_phase TEXT,
  gameplay_summary_json TEXT,
- gameplay_summary_attempt INTEGER
+ gameplay_summary_attempt INTEGER,
+ auto_resume_budget INTEGER NOT NULL DEFAULT 0,
+ auto_resume_until INTEGER,
+ auto_resume_due_at INTEGER,
+ auto_resume_detail TEXT,
+ quota_reason TEXT,
+ quota_deferred_at INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS projects (

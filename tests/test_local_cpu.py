@@ -53,6 +53,12 @@ class LocalCpuTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"truncated"):
                 p.ask("plan","short","short")
             self.assertFalse(p.response_metadata)
+    def test_cumulative_time_budget_is_distinct_from_truncated_single_answer(self):
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum),patch("agent.local_cpu.TOTAL_SECONDS",10),patch("agent.local_cpu.time.monotonic",side_effect=[0,0,0,11]):
+            p=LocalCpuProvider(self.path,FakeEngine)
+            with self.assertRaisesRegex(RuntimeError,"time budget exhausted"):
+                p.ask("plan","short","short")
+            self.assertFalse(p.response_metadata)
     def test_no_model_not_implicitly_downloaded(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(ValueError): ModelRouter()

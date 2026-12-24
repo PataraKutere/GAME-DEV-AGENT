@@ -45,7 +45,7 @@ test('console renders actual progress/version and sends only explicit repair and
  assert.equal(requests.filter(r=>r.opts.method==='POST').length,0);
  assert.equal(ids.jobs.children.length,4);
  assert.equal(ids.completedCount.textContent,'1 doğrulanmış kaynak');
- ids.publish.checked=true;ids.idea.value='Preserve unsent draft';
+ ids.publish.checked=true;ids.autoResume.checked=true;ids.idea.value='Preserve unsent draft';
  const pick=all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et');assert.ok(pick);pick.onclick();
  assert.equal(ids.idea.value,'Preserve unsent draft');assert.equal(ids.publish.checked,true);assert.equal(ids.project.disabled,true);assert.equal(ids.projectField.hidden,true);
  assert.match(ids.resumeInfo.textContent,/Kayıtlı proje gerekmiyor/);assert.match(ids.resumeInfo.textContent,/567/);
@@ -54,7 +54,7 @@ test('console renders actual progress/version and sends only explicit repair and
  // Re-select exact verified source and submit a new instruction deliberately.
  all(ids.completedRows).find(n=>n.textContent==='Geliştirmeye devam et').onclick();ids.idea.value='Refine the existing game HUD';await ids.submit.onclick();
  const continuation=requests.find(r=>r.path==='/api/jobs/'+verified+'/continue');assert.equal(continuation.opts.method,'POST');
- const continuationBody=JSON.parse(continuation.opts.body);assert.equal(continuationBody.idea,'Refine the existing game HUD');assert.equal(continuationBody.publish_apk,true);assert.match(continuationBody.request_id,/^[a-f0-9-]{36}$/);
+ const continuationBody=JSON.parse(continuation.opts.body);assert.equal(continuationBody.idea,'Refine the existing game HUD');assert.equal(continuationBody.publish_apk,true);assert.equal(continuationBody.auto_resume,true);assert.match(continuationBody.request_id,/^[a-f0-9-]{36}$/);
  assert.equal(requests.filter(r=>r.path==='/api/jobs'&&r.opts.method==='POST').length,0);
  assert.equal(ids.resumeBox.hidden,true);ids.publish.checked=false;
  ids.jobFilter.value='failed';ids.jobFilter.onchange();assert.equal(ids.jobs.children.length,1);

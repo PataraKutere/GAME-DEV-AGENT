@@ -14,7 +14,7 @@ sql.prepare("INSERT INTO jobs(id,idea,engine,status,detail,run_url) VALUES(?,?,'
 const observed={schema:1,run_attempt:2,scope:'bounded_cases_only',candidate_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),cases:[{name:'1. Crystal score',result:'passed',before:0,after:1},{name:'2. Victory',result:'unverified',before:null,after:null}],repair:{state:'not_attempted',baseline:null}};
 sql.prepare('UPDATE jobs SET gameplay_summary_json=?,gameplay_summary_attempt=? WHERE id=?').run(JSON.stringify(observed),2,verifiedId);
 
-sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase) VALUES(?,?,'godot','queued','ready')").run(queuedId,'Fixture: queued cancellable task');
+sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase,auto_resume_budget,auto_resume_until) VALUES(?,?,'godot','queued','ready',2,?)").run(queuedId,'Fixture: queued cancellable task',Date.now()+86400000);
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -39,15 +39,22 @@ try{
  console.log('PASS actual Chromium gameplay report, observed scalar values, unverified case and exact attempt');
 
  await page.locator('#idea').fill('Keep draft, improve menu and controls');
+ if(!await page.locator('#autoResume').isChecked())throw Error('New-task auto-resume preference not visible');
+ await page.locator('#autoResume').uncheck();
  await page.getByText('Kaynak ve yayın seçenekleri',{exact:true}).click();
  await page.locator('#publish').check();
  const beforeJobs=sql.prepare('SELECT COUNT(*) n FROM jobs').get().n;
  await page.locator('#completedRows').getByRole('button',{name:'Geliştirmeye devam et'}).click();
- if(!await page.locator('#resumeBox').isVisible()||!await page.locator('#engine').isDisabled()||!await page.locator('#project').isDisabled()||await page.locator('#idea').inputValue()!=='Keep draft, improve menu and controls'||!await page.locator('#publish').isChecked())throw Error('Exact source selection or draft preservation failed');
+ if(!await page.locator('#resumeBox').isVisible()||!await page.locator('#engine').isDisabled()||!await page.locator('#project').isDisabled()||await page.locator('#idea').inputValue()!=='Keep draft, improve menu and controls'||!await page.locator('#publish').isChecked()||await page.locator('#autoResume').isChecked())throw Error('Exact source selection or draft preservation failed');
  if(sql.prepare('SELECT COUNT(*) n FROM jobs').get().n!==beforeJobs)throw Error('Selecting a completed project created a job');
  await page.locator('#cancelResume').click();
  if(await page.locator('#resumeBox').isVisible()||await page.locator('#engine').isDisabled())throw Error('Source selection could not be cleared');
  const queued=page.locator('#jobs article').filter({hasText:'Fixture: queued cancellable task'});
+ await queued.getByRole('button',{name:'Otomatik devamı kapat'}).click();
+ await page.waitForFunction(()=>document.getElementById('message').textContent.includes('Otomatik devam kapatıldı'));
+ const stopped=sql.prepare('SELECT status,auto_resume_budget FROM jobs WHERE id=?').get(queuedId);
+ if(stopped.status!=='queued'||stopped.auto_resume_budget!==0)throw Error('Stopping automatic resume cancelled current job or left budget');
+ console.log('PASS actual Chromium automatic continuation preference and stop without task cancellation');
  await queued.getByRole('button',{name:'Görevi iptal et'}).click();
  await page.waitForFunction(()=>document.getElementById('message').textContent.includes('iptal edildi'));
  if(sql.prepare('SELECT status FROM jobs WHERE id=?').get(queuedId).status!=='cancelled')throw Error('Fresh queued job cancellation did not persist');

@@ -46,7 +46,10 @@ def main():
     p.add_argument("--output",type=Path)
     a=p.parse_args()
     if not deferred(a.report): raise SystemExit("No structured quota-deferred evidence")
+    result=json.loads(a.report.read_text())[-1]
+    reason=result.get("quota_reason","unknown")
+    if reason not in ("local_cpu_budget","free_model_budget","remote_quota"):reason="unknown"
     if a.output:
-        with a.output.open("a") as f:f.write("deferred=true\n")
+        with a.output.open("a") as f:f.write("deferred=true\nquota_reason="+reason+"\n")
     print("Free model or compute budget deferred; no successful generation or verified build asserted.")
 if __name__=="__main__":main()

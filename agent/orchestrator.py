@@ -139,7 +139,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 planned=plan(provider,root,planning_scope(idea,parts,batch["index"],results),engine)
             except (QuotaDeferred,ValueError,RuntimeError) as exc:
                 status="deferred" if isinstance(exc,QuotaDeferred) else "failed"
-                write_json_atomic(report,results+[{"stage":"planner","status":status,"error":str(exc)[:500],"batch":batch["index"]+1}])
+                write_json_atomic(report,results+[{"stage":"planner","status":status,"error":str(exc)[:500],"batch":batch["index"]+1,**({"quota_reason":exc.reason} if isinstance(exc,QuotaDeferred) else {})}])
                 emit("paused" if status=="deferred" else "failed",counts())
                 return False
             planner_receipts=receipts(provider,plan_start)
@@ -179,7 +179,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             except QuotaDeferred as e:
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
-                results.append({"task":task,"status":"deferred","error":str(e),"model_responses":receipts(provider,code_start)})
+                results.append({"task":task,"status":"deferred","error":str(e),"quota_reason":e.reason,"model_responses":receipts(provider,code_start)})
                 write_json_atomic(report,results)
                 emit("paused",counts(1),task["title"],attempt+1)
                 return False
@@ -196,7 +196,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 try:
                     children=split_task(provider,root,task,engine)
                 except QuotaDeferred as exc:
-                    results.append({"task":task,"status":"deferred","error":str(exc)})
+                    results.append({"task":task,"status":"deferred","error":str(exc),"quota_reason":exc.reason})
                     write_json_atomic(report,results)
                     emit("paused",counts(1),task["title"])
                     return False
@@ -276,7 +276,7 @@ def main():
     if a.provider=="openrouter" and isinstance(provider,Provider):
         from .providers import free_remaining
         if free_remaining(provider.key)==0:
-            report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted"}]))
+            report.write_text(json.dumps([{"stage":"planner","status":"deferred","error":"OpenRouter daily free quota exhausted","quota_reason":"remote_quota"}]))
             raise SystemExit(1)
     from .cancel_gate import guard
     provider=guard(provider)
