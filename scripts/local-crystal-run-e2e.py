@@ -25,7 +25,7 @@ def main():
     if 'score_label.text = "Score: 0"' not in original or 'score_label.text = "Finished! Score: %d" % score' not in original:
         raise ValueError("Unexpected original Crystal Run source")
     model=LocalCpuProvider(os.environ["GDA_LOCAL_MODEL_PATH"])
-    plan_schema={"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"title":{"type":"string","maxLength":100},"acceptance":{"type":"string","maxLength":320},"files":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","enum":[FILE]}}},"required":["title","acceptance","files"],"additionalProperties":False}}},"required":["tasks"],"additionalProperties":False}
+    plan_schema={"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"object","properties":{"title":{"type":"string"},"acceptance":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"string","enum":[FILE]}}},"required":["title","acceptance","files"],"additionalProperties":False}}},"required":["tasks"],"additionalProperties":False}
     class ScopedPlanner:
         def ask(self,role,system,prompt):
             return model.ask(role,"Return a JSON object with a tasks array. Plan only changes to src/main.gd. Use short titles and short acceptance criteria.",prompt,schema=plan_schema)
