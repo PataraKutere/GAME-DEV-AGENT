@@ -246,6 +246,43 @@ class Creator3DTests(unittest.TestCase):
         self.assertIn("no new collision-bearing world movement",r.stdout+r.stderr)
 
     @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
+    def test_real_forward_only_controls_reject_ignored_action_and_find_ui_up(self):
+        env={**os.environ,"HOME":self.tmp.name,"XDG_CACHE_HOME":self.tmp.name,"XDG_CONFIG_HOME":self.tmp.name,"XDG_DATA_HOME":self.tmp.name}
+        def run(script):
+            return subprocess.run(["godot","--headless","--fixed-fps","60","--path",str(self.root),"--script",str(REPO/"scripts"/script)],env=env,capture_output=True,text=True,timeout=30)
+        # The original move_right is still registered, but does nothing.
+        # Only an actual upward/forward input moves the collision body.
+        forward=FIXTURE.replace('Input.get_action_strength("move_right") * 4.0, 0, 0','0, 0, -Input.get_action_strength("ui_up") * 4.0')
+        self.set_source(forward)
+        r=run("runtime-probe.gd");self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        raw=from_log(r.stdout+r.stderr)
+        self.assertEqual(raw["input_observation"]["action"],"ui_up")
+        self.assertGreater(raw["input_observation"]["responsive_moving"],0)
+        report=self.root/"game-runtime-probe.json";report.write_text(json.dumps(raw))
+        r=run("creator3d-smoke.gd");self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+        log=Path(self.tmp.name)/"forward.log";log.write_text(r.stdout+r.stderr)
+        c.attach_observation(self.root,log,report)
+        self.assertEqual(c.verify_observation(self.root)["action"],"ui_up")
+        report.unlink()
+        touch=forward.replace("var sun := DirectionalLight3D.new()", """var touch := TouchScreenButton.new()
+	var hit := RectangleShape2D.new()
+	hit.size = Vector2(96, 96)
+	touch.shape = hit
+	touch.position = Vector2(100, 100)
+	touch.action = "ui_up"
+	add_child(touch)
+	var sun := DirectionalLight3D.new()""")
+        self.set_source(touch)
+        t=run("creator3d-smoke.gd");self.assertEqual(t.returncode,0,t.stdout+t.stderr)
+        touch_obs=json.loads(next(x.split(" ",1)[1] for x in t.stdout.splitlines() if x.startswith("GDA_CREATOR3D_TOUCH ")))
+        self.assertEqual(touch_obs["action"],"ui_up")
+        self.assertEqual(touch_obs["status"],"observed")
+        self.set_source(forward.replace('Input.get_action_strength("ui_up") * 4.0','0.0'))
+        r=run("creator3d-smoke.gd")
+        self.assertNotEqual(r.returncode,0,r.stdout+r.stderr)
+        self.assertIn("no new collision-bearing world movement",r.stdout+r.stderr)
+
+    @unittest.skipUnless(os.environ.get("GDA_REAL_CREATOR_SMOKE")=="1" and shutil.which("godot"),"explicit headless fixture")
     def test_real_camera_looking_away_or_culling_actor_fails(self):
         env={**os.environ,"HOME":self.tmp.name,"XDG_CACHE_HOME":self.tmp.name,"XDG_CONFIG_HOME":self.tmp.name,"XDG_DATA_HOME":self.tmp.name}
         def probe():

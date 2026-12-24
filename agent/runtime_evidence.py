@@ -38,7 +38,7 @@ def validate(data):
             raise ValueError("Invalid input observation")
         if obs["status"] not in ("observed","no_supported_action","scene_changed_or_no_position_nodes"):
             raise ValueError("Invalid input observation status")
-        actions_allowed=("move_right","move_left","move_forward","move_backward","ui_right","ui_left")
+        actions_allowed=("move_right","move_left","move_forward","move_backward","ui_right","ui_left","ui_up","ui_down")
         if not isinstance(obs["action"],str) or (obs["action"] and obs["action"] not in actions_allowed):
             raise ValueError("Invalid observed input action")
         if obs["status"]=="observed" and (obs["action"] not in actions_allowed or obs["frames_per_phase"]!=18):

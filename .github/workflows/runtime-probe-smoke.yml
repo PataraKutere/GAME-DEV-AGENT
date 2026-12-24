@@ -7,6 +7,8 @@ on:
       - 'agent/catalog_v1/**'
       - 'tests/test_asset_catalog.py'
       - 'scripts/runtime-probe.gd'
+      - 'scripts/creator3d-smoke.gd'
+      - 'tests/test_creator3d.py'
       - 'scripts/gameplay-probe.gd'
       - 'scripts/gameplay-fixture.py'
       - 'agent/gameplay_contract.py'
@@ -51,7 +53,7 @@ jobs:
           dir="$RUNNER_TEMP/gda-probe"
           mkdir -p "$dir/bin"
           ln -s "$dir/Godot_v4.8-stable_linux.x86_64" "$dir/bin/godot"
-          PATH="$dir/bin:$PATH" GDA_REAL_CREATOR_SMOKE=1 PYTHONPATH=.:tests python3 -m unittest test_asset_catalog -v
+          PATH="$dir/bin:$PATH" GDA_REAL_CREATOR_SMOKE=1 PYTHONPATH=.:tests python3 -m unittest test_asset_catalog test_creator3d.Creator3DTests.test_real_forward_only_controls_reject_ignored_action_and_find_ui_up -v
       - name: Measure score, victory and timeout on disposable existing template
         run: |
           set -euo pipefail

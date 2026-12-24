@@ -3,7 +3,7 @@ extends SceneTree
 const FRAME_COUNT := 12
 const NODE_LIMIT := 4096
 const INPUT_FRAMES := 18
-const INPUT_ACTIONS := ["move_right", "move_left", "move_forward", "move_backward", "ui_right", "ui_left"]
+const INPUT_ACTIONS := ["move_right", "move_left", "move_forward", "move_backward", "ui_right", "ui_left", "ui_up", "ui_down"]
 
 func _initialize() -> void:
     call_deferred("_inspect")
@@ -128,13 +128,22 @@ func _response_counts(start: Dictionary, pre: Dictionary, idle: Dictionary, fini
     return {"count":count,"stable":stable}
 
 func _observe_input(scene: Node) -> Dictionary:
-    var action := ""
+    var first: Dictionary = {}
     for candidate in INPUT_ACTIONS:
-        if InputMap.has_action(candidate):
-            action = candidate
-            break
-    if action.is_empty():
+        if not InputMap.has_action(candidate):
+            continue
+        var observation := await _observe_action(scene,candidate)
+        if first.is_empty():
+            first = observation
+        if observation.get("responsive_moving",0) > 0:
+            return observation
+        if observation.status == "scene_changed_or_no_position_nodes":
+            return observation
+    if first.is_empty():
         return {"status":"no_supported_action","action":"","frames_per_phase":0,"idle_moving":0,"input_moving":0,"new_moving":0}
+    return first
+
+func _observe_action(scene: Node, action: String) -> Dictionary:
     var start := _positions(scene)
     for frame in range(INPUT_FRAMES):
         await physics_frame

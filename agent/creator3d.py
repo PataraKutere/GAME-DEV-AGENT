@@ -225,7 +225,7 @@ def verify_observation(root, raw=None):
     obs=data.get("creator3d_observation")
     keys={"schema","action","frames_per_phase","active_camera","visible_meshes","collision_shapes","idle_moving","input_moving","new_moving","source_sha256"}
     modern={"responsive_moving","stable_baseline","ambient_moving"}
-    if not isinstance(obs,dict) or type(obs.get("schema")) is not int or obs["schema"] not in (1,2) or set(obs)!=(keys|modern if obs["schema"]==2 else keys) or obs["active_camera"] is not True or obs["frames_per_phase"]!=18 or obs["action"] not in ("move_right","move_left","move_forward","move_backward","ui_right","ui_left"):
+    if not isinstance(obs,dict) or type(obs.get("schema")) is not int or obs["schema"] not in (1,2) or set(obs)!=(keys|modern if obs["schema"]==2 else keys) or obs["active_camera"] is not True or obs["frames_per_phase"]!=18 or obs["action"] not in ("move_right","move_left","move_forward","move_backward","ui_right","ui_left","ui_up","ui_down"):
         raise ValueError("Incomplete Creator3D input evidence")
     for k in {"visible_meshes","collision_shapes","idle_moving","input_moving","new_moving"}|(modern if obs["schema"]==2 else set()):
         if type(obs[k]) is not int or not 0<=obs[k]<=4096:

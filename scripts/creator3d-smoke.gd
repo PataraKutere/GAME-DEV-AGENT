@@ -3,7 +3,7 @@ extends SceneTree
 # the active 3D scene; only enabled collision-bearing world objects count.
 const FRAMES := 18
 const LIMIT := 4096
-const ACTIONS := ["move_right", "move_left", "move_forward", "move_backward", "ui_right", "ui_left"]
+const ACTIONS := ["move_right", "move_left", "move_forward", "move_backward", "ui_right", "ui_left", "ui_up", "ui_down"]
 
 func _initialize() -> void:
     call_deferred("_inspect")
@@ -177,50 +177,45 @@ func _inspect() -> void:
         printerr("Creator3D active camera, visible mesh or enabled 3D collision shape absent")
         quit(3)
         return
-    var action := ""
+    var candidates: Array[String] = []
+    # Prefer an actual registered touchscreen movement button when present;
+    # arbitrary custom gestures are still not inferred to be supported.
+    for node in _nodes(scene):
+        if node is TouchScreenButton and node.is_visible_in_tree() and (node.shape != null or node.texture_normal != null):
+            var key := str(node.action)
+            if key in ACTIONS and InputMap.has_action(key) and key not in candidates:
+                candidates.append(key)
     for candidate in ACTIONS:
-        if InputMap.has_action(candidate):
-            action = candidate
-            break
-    if action.is_empty():
+        if InputMap.has_action(candidate) and candidate not in candidates:
+            candidates.append(candidate)
+    if candidates.is_empty():
         printerr("Creator3D has no supported movement action")
         quit(3)
         return
-    var start := _positions(scene)
-    for frame in range(FRAMES):
-        await physics_frame
-    var pre := _positions(scene)
-    for frame in range(FRAMES):
-        await physics_frame
-    var idle := _positions(scene)
-    var idle_camera := scene.get_viewport().get_camera_3d()
-    var before_frame := _camera_frame(scene,idle_camera)
-    var camera_start := idle_camera.global_position if is_instance_valid(idle_camera) else Vector3.ZERO
-    var event := InputEventAction.new()
-    event.action = action
-    event.pressed = true
-    event.strength = 1.0
-    Input.parse_input_event(event)
-    Input.action_press(action)
-    for frame in range(FRAMES):
-        await physics_frame
-    event = InputEventAction.new()
-    event.action = action
-    event.pressed = false
-    Input.parse_input_event(event)
-    Input.action_release(action)
-    var finish := _positions(scene)
-    var idle_motion := _changed(pre,idle)
-    var input_motion := _changed(idle,finish)
-    var newly_moving := 0
-    for key in input_motion:
-        if start.has(key) and not idle_motion.has(key):
-            newly_moving += 1
-    var response := _responses(start,pre,idle,finish)
-    if response.ids.is_empty() or not is_instance_valid(scene) or scene != current_scene:
+    var result: Dictionary = {}
+    var action := ""
+    for candidate in candidates:
+        result = await _motion_action(scene,candidate)
+        if not is_instance_valid(scene) or scene != current_scene:
+            printerr("Creator3D active scene changed during input")
+            quit(3)
+            return
+        if not result.response.ids.is_empty():
+            action = candidate
+            break
+    if action.is_empty():
         printerr("Creator3D input caused no new collision-bearing world movement")
         quit(3)
         return
+    var before_frame: Dictionary = result.before_frame
+    var idle_camera: Camera3D = result.idle_camera
+    var camera_start: Vector3 = result.camera_start
+    var idle: Dictionary = result.idle
+    var finish: Dictionary = result.finish
+    var idle_motion: Dictionary = result.idle_motion
+    var input_motion: Dictionary = result.input_motion
+    var newly_moving: int = result.newly_moving
+    var response: Dictionary = result.response
     var end_camera := scene.get_viewport().get_camera_3d()
     var after_frame := _camera_frame(scene,end_camera)
     var controlled_visible := 0
@@ -248,3 +243,39 @@ func _inspect() -> void:
     var touch := await _observe_touch(scene,action)
     print("GDA_CREATOR3D_TOUCH ", JSON.stringify(touch))
     quit(0)
+
+func _motion_action(scene: Node, action: String) -> Dictionary:
+    var start := _positions(scene)
+    for frame in range(FRAMES):
+        await physics_frame
+    var pre := _positions(scene)
+    for frame in range(FRAMES):
+        await physics_frame
+    var idle := _positions(scene)
+    if not is_instance_valid(scene) or scene != current_scene:
+        return {"response":{"ids":{}}}
+    var idle_camera := scene.get_viewport().get_camera_3d()
+    var before_frame := _camera_frame(scene,idle_camera)
+    var camera_start := idle_camera.global_position if is_instance_valid(idle_camera) else Vector3.ZERO
+    var event := InputEventAction.new()
+    event.action = action
+    event.pressed = true
+    event.strength = 1.0
+    Input.parse_input_event(event)
+    Input.action_press(action)
+    for frame in range(FRAMES):
+        await physics_frame
+    event = InputEventAction.new()
+    event.action = action
+    event.pressed = false
+    Input.parse_input_event(event)
+    Input.action_release(action)
+    var finish := _positions(scene)
+    var idle_motion := _changed(pre,idle)
+    var input_motion := _changed(idle,finish)
+    var newly_moving := 0
+    for key in input_motion:
+        if start.has(key) and not idle_motion.has(key):
+            newly_moving += 1
+    var response := _responses(start,pre,idle,finish)
+    return {"before_frame":before_frame,"idle_camera":idle_camera,"camera_start":camera_start,"idle":idle,"finish":finish,"idle_motion":idle_motion,"input_motion":input_motion,"newly_moving":newly_moving,"response":response}

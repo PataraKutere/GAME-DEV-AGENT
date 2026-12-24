@@ -12,7 +12,7 @@ export function validateGameplaySummary(s){
  if(!exact(s,keys)||s.schema!==1||s.scope!=='bounded_cases_only'||!Number.isSafeInteger(s.run_attempt)||s.run_attempt<1||s.run_attempt>10000||!hash(s.candidate_sha256)||!hash(s.evidence_sha256)||!Array.isArray(s.cases)||s.cases.length>3)return null;
  if(Object.hasOwn(s,'touch')){
   const t=s.touch;
-  if(!exact(t,['status','action','new_moving','runtime_sha256'])||!['unsupported','no_motion','observed'].includes(t.status)||!['move_right','move_left','move_forward','move_backward','ui_right','ui_left'].includes(t.action)||!Number.isInteger(t.new_moving)||t.new_moving<0||t.new_moving>4096||(t.status==='observed')!==(t.new_moving>0)||!hash(t.runtime_sha256))return null;
+  if(!exact(t,['status','action','new_moving','runtime_sha256'])||!['unsupported','no_motion','observed'].includes(t.status)||!['move_right','move_left','move_forward','move_backward','ui_right','ui_left','ui_up','ui_down'].includes(t.action)||!Number.isInteger(t.new_moving)||t.new_moving<0||t.new_moving>4096||(t.status==='observed')!==(t.new_moving>0)||!hash(t.runtime_sha256))return null;
  }
  if(Object.hasOwn(s,'camera')){
   const c=s.camera;
