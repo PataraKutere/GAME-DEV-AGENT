@@ -999,10 +999,18 @@ test('explicit new 3D starter dispatch selects separate template and immutable s
  const {env,sql}=realistic(),{TEMPLATE_3D,TEMPLATE_2D}=await import('../cloud/template-profile.mjs');let inputs=[];
  t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/dispatches')){inputs.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}throw Error(url);});
  const id=crypto.randomUUID(),body={request_id:id,engine:'godot',idea:'Build a 3D starter',template_profile:'3d_starter'};
- assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,201);assert.equal(inputs[0].template_profile,'3d_starter');assert.equal(JSON.parse(inputs[0].known_error_fingerprints).template_version,TEMPLATE_3D);
+ assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,201);assert.equal(inputs[0].template_profile,'3d_starter');assert.equal(inputs[0].template_version,TEMPLATE_3D);assert.equal(JSON.parse(inputs[0].known_error_fingerprints).template_version,TEMPLATE_3D);
  const row=sql.prepare('SELECT * FROM jobs WHERE id=?').get(id);assert.equal(JSON.parse(row.dispatch_inputs_json).template_profile,'3d_starter');assert.equal(row.error_template_version,TEMPLATE_3D);
  assert.equal((await worker.fetch(req('/api/jobs','POST',body),env)).status,200);assert.equal(inputs.length,1);
  assert.equal((await worker.fetch(req('/api/jobs','POST',{...body,template_profile:'green2d'}),env)).status,409);
  const two=await worker.fetch(req('/api/jobs','POST',{engine:'godot',idea:'Build a normal 2D starter'}),env);assert.equal(two.status,201);assert.equal(inputs[1].template_profile,undefined);assert.equal(JSON.parse(inputs[1].known_error_fingerprints).template_version,TEMPLATE_2D);
  assert.equal((await worker.fetch(req('/api/jobs','POST',{engine:'three',idea:'Invalid pairing',template_profile:'3d_starter'}),env)).status,400);
+});
+
+
+test('historical 3D source recovery remains pinned to original manifest, scope and receipt',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_3D_V1}=await import('../cloud/template-profile.mjs'),id=crypto.randomUUID(),child=crypto.randomUUID(),rid='87213',scope='a'.repeat(64);let actual;
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,error_template_version,error_scope) VALUES(?,?,'godot','verified',?,?,?,?)").run(id,'verified historical 3D',uiRun+rid,JSON.stringify({template_profile:'3d_starter'}),TEMPLATE_3D_V1,scope);
+ t.mock.method(globalThis,'fetch',async(url,o)=>{if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),event:'workflow_dispatch',status:'completed',display_title:'GDA | '+id});if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success'}]});if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[{name:'verified-game-build',size_in_bytes:50,expired:false}]});if(url.endsWith('/dispatches')){actual=JSON.parse(o.body).inputs;return new Response(null,{status:204});}throw Error(url);});
+ const r=await worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id:child}),env);assert.equal(r.status,201);assert.equal(actual.template_profile,'3d_starter');assert.equal(actual.template_version,TEMPLATE_3D_V1);assert.equal(JSON.parse(actual.known_error_fingerprints).scope,scope);const entry=sql.prepare('SELECT * FROM jobs WHERE id=?').get(child);assert.equal(entry.error_template_version,TEMPLATE_3D_V1);assert.equal(entry.error_scope,scope);assert.equal(JSON.parse(entry.dispatch_inputs_json).template_version,TEMPLATE_3D_V1);
 });

@@ -145,7 +145,11 @@ func _physics_process(delta: float) -> void:
 	update_hud()
 
 func set_camera() -> void:
-	camera.global_position = player.global_position + Vector3(0, 7.5, 8.0)
+	# Only the camera pose is configurable. Missing or unknown values use topdown.
+	var offset := Vector3(0, 12.0, 2.5)
+	if config.get("camera_mode", "topdown") == "follow":
+		offset = Vector3(0, 7.5, 8.0)
+	camera.global_position = player.global_position + offset
 	camera.look_at(player.global_position + Vector3(0, 0.3, -0.8), Vector3.UP)
 
 func interact() -> void:

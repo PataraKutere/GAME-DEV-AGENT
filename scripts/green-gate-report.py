@@ -48,13 +48,13 @@ def main():
     apk=root/"game-arm64-debug.apk"
     actual=sha(apk)
     expected={"schema":1,"apk_sha256":actual,"apk_bytes":apk.stat().st_size,"syntax":True,"smoke":True,"arm64_sign":True}
-    from agent.green2d import is_locked,profile,validate_locked,version_for
+    from agent.green2d import is_locked,profile,validate_locked,version_for_root
     is3d=is_locked(root) and profile(root)=="3d_starter"
     if workflow=="green3d-acceptance.yml" and not is3d:raise ValueError("3D acceptance requires the locked 3D source")
     if os.environ.get("GDA_TEMPLATE_PROFILE")=="3d_starter" and not is3d:raise ValueError("3D task requires its own locked source")
     if is3d:
-        validate_locked(root,"3d_starter")
-        expected.update(schema=2,profile="3d_starter",scene_3d=True,template_version=version_for("3d_starter"))
+        validate_locked(root,"3d_starter",os.getenv("GDA_TEMPLATE_VERSION") or None)
+        expected.update(schema=2,profile="3d_starter",scene_3d=True,template_version=version_for_root(root))
     if p != expected or actual!=(root/"game-arm64-debug.apk.sha256").read_text().split()[0]:
         raise ValueError("APK actual SHA-256 does not match trusted build proof")
     verify_downloaded_apk(root)

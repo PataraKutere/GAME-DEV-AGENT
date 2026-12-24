@@ -1,18 +1,19 @@
 import json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from agent.green2d import initialize,validate_locked,version_for,CONFIG
+from agent.green2d import initialize,validate_locked,version_for,CONFIG,validate_config,legacy_3d_files,manifest_version,LEGACY_3D_VERSION
 from agent.diff_scope_guard import capture,check
 from agent.diagnostics import known_context
 
 class Green3DTest(unittest.TestCase):
     def test_locked_profiles_match_distinct_canonical_hashes(self):
         self.assertEqual(version_for('green2d'),'26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1')
-        self.assertEqual(version_for('3d_starter'),'b62b00afc55a685aaaf06f78b45ca02a919d068c968860052cb389f704bf193b')
+        self.assertEqual(version_for('3d_starter'),'d1e654401cdf37ea8c5c7ec5b7cc7ace5c3354f724a83f5fbcbe8daf4630bd96')
+        self.assertEqual(manifest_version(legacy_3d_files()),LEGACY_3D_VERSION)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/'game';initialize(root,'3d_starter');self.assertTrue(validate_locked(root,'3d_starter'))
             receipt=capture(root,True);self.assertEqual(receipt['policy'],'locked3d')
-            config=json.loads((root/CONFIG).read_text());config['title']='My 3D Room';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG])
+            config=json.loads((root/CONFIG).read_text());config['camera_mode']='follow';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG]);self.assertEqual(validate_config(config,camera=True)['camera_mode'],'follow');self.assertEqual(validate_config({**config,'camera_mode':'unknown'},camera=True)['camera_mode'],'topdown')
             with self.assertRaises(ValueError):validate_locked(root,'green2d')
             (root/'src/main.gd').write_text('extends Node3D\n')
             with self.assertRaises(ValueError):check(root,receipt)
@@ -20,3 +21,8 @@ class Green3DTest(unittest.TestCase):
         now=1000;value={'schema':2,'template_version':version_for('3d_starter'),'scope':'a'*64,'entries':[{'fingerprint':'b'*64,'expires_at':now+1000}]}
         with patch.dict(os.environ,{'GDA_TEMPLATE_PROFILE':'green2d'}):self.assertIsNone(known_context(json.dumps(value),now))
         with patch.dict(os.environ,{'GDA_TEMPLATE_PROFILE':'3d_starter'}):self.assertEqual(known_context(json.dumps(value),now)['known'],{'b'*64})
+
+    def test_legacy_3d_context_is_pinned_not_merged_with_new(self):
+        now=1000;value={'schema':2,'template_version':LEGACY_3D_VERSION,'scope':'a'*64,'entries':[{'fingerprint':'b'*64,'expires_at':now+1000}]}
+        with patch.dict(os.environ,{'GDA_TEMPLATE_PROFILE':'3d_starter','GDA_TEMPLATE_VERSION':version_for('3d_starter')}):self.assertIsNone(known_context(json.dumps(value),now))
+        with patch.dict(os.environ,{'GDA_TEMPLATE_PROFILE':'3d_starter','GDA_TEMPLATE_VERSION':LEGACY_3D_VERSION}):self.assertEqual(known_context(json.dumps(value),now)['known'],{'b'*64})

@@ -1,4 +1,4 @@
-import {TEMPLATE_3D,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
+import {is3dVersion,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
 import {verifyGreenGateOidc} from './github-auth.mjs';
 const repo='PataraKutere/GAME-DEV-AGENT',base='https://github.com/'+repo+'/actions/runs/';
 const id=s=>typeof s==='string'&&/^[1-9][0-9]{0,19}$/.test(s);
@@ -11,7 +11,7 @@ const proofFields=['schema','apk_sha256','apk_bytes','syntax','smoke','arm64_sig
 export function validateGreenProof(b){
  if(!exact(b,['run_id','run_attempt','job_id','workflow','proof'])||!id(b.run_id)||!Number.isSafeInteger(b.run_attempt)||b.run_attempt<1||b.run_attempt>10000||!workflows.includes(b.workflow)||(b.workflow==='develop.yml'?!uuid(b.job_id):b.job_id!==null))return null;
  const p=b.proof;
- if(!(exact(p,proofFields)&&p.schema===1||exact(p,[...proofFields,'profile','scene_3d','template_version'])&&p.schema===2&&p.profile==='3d_starter'&&p.scene_3d===true&&p.template_version===TEMPLATE_3D)||!hash(p.apk_sha256)||!Number.isSafeInteger(p.apk_bytes)||p.apk_bytes<=0||p.apk_bytes>512*1024*1024||p.syntax!==true||p.smoke!==true||p.arm64_sign!==true||!proofMatchesWorkflow(p,b.workflow))return null;
+ if(!(exact(p,proofFields)&&p.schema===1||exact(p,[...proofFields,'profile','scene_3d','template_version'])&&p.schema===2&&p.profile==='3d_starter'&&p.scene_3d===true&&is3dVersion(p.template_version))||!hash(p.apk_sha256)||!Number.isSafeInteger(p.apk_bytes)||p.apk_bytes<=0||p.apk_bytes>512*1024*1024||p.syntax!==true||p.smoke!==true||p.arm64_sign!==true||!proofMatchesWorkflow(p,b.workflow))return null;
  return b;
 }
 function savedProof(g){try{return JSON.parse(g.proof_json)}catch{return null;}}
@@ -34,7 +34,7 @@ export async function handleGreenGate(request,env,gh,json,verify=verifyGreenGate
  }
  const existing=await readGreenGate(env,b.run_id,b.run_attempt,b.job_id);
  if(existing){
-  if(existing.apk_sha256!==b.proof.apk_sha256||Number(existing.apk_bytes)!==b.proof.apk_bytes||savedProof(existing)?.schema!==b.proof.schema)return json({error:'D1 SHA-256 kaydı eşleşmedi'},409);
+  if(existing.apk_sha256!==b.proof.apk_sha256||Number(existing.apk_bytes)!==b.proof.apk_bytes||savedProof(existing)?.schema!==b.proof.schema||savedProof(existing)?.template_version!==b.proof.template_version)return json({error:'D1 SHA-256 kaydı eşleşmedi'},409);
   return json({verified:true,idempotent:true,apk_sha256:existing.apk_sha256,artifact_id:existing.artifact_id});
  }
  const jr=await gh(env,'/actions/runs/'+b.run_id+'/jobs?per_page=50');if(!jr.ok)return json({error:'Kapı iş adımları okunamadı'},502);
@@ -48,7 +48,7 @@ export async function handleGreenGate(request,env,gh,json,verify=verifyGreenGate
  const artifactId=String(artifacts[0].id),p=b.proof;
  await env.DB.prepare('INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)').bind(b.run_id,b.run_attempt,b.job_id,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p)).run();
  const saved=await readGreenGate(env,b.run_id,b.run_attempt,b.job_id);
- if(!saved||saved.apk_sha256!==p.apk_sha256||Number(saved.apk_bytes)!==p.apk_bytes||saved.artifact_id!==artifactId)return json({error:'D1 SHA-256 kaydı eşleşmedi'},409);
+ if(!saved||saved.apk_sha256!==p.apk_sha256||Number(saved.apk_bytes)!==p.apk_bytes||saved.artifact_id!==artifactId||savedProof(saved)?.template_version!==p.template_version)return json({error:'D1 SHA-256 kaydı eşleşmedi'},409);
  return json({verified:true,apk_sha256:saved.apk_sha256,artifact_id:saved.artifact_id});
 }
 
@@ -95,5 +95,5 @@ export async function reconcileGreenGate(env,gh,run,jobs,jobId=null,{allowRunnin
   await env.DB.prepare("INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) SELECT ?,?,?,?,?,?,? FROM jobs WHERE id=? AND green_gate_required=1 AND diagnostic=0 AND cancel_requested_at IS NULL AND (run_url IS NULL OR run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs other WHERE other.run_url=? AND other.id<>?)").bind(runId,attempt,jobId,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p),jobId,base+runId,base+runId,jobId).run();
  }else await env.DB.prepare('INSERT OR IGNORE INTO green_apk_gates(run_id,run_attempt,job_id,apk_sha256,apk_bytes,artifact_id,proof_json) VALUES(?,?,?,?,?,?,?)').bind(runId,attempt,jobId,p.apk_sha256,p.apk_bytes,artifactId,JSON.stringify(p)).run();
  const match=await readGreenGate(env,runId,attempt,jobId);
- return match&&match.apk_sha256===p.apk_sha256&&Number(match.apk_bytes)===p.apk_bytes&&match.artifact_id===artifactId?match:null;
+ return match&&match.apk_sha256===p.apk_sha256&&Number(match.apk_bytes)===p.apk_bytes&&match.artifact_id===artifactId&&savedProof(match)?.template_version===p.template_version?match:null;
 }

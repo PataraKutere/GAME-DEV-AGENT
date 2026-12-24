@@ -98,7 +98,11 @@ def known_context(raw,now=None):
     try:obj=json.loads(raw)
     except ValueError:return None
     if not isinstance(obj,dict) or set(obj)!={"schema","template_version","scope","entries"} or obj["schema"]!=2:return None
-    if not isinstance(obj["template_version"],str) or obj["template_version"]!=template_version(os.getenv("GDA_TEMPLATE_PROFILE") or "green2d"):return None
+    profile=os.getenv("GDA_TEMPLATE_PROFILE") or "green2d"
+    expected=os.getenv("GDA_TEMPLATE_VERSION") or template_version(profile)
+    from .green2d import LEGACY_3D_VERSION
+    valid={template_version(profile)}|({LEGACY_3D_VERSION} if profile=="3d_starter" else set())
+    if not isinstance(obj["template_version"],str) or expected not in valid or obj["template_version"]!=expected:return None
     if not isinstance(obj["scope"],str) or not _KNOWN_HASH.fullmatch(obj["scope"]):return None
     values=obj["entries"]
     if not isinstance(values,list) or len(values)>50:return None

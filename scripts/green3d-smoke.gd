@@ -13,6 +13,28 @@ func run_checks() -> void:
 	await process_frame
 	check(game is Node3D and game.player is CharacterBody3D, "real 3D scene and body")
 	check(game.camera is Camera3D and game.camera.current, "active Camera3D")
+	var check_modes: bool = game.config.has("camera_mode")
+	if FileAccess.file_exists("res://demirgame-profile.json"):
+		var marker: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://demirgame-profile.json"))
+		check_modes = marker.locked_files.get("src/main.gd", "") != "40c45cf440dd3ebf069cfb33740e76528e5b34633237deb6f865cacdf1804902"
+	if check_modes:
+		var had_mode: bool = game.config.has("camera_mode")
+		var original: Variant = game.config.get("camera_mode", "topdown")
+		game.config["camera_mode"] = "topdown"
+		game.set_camera()
+		var top: Vector3 = game.camera.position - game.player.position
+		game.config["camera_mode"] = "follow"
+		game.set_camera()
+		var follow: Vector3 = game.camera.position - game.player.position
+		check(top.distance_to(Vector3(0, 12, 2.5)) < 0.01 and follow.distance_to(Vector3(0, 7.5, 8)) < 0.01 and top.distance_to(follow)>3.0, "topdown and follow actual camera poses")
+		game.config["camera_mode"] = "unknown"
+		game.set_camera()
+		check((game.camera.position-game.player.position).distance_to(top)<0.01, "unknown camera mode falls back to topdown")
+		game.config.erase("camera_mode")
+		game.set_camera()
+		check((game.camera.position-game.player.position).distance_to(top)<0.01, "missing camera mode falls back to topdown")
+		if had_mode: game.config["camera_mode"] = original
+		game.set_camera()
 	check(game.get_node("Sun") is DirectionalLight3D and game.get_node("Fill") is OmniLight3D, "real lighting")
 	check(game.hud is Control and game.play_button.visible, "HUD and play control")
 	game.play_button.pressed.emit()

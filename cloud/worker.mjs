@@ -1,4 +1,4 @@
-import {profileOf,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
+import {profileOf,profileVersion,TEMPLATE_3D,proofMatchesJob,proofMatchesWorkflow} from './template-profile.mjs';
 import {handleVerifiedReport} from './verified-report.mjs';
 import {reconcileQualityMetrics,getQualityMetrics} from './quality-metrics.mjs';
 import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
@@ -46,11 +46,12 @@ async function dispatch(env,id,inputs){
   // checkpoint into a 3D one or mix their error scopes.
   if(inputs.resume_run){
    const child=await env.DB.prepare('SELECT parent_job_id FROM jobs WHERE id=?').bind(id).first();
-   if(child?.parent_job_id){const parent=await env.DB.prepare('SELECT dispatch_inputs_json,error_template_version FROM jobs WHERE id=?').bind(child.parent_job_id).first();if(profileOf(parent)==='3d_starter')inputs={...inputs,template_profile:'3d_starter'};}
+   if(child?.parent_job_id){const parent=await env.DB.prepare('SELECT dispatch_inputs_json,error_template_version FROM jobs WHERE id=?').bind(child.parent_job_id).first();if(profileOf(parent)==='3d_starter')inputs={...inputs,template_profile:'3d_starter',template_version:profileVersion(parent)};}
   }
+  if(inputs.template_profile==='3d_starter'&&!inputs.template_version)inputs={...inputs,template_version:TEMPLATE_3D};
   // Preserve exact non-secret submitted mission/context before handing it to GitHub.
-  const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source','template_profile'].includes(key)));
-  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=CASE WHEN ?=1 THEN json_set(COALESCE(dispatch_inputs_json,?), '$.template_profile','3d_starter') ELSE COALESCE(dispatch_inputs_json,?) END,green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(inputs.template_profile==='3d_starter'?1:0,JSON.stringify(snapshot),JSON.stringify(snapshot),id).run();
+  const snapshot=Object.fromEntries(Object.entries(inputs).filter(([key])=>['idea','engine','repository','branch','resume_run','resume_mode','publish_apk','push_branch','require_verified_source','template_profile','template_version'].includes(key)));
+  const claim=await env.DB.prepare("UPDATE jobs SET dispatch_inputs_json=CASE WHEN ?=1 THEN json_set(COALESCE(dispatch_inputs_json,?), '$.template_profile','3d_starter','$.template_version',?) ELSE COALESCE(dispatch_inputs_json,?) END,green_gate_required=CASE WHEN engine='godot' AND diagnostic=0 THEN 1 ELSE green_gate_required END,dispatch_phase='sending',status='dispatching' WHERE id=? AND status IN ('queued','dispatching') AND cancel_requested_at IS NULL AND (dispatch_phase IS NULL OR dispatch_phase='ready')").bind(inputs.template_profile==='3d_starter'?1:0,JSON.stringify(snapshot),inputs.template_version||null,JSON.stringify(snapshot),id).run();
   if(!claim.meta.changes)return json({id,dispatched:false,error:'Görev iptal edildi veya gönderim daha önce talep edildi'},409);
   const known=await prepareErrorContext(env,id);
   const r=await gh(env,'/actions/workflows/develop.yml/dispatches',{method:'POST',body:JSON.stringify({ref:'main',inputs:{job_id:id,...inputs,...(known?.schema===2?{known_error_fingerprints:JSON.stringify(known)}:{})}})});
@@ -654,8 +655,8 @@ async function authorized(request,secret){
  let n=0;const aa=new Uint8Array(a),bb=new Uint8Array(b);for(let i=0;i<aa.length;i++)n|=aa[i]^bb[i];return n===0;
 }
 async function syncStarterAcceptance(env){
- if(Date.now()>=Date.parse('2026-12-24T19:30:00Z'))return;
- const prior=await env.DB.prepare("SELECT run_id FROM green_apk_gates WHERE job_id IS NULL AND json_extract(proof_json,'$.profile')='3d_starter' LIMIT 1").first();
+ if(Date.now()>=Date.parse('2026-12-24T20:00:00Z'))return;
+ const prior=await env.DB.prepare("SELECT run_id FROM green_apk_gates WHERE job_id IS NULL AND json_extract(proof_json,'$.profile')='3d_starter' AND json_extract(proof_json,'$.template_version')=? LIMIT 1").bind(TEMPLATE_3D).first();
  if(!prior)await latestGreenAcceptance(env,true);
 }
 export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),syncStarterAcceptance(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){

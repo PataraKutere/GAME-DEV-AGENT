@@ -51,6 +51,10 @@ on:
         type: choice
         options: [green2d, 3d_starter]
         default: green2d
+      template_version:
+        description: Exact published locked template revision (optional for historical callers)
+        type: string
+        required: false
       engine:
         description: Oyun motoru
         type: choice
@@ -60,6 +64,7 @@ permissions:
   contents: read
 env:
   GDA_TEMPLATE_PROFILE: ${{ inputs.template_profile || 'green2d' }}
+  GDA_TEMPLATE_VERSION: ${{ inputs.template_version }}
 concurrency:
   group: game-agent
   cancel-in-progress: false
@@ -509,7 +514,7 @@ jobs:
             exit 1
           fi
           if [ "$ENGINE" = godot ]; then
-            if [ "$GDA_TEMPLATE_PROFILE" = 3d_starter ]; then python -c 'from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"),"3d_starter")'; fi
+            if [ "$GDA_TEMPLATE_PROFILE" = 3d_starter ]; then python -c 'import os;from agent.green2d import validate_locked;from pathlib import Path;validate_locked(Path("out/game"),"3d_starter",os.getenv("GDA_TEMPLATE_VERSION") or None)'; fi
             set -o pipefail
             mkdir -p diagnostics
             # Only this trusted shell tracks real verification/repair entries.
