@@ -1,0 +1,87 @@
+name: Existing Crystal Run actual AI repair E2E
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/local-crystal-run-repair.yml'
+      - 'scripts/local-crystal-run-recovery.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recovered:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore original verified game source
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-game-build
+          path: out/game
+          run-id: 51541173292
+          github-token: ${{ github.token }}
+      - name: Restore actual failed AI checkpoint
+        uses: actions/download-artifact@v4
+        with:
+          name: local-ai-failure-diagnostics
+          path: out/failure
+          run-id: 51553568130
+          github-token: ${{ github.token }}
+      - name: Validate and restore exact failed model output
+        run: PYTHONPATH=. python scripts/local-crystal-run-recovery.py restore out/game out/local-ai-receipt.json out/failure
+      - name: Prepare free local 7B repair model
+        env:
+          GDA_LOCAL_MODEL_VARIANT: 7b
+        run: bash scripts/local-cpu-prepare.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Continue original package identity
+        run: python scripts/apk-identity.py prepare out/game/export_presets.cfg continue "${{ github.run_id }}" > out/apk-identity.json
+      - name: Repair actual compiler failure and rerun acceptance up to three times
+        env:
+          GDA_CRYSTAL_ACCEPTANCE: '1'
+        run: |
+          set -eo pipefail
+          previous=out/failure/runtime.log
+          for attempt in 1 2 3; do
+            PYTHONPATH=. python scripts/local-crystal-run-recovery.py repair out/game out/local-ai-receipt.json "$previous"
+            copy="out/build-$attempt"
+            cp -a out/game "$copy"
+            if bash scripts/godot-ci.sh "$copy" out/apk-identity.json 2>&1 | tee "out/runtime-$attempt.log"; then
+              cp "$copy/game-arm64-debug.apk" "$copy/game-arm64-debug.apk.sha256" "$copy/game-arm64-debug.apk.signing.json" out/game/
+              cp "out/runtime-$attempt.log" out/runtime.log
+              exit 0
+            fi
+            previous="out/runtime-$attempt.log"
+          done
+          exit 1
+      - name: Verify real local AI APK lineage and independent runtime acceptance
+        run: PYTHONPATH=. python scripts/local-crystal-run-final.py out/game out/local-ai-receipt.json out/runtime.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-local-ai-crystal-run
+          path: |
+            out/game/
+            out/local-ai-receipt.json
+            out/runtime.log
+            out/runtime-*.log
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: local-ai-repair-failure-diagnostics
+          path: |
+            out/local-ai-receipt.json
+            out/runtime-*.log
+            out/game/src/main.gd
+          if-no-files-found: warn
+          retention-days: 7
