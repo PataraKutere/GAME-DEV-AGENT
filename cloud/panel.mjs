@@ -80,7 +80,7 @@ footer{margin-top:12px}.gda-native main{padding-top:6px}
 <p id="engineHint" class="scope">Kilitli 2D: hazır oyunun ayarlarını değiştirir.</p><div id="resumeBox" hidden><p class="selectedSourceTitle">Doğrulanmış kaynak seçildi</p><p id="resumeInfo"></p><p class="scope">Yalnız bu kaynak geliştirilecek. Yeni görev başlatmak için aşağıya yeni talimatı yaz ve düğmeye bas.</p><button class="secondary wide" id="cancelResume">Kaynağı kaldır · yeni görev moduna dön</button></div>
 <label for="idea">Geliştirme talimatı</label><textarea id="idea" placeholder="Örn. Neon mor tema, 6 enerji, 4 can ve 60 saniye."></textarea>
 <details><summary>Kaynak ve yayın seçenekleri</summary><div id="projectSourceBox" hidden><label class="checklabel"><input id="repositoryBase" type="checkbox"> Son doğrulanmış kaynak yerine GitHub dalını esas al</label><p class="description" id="projectSourceHint">Varsayılan: son doğrulanmış proje kaynağından devam.</p></div><label class="checklabel"><input id="publish" type="checkbox"> Herkese açık GitHub Release oluştur (yalnız doğrulanmış Android APK)</label><p class="description">Kapalı olduğunda doğrulanmış özel arşiv teslimi değişmez.</p></details>
-<label class="checklabel"><input id="autoResume" type="checkbox" checked> Ücretsiz bütçe dolarsa kaldığı kaynaktan otomatik devam et</label><p class="description">En fazla 2 otomatik devam, 24 saat içinde. Ücretli model ve yeni oyun kullanılmaz; devam derlemesi özel arşiv olarak teslim edilir. Dilediğinde görevden kapatabilirsin.</p><button id="submit" class="wide">Görevi başlat</button></details></section>
+<label class="checklabel"><input id="autoResume" type="checkbox" checked> Ücretsiz bütçe dolarsa kaldığı kaynaktan otomatik devam et</label><p class="description">En fazla 2 otomatik devam, 24 saat içinde. Özgün 3D kod üretimi kesilirse doğrulanmış kaynaktan da sürdürülebilir. Ücretli model ve yeni oyun kullanılmaz. Dilediğinde kapatabilirsin.</p><button id="submit" class="wide">Görevi başlat</button></details></section>
 <section class="card" id="taskList" aria-labelledby="jobsTitle">
 <h2 id="jobsTitle" class="srOnly">Görevler</h2>
 <nav class="taskTabs" aria-label="Görev kategorileri">
@@ -295,11 +295,11 @@ function appendProgress(article,job){
   const bar=document.createElement('progress');bar.max=progress.total;bar.value=progress.completed;bar.setAttribute('aria-label','GitHub sonuçlanan adım sayısı');
   box.append(element('p',progress.completed+' / '+progress.total+' GitHub adımı sonuçlandı (süre tahmini değil)'),bar);
  }
- const stageLabels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK kanıtı','green-gate':'APK kanıtı',report:'Sonuç',release:'Yayın',push:'Kaynak kaydı'};
+ const stageLabels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK kanıtı','green-gate':'APK kanıtı',report:'Durum kaydı',release:'Yayın',push:'Kaynak kaydı'};
  const stages=element('div',undefined,'links');
  const tech=element('details',undefined,'jobTools');tech.append(element('summary','Teknik aşamalar'));
  for(const stage of progress.steps||[]){
-  stages.append(element('span',(stageLabels[stage.name]||stage.name)+' · '+label(stage.status),'badge '+(stage.status==='success'?'verified':stage.status==='failure'?'failed':'')));
+  stages.append(element('span',(stageLabels[stage.name]||stage.name)+' · '+(stage.name==='report'&&stage.status==='success'?'İletildi':label(stage.status)),'badge '+(stage.status==='success'?'verified':stage.status==='failure'?'failed':'')));
   const failed=['failure','timed_out','startup_failure','action_required'].includes(stage.status);
   tech.append(element('p',stage.name+' · '+label(stage.status),'step'+(failed?' failed':stage.status==='in_progress'?' current':'')));
   for(const step of stage.steps||[])if(step.status==='in_progress'||['failure','timed_out','startup_failure','action_required'].includes(step.status))tech.append(element('p','↳ '+step.name+' · '+label(step.status),'step'+(step.status==='in_progress'?' current':' failed')));
@@ -311,7 +311,8 @@ function appendAgentProgress(article,job){
  if(!p||!Number.isInteger(p.planned)||!Number.isInteger(p.completed)||p.completed<0||p.planned<p.completed||p.planned>64)return;
  const labels={planning:'Plan hazırlanıyor',planned:'Plan hazır',coding:'Kod yazılıyor',task_pass:'Statik kod kontrolü geçti',split:'Görev daha küçük parçalara bölündü',paused:'Ücretsiz bütçe bekleniyor',failed:'Kod üretimi durdu',review:'AI kod incelemesi',review_correction:'AI inceleme düzeltmesi',generation_done:'Kod üretim aşaması sonuçlandı'};
  if(!Object.hasOwn(labels,p.phase))return;
- const box=element('div',undefined,'progressBox');box.append(element('p','AI: '+labels[p.phase],'step current'));
+ const box=element('div',undefined,'progressBox');const ended=['failed','partial_blocked','cancelled','cancel_requested','verified','waiting_quota'].includes(job.status);
+ box.append(element('p',(ended?'Son AI aşaması: ':'AI: ')+labels[p.phase]+(ended&&job.status!=='verified'?' · Durdu':''),ended?'step':'step current'));
  if(p.planned>0)box.append(element('p',p.completed+' / '+p.planned+' kod adımı statik kontrolden geçti (oynanış değil)'+(String(p.title||'').startsWith('Paket ')?' · Şu ana kadar planlanan adımlar':''),'scope'));
  if(p.title)box.append(element('p',String(p.title).slice(0,100)+(p.attempt?' · Deneme '+p.attempt:''),'step'));
  if(p.updated_at)box.append(element('small','AI son güncelleme: '+new Date(p.updated_at).toLocaleTimeString('tr-TR'),'scope'));
@@ -350,7 +351,7 @@ function appendGameplay(article,job){
  if(s.repair&&Object.hasOwn(repairLabels,s.repair.state))box.append(element('p','Onarım: '+repairLabels[s.repair.state],'scope'));
  box.append(element('small','GitHub denemesi '+s.run_attempt+' · Bu, sınırlı oyun testidir; fiziksel cihaz ve tüm oynanış doğrulanmadı.','scope'));article.append(box);
 }
-function archiveStatus(job){return job.status==='waiting_quota'&&job.recovered_by?'continued':job.status;}
+function archiveStatus(job){return ['waiting_quota','partial_blocked','failed'].includes(job.status)&&job.recovered_by?'continued':job.status;}
 function isArchived(job){return ['failed','cancelled','cancel_requested','continued','partial_blocked'].includes(archiveStatus(job));}
 function selectTaskView(view){taskView=view;if(view==='archive')$('archiveDetails').open=true;showJobs();}
 function showJobs(){
@@ -379,11 +380,11 @@ function appendTaskSnapshot(article,job){
   else article.append(element('p','Kaynak doğrulandı · APK henüz doğrulanmadı','scope'));
   return;
  }
- if(isArchived(job))return;
+ if(isArchived(job)){if(job.status==='partial_blocked'&&jobEngineOption(job)==='creator3d'&&!job.recovered_by&&job.auto_resume_budget>0&&job.auto_resume_until>Date.now())article.append(element('p',job.auto_resume_detail||'Otomatik kurtarma açık; güvenli kaynak kontrolü bekleniyor.','scope'));return;}
  const box=element('div',undefined,'taskMiniProgress');let p;try{p=JSON.parse(job.progress_json||'null');}catch{}
  if(job.status==='waiting_quota'){box.append(element('p','Ücretsiz bütçe bekliyor.'));article.append(box);return;}
  const stage=p?.steps?.find(x=>x.status==='in_progress');
- const labels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK doğrulaması','green-gate':'APK doğrulaması',report:'Sonuç',release:'Yayın',push:'Kaynak kaydı'};
+ const labels={generate:'Plan ve kod',verify:'Test ve APK',gate:'APK doğrulaması','green-gate':'APK doğrulaması',report:'Durum kaydı',release:'Yayın',push:'Kaynak kaydı'};
  if(stage)box.append(element('p',labels[stage.name]||'Görev işleniyor'));
  if(Number.isInteger(p?.completed)&&Number.isInteger(p?.total)&&p.total>0&&p.completed>=0&&p.completed<=p.total){
   const bar=document.createElement('progress');bar.value=p.completed;bar.max=p.total;bar.setAttribute('aria-label','GitHub sonuçlanan adım sayısı');box.append(bar,element('small',p.completed+' / '+p.total+' adım sonuçlandı','scope'));
@@ -392,8 +393,8 @@ function appendTaskSnapshot(article,job){
 }
 const errorKindLabels={gdscript_parse:'GDScript sözdizimi',missing_resource:'Eksik kaynak',build_export:'Derleme / dışa aktarma',signature:'APK imzası',network:'Ağ bağlantısı',quota:'Model kotası',timeout:'Zaman aşımı',scope:'Görev kapsamı',runtime:'Çalışma zamanı',toolchain:'Araç zinciri',unknown:'Belirlenemedi'};
 const reportFields=job=>[
- ['Durum',String(job.status||'unknown')],
- ['Durulan aşama',job.stopped_step||(job.status==='verified'&&job.gate_verified?'Yeşil APK kapısı tamamlandı':'Belirlenmedi')+(job.error_kind&&Object.hasOwn(errorKindLabels,job.error_kind)?' ('+errorKindLabels[job.error_kind]+')':'')],
+ ['Durum',label(job.status||'unknown')],
+ ['Durulan aşama',({generate:'Plan ve kod',verify:'Test ve APK',syntax:'Kod sözdizimi',smoke:'Çalışma testi',android_export:'Android dışa aktarma',export:'Dışa aktarma',sign:'APK imza kontrolü',build:'Derleme',scope:'Kaynak kapsamı',green_gate:'APK kanıtı',gameplay:'Oynanış',runner:'Çalıştırıcı'})[job.stopped_step]||job.stopped_step||(job.status==='verified'&&job.gate_verified?'Yeşil APK kapısı tamamlandı':'Belirlenmedi')+(job.error_kind&&Object.hasOwn(errorKindLabels,job.error_kind)?' ('+errorKindLabels[job.error_kind]+')':'')],
  ['APK SHA-256',/^[a-f0-9]{64}$/.test(job.apk_sha256||'')&&job.status==='verified'?job.apk_sha256:'Doğrulanmış APK hash kaydı yok'],
  ['Tekrarlanan hata',job.repeated_error===1?'Evet':job.repeated_error===0?'Hayır':'Kayıt yok']
 ];
@@ -442,17 +443,17 @@ function renderJobList(box,shown,acceptances=[],latest=null){
    if(job.run_url&&!job.recovered_by){const retry=button('Kaldığı görevden devam et (ücretsiz)',()=>action(async()=>{retry.disabled=true;try{if(!quotaRequests.has(job.id))quotaRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/resume-quota','POST',{request_id:quotaRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan görevler devam ediyor.':'Devam isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{retry.disabled=false;}}),'button');main.append(retry);}
   }
   let failedGeneration=false;try{const progress=JSON.parse(job.progress_json||'null');failedGeneration=(progress?.steps||[]).some(stage=>stage.name==='generate'&&stage.status==='failure'&&(stage.steps||[]).some(step=>step.name==='Generate scoped patches'&&step.status==='failure'));}catch{}
-  if(job.status==='failed'&&failedGeneration&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){
+  if((job.status==='failed'||job.status==='partial_blocked'&&jobEngineOption(job)==='creator3d')&&failedGeneration&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){
    const resumeCode=button('Kalan kod adımlarına devam et',()=>action(async()=>{resumeCode.disabled=true;try{if(!failedCodeRequests.has(job.id))failedCodeRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/resume-failed','POST',{request_id:failedCodeRequests.get(job.id)});$('message').textContent=result.dispatched?'Kayıtlı kaynak ve kalan kod adımları işleniyor.':'Devam isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{resumeCode.disabled=false;}}),'button');main.append(resumeCode);
   }
   if(job.status==='failed'&&!failedGeneration&&job.engine==='godot' &&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){const repair=button('AI ile derleme hatasını onar',()=>action(async()=>{repair.disabled=true;try{if(!repairRequests.has(job.id))repairRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/repair-failed','POST',{request_id:repairRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan hata kayıtlarıyla onarım talep edildi.':'Onarım isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{repair.disabled=false;}}),'button');main.append(repair);}
   if(['failed','cancelled'].includes(job.status)&&!failedGeneration&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null)main.append(button('Kaynak arşivinden kurtar',()=>action(async()=>{await api('/api/jobs/'+job.id+'/recover','POST');await refresh();})));
-  if(job.auto_resume_budget>0&&!job.recovered_by&&job.cancel_requested_at==null&&['queued','dispatching','dispatched','running','static_pass','waiting_quota'].includes(job.status)){
+  if(job.auto_resume_budget>0&&!job.recovered_by&&job.cancel_requested_at==null&&(['queued','dispatching','dispatched','running','static_pass','waiting_quota'].includes(job.status)||(job.status==='partial_blocked'&&jobEngineOption(job)==='creator3d'))){
    const autoBox=element('div',undefined,'progressBox');
    const expired=Number(job.auto_resume_until)<=Date.now();
    autoBox.append(element('p',expired?'Otomatik devamın 24 saatlik süresi doldu.':'Otomatik devam açık · '+job.auto_resume_budget+' hak kaldı','step'));
    if(job.auto_resume_detail)autoBox.append(element('p',job.auto_resume_detail,'scope'));
-   if(!expired&&job.status==='waiting_quota'&&job.auto_resume_due_at)autoBox.append(element('small','En erken sonraki denetim: '+new Date(job.auto_resume_due_at).toLocaleString('tr-TR')+' (kesin başlama saati değil).','scope'));
+   if(!expired&&['waiting_quota','partial_blocked'].includes(job.status)&&job.auto_resume_due_at)autoBox.append(element('small','En erken sonraki denetim: '+new Date(job.auto_resume_due_at).toLocaleString('tr-TR')+' (kesin başlama saati değil).','scope'));
    if(!expired)autoBox.append(button('Otomatik devamı kapat',()=>action(async()=>{await api('/api/jobs/'+job.id+'/auto-resume-stop','POST');$('message').textContent='Otomatik devam kapatıldı; mevcut görev iptal edilmedi.';await refresh();})));
    extra.append(autoBox);
   }else if(job.status==='waiting_quota'&&job.auto_resume_detail)extra.append(element('p',job.auto_resume_detail,'scope'));

@@ -2,6 +2,7 @@
 // No paid provider, no automatic restart of an old/failed/cancelled job,
 // no duplicate dispatch after an ambiguous response.
 import {requestProviderReadiness} from './provider-readiness.mjs';
+import {TEMPLATE_CREATOR_3D} from './template-profile.mjs';
 export const AUTO_BUDGET=2;
 export const AUTO_WINDOW_MS=24*60*60*1000;
 export const AUTO_PAUSE_MS=15*60*1000;
@@ -75,5 +76,46 @@ export async function processAutoResume(env,gh,resume,now=Date.now()){
  }catch{
   await note(env,row,'Devam denetimi geçici olarak başarısız; yeni çalışma durumu belirsiz.',now+30*60*1000);
   return {state:'retry_later'};
+ }
+}
+
+// Only new, explicitly opted-in Creator3D generation failures may consume the
+// same bounded continuation budget. Exact code/mission proof is performed by
+// resumeFailedGeneration and the trusted workflow before requesting a model.
+export function creatorRecoveryEligible(row){
+ if(!row||row.diagnostic!==0||row.engine!=='godot'||row.status!=='partial_blocked'||row.stopped_step!=='generate'||row.cancel_requested_at!=null||row.quota_report_run!=null||Number(row.repeated_error)===1||row.recovered_by||!['runtime','unknown','gdscript_parse','missing_resource','toolchain','network','timeout',null,undefined].includes(row.error_kind)||row.error_template_version!==TEMPLATE_CREATOR_3D||!(/^[a-f0-9]{64}$/).test(row.error_scope||''))return false;
+ let s;try{s=JSON.parse(row.dispatch_inputs_json||'null')}catch{return false;}
+ return s?.engine==='godot'&&s.template_profile==='creator3d'&&s.template_version===TEMPLATE_CREATOR_3D&&typeof s.idea==='string'&&!!s.idea.trim()&&!/lost\s+station/i.test(row.idea||'')&&!/lost\s+station/i.test(s.idea);
+}
+const creatorPredicate="diagnostic=0 AND engine='godot' AND status='partial_blocked' AND stopped_step='generate' AND error_template_version=? AND length(error_scope)=64 AND COALESCE(repeated_error,0)=0 AND (error_kind IS NULL OR error_kind IN ('runtime','unknown','gdscript_parse','missing_resource','toolchain','network','timeout')) AND quota_report_run IS NULL AND recovered_by IS NULL AND cancel_requested_at IS NULL AND auto_resume_budget>0 AND auto_resume_until>? AND COALESCE(auto_resume_due_at,0)<=?";
+async function creatorNote(env,row,detail,due,budget=null){
+ await env.DB.prepare("UPDATE jobs SET auto_resume_detail=?,auto_resume_due_at=?,auto_resume_budget=COALESCE(?,auto_resume_budget) WHERE id=? AND status='partial_blocked' AND error_template_version=? AND cancel_requested_at IS NULL AND recovered_by IS NULL").bind(detail,due,budget,row.id,TEMPLATE_CREATOR_3D).run();
+}
+export async function processAutoFailedGeneration(env,gh,resume,now=Date.now()){
+ const row=await env.DB.prepare("SELECT * FROM jobs WHERE "+creatorPredicate+" AND NOT EXISTS(SELECT 1 FROM job_resume_requests r WHERE r.job_id=jobs.id) ORDER BY COALESCE(auto_resume_due_at,0),created LIMIT 1").bind(TEMPLATE_CREATOR_3D,now,now).first();
+ if(!row)return {state:'none'};
+ if(!creatorRecoveryEligible(row)){await creatorNote(env,row,'Otomatik kod devamı için özgün Creator3D kapsamı doğrulanmadı.',null,0);return {state:'blocked'};}
+ const delay=now+AUTO_PAUSE_MS;
+ const leased=await env.DB.prepare("UPDATE jobs SET auto_resume_due_at=? WHERE id=? AND "+creatorPredicate).bind(delay,row.id,TEMPLATE_CREATOR_3D,now,now).run();
+ if(!leased.meta.changes)return {state:'leased'};
+ try{
+  // Check current Actions and D1 activity before consuming the retry budget.
+  const active=await env.DB.prepare("SELECT id FROM jobs WHERE diagnostic=0 AND status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND dispatch_phase IN ('ready','sending','sent') AND created>=datetime('now','-2 hours') LIMIT 1").first();
+  if(active||!await githubIdle(env,gh)){await creatorNote(env,row,'Başka görev çalışıyor veya GitHub boşluğu doğrulanamıyor; bekleniyor.',delay);return {state:'busy'};}
+  const fresh=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
+  if(!creatorRecoveryEligible(fresh)||fresh.auto_resume_budget<1||fresh.auto_resume_until<=now||fresh.auto_resume_due_at!==delay)return {state:'changed'};
+  const id=crypto.randomUUID(),result=await resume(env,fresh,{request_id:id},true),body=await result.json();
+  if(result.ok&&body.dispatched===true)return {state:'resumed',id};
+  const current=await env.DB.prepare('SELECT recovered_by FROM jobs WHERE id=?').bind(row.id).first();
+  if(current?.recovered_by)return {state:'dispatch_uncertain',id:current.recovered_by};
+  if(body.busy===true){await creatorNote(env,row,'Başka kullanıcı işi başladı; otomatik kod devamı bekliyor.',delay);return {state:'busy'};}
+  if(result.status===409||result.status===400){
+   await creatorNote(env,row,'Kesin güvenli kod kaynağı veya durum doğrulanmadı; otomatik devam durduruldu.',null,0);return {state:'blocked'};
+  }
+  await creatorNote(env,row,'Kesin kaynak denetimi geçici olarak erişilemiyor; daha sonra denetlenecek.',now+30*60*1000);return {state:'retry_later'};
+ }catch{
+  const current=await env.DB.prepare('SELECT recovered_by FROM jobs WHERE id=?').bind(row.id).first();
+  if(current?.recovered_by)return {state:'dispatch_uncertain',id:current.recovered_by};
+  await creatorNote(env,row,'Otomatik kod devamı denetimi geçici olarak başarısız.',now+30*60*1000);return {state:'retry_later'};
  }
 }

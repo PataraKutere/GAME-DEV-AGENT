@@ -34,4 +34,37 @@ class FailureRecoveryTests(unittest.TestCase):
     with self.assertRaisesRegex(ValueError,"Quota"):require_generation_failure(p)
     p=proof();p["jobs"][1]["conclusion"]="failure"
     with self.assertRaisesRegex(ValueError,"Not a generation"):require_generation_failure(p)
+
+class CreatorInterruptedPlannerTests(unittest.TestCase):
+ def setUp(self):
+    from agent.creator3d import initialize,VERSION
+    from agent.diff_scope_guard import capture
+    from agent.mission_batches import batches
+    import shutil
+    temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+    self.root=Path(temp.name)/"out";self.root.mkdir();self.game=self.root/"game"
+    initialize(self.game,VERSION)
+    for args in (("init","-q"),("config","user.name","Fixture"),("config","user.email","fixture@localhost"),("add","."),("commit","-qm","base")):git(self.game,*args)
+    self.idea="Original 3D mission"
+    exact=self.idea+"\n"+''.join(f"- feature {i}\n" for i in range(7))
+    m=mission(self.game,"godot",self.idea,exact)
+    self.pending={"schema":2,"tree":m["initial_tree"],"engine":"godot","idea":exact,"tasks":[],"depths":[],"completed":[],"split_budget":5,"batch":{"index":0,"total":len(batches(exact)),"needs_plan":True}}
+    self.path=self.root/"game-report.pending.json";self.path.write_text(json.dumps(self.pending))
+    (self.root/"scope-baseline.json").write_text(json.dumps(capture(self.game,True)))
+    shutil.rmtree(self.game/".git")
+    self.proof=proof();self.proof["jobs"][0]["steps"].append({"name":"Verify cumulative model patch scope","conclusion":"success"})
+ def test_native_planner_abort_without_report_resumes_exact_source(self):
+    self.assertTrue(validate(self.root,"godot",self.idea,self.proof))
+    self.assertFalse((self.root/"game-report.json").exists())
+    self.assertEqual(git(self.game,"rev-parse","HEAD^{tree}").strip(),self.pending["tree"])
+ def test_missing_report_requires_initial_batch_and_empty_tasks(self):
+    self.pending["batch"]["needs_plan"]=False;self.path.write_text(json.dumps(self.pending))
+    with self.assertRaisesRegex(ValueError,"interrupted first creator"):validate(self.root,"godot",self.idea,self.proof)
+ def test_missing_report_rejects_tampered_source(self):
+    with (self.game/"src/main.gd").open("a") as f:f.write("\n# tamper\n")
+    with self.assertRaisesRegex(ValueError,"differs from original scope"):validate(self.root,"godot",self.idea,self.proof)
+ def test_scope_proof_is_required(self):
+    self.proof["jobs"][0]["steps"].pop()
+    with self.assertRaisesRegex(ValueError,"successful trusted scope"):validate(self.root,"godot",self.idea,self.proof)
+
 if __name__=="__main__":unittest.main()

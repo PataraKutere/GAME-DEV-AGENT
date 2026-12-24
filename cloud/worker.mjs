@@ -5,7 +5,7 @@ import {schemaReady,SCHEMA_ERROR,routeMayWrite} from './schema-guard.mjs';
 import {jobGateProof,decorateGateJobs} from './job-apk-integrity.mjs';
 import {prepareErrorContext,pruneExpiredErrorMemory,lookupErrorFingerprint,reconcileErrorMemory,storeErrorMemory,validateErrorReceipt} from './error-memory.mjs';
 import {listAcceptanceApks,downloadAcceptanceApk} from './acceptance-apks.mjs';
-import {autoPreference,markWaitingQuota,processAutoResume,quotaKind} from './auto-resume.mjs';
+import {autoPreference,markWaitingQuota,processAutoResume,processAutoFailedGeneration,creatorRecoveryEligible,quotaKind} from './auto-resume.mjs';
 import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
@@ -560,9 +560,62 @@ async function repairFailedJob(env,row,b){
  if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='repair_failed'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Onarım isteği zaten kaydedildi'},409);}
  return dispatch(env,id,inputs);
 }
-async function resumeFailedGeneration(env,row,b){
+const CREATOR_CHECKPOINT_CAP=2*1024*1024;
+// Read only a small digest-verified source checkpoint before reserving compute.
+// Full exact Git tree and scope checks run again in Python before model use.
+async function creatorCheckpointProof(env,run,a,snapshot){
+ const fail=reason=>({ok:false,reason});
+ if(!a||!runId.test(String(a.id))||!Number.isSafeInteger(a.size_in_bytes)||a.size_in_bytes<70||a.size_in_bytes>CREATOR_CHECKPOINT_CAP||!/^sha256:[a-f0-9]{64}$/.test(a.digest||'')||!a.expires_at||!(Date.parse(a.expires_at)>Date.now())||String(a.workflow_run?.id)!==String(run.id)||a.workflow_run?.head_sha!==run.head_sha)return fail('Arşiv kimliği, boyutu veya süresi geçersiz');
+ const meta=await gh(env,'/actions/artifacts/'+a.id);if(!meta.ok)return {...fail('Arşiv bilgisi alınamadı'),temporary:true};
+ const m=await meta.json();
+ if(String(m.id)!==String(a.id)||m.name!=='generated-source'||m.expired!==false||m.size_in_bytes!==a.size_in_bytes||m.digest!==a.digest||String(m.workflow_run?.id)!==String(run.id)||m.workflow_run?.head_sha!==run.head_sha||!(Date.parse(m.expires_at)>Date.now()))return fail('Kesin arşiv ve çalışma eşleşmedi');
+ const response=await streamVerifiedArtifact(env,String(a.id),a.size_in_bytes);if(!response.ok)return {...fail('Arşiv indirilemedi'),temporary:response.status!==410};
+ const bytes=new Uint8Array(await response.arrayBuffer());
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+ if(bytes.length!==a.size_in_bytes||'sha256:'+digest!==a.digest)return fail('Arşiv özeti eşleşmedi');
+ try{
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),u16=i=>v.getUint16(i,true),u32=i=>v.getUint32(i,true),utf8=new TextDecoder('utf-8',{fatal:true});
+  let e=-1;
+  for(let i=bytes.length-22;i>=Math.max(0,bytes.length-128);i--)if(u32(i)===0x06054b50&&i+22+u16(i+20)===bytes.length){e=i;break;}
+  if(e<0||u16(e+4)||u16(e+6)||u16(e+8)!==u16(e+10)||u16(e+10)>64||u32(e+16)+u32(e+12)!==e)throw Error('directory');
+  let c=u32(e+16),total=0;const files=new Map();
+  for(let i=0;i<u16(e+10);i++){
+   if(c+46>e||u32(c)!==0x02014b50)throw Error('entry');
+   const flags=u16(c+8),method=u16(c+10),size=u32(c+24),packed=u32(c+20),nl=u16(c+28),el=u16(c+30),cl=u16(c+32),off=u32(c+42);
+   if(flags&1||![0,8].includes(method)||c+46+nl+el+cl>e||off+30>u32(e+16)||u32(off)!==0x04034b50)throw Error('entry bounds');
+   const name=utf8.decode(bytes.subarray(c+46,c+46+nl)),ln=u16(off+26),le=u16(off+28),start=off+30+ln+le;
+   if(!/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(name)||name.split('/').some(x=>x.startsWith('.'))||files.has(name)||u16(off+6)!==flags||u16(off+8)!==method||utf8.decode(bytes.subarray(off+30,off+30+ln))!==name||start+packed>u32(e+16))throw Error('local entry');
+   total+=size;if(total>CREATOR_CHECKPOINT_CAP)throw Error('inflated archive size');
+   files.set(name,{method,size,start,packed});c+=46+nl+el+cl;
+  }
+  if(c!==e)throw Error('directory size');
+  for(const name of ['game/demirgame-profile.json','game/project.godot','game/main.tscn','game/export_presets.cfg','game/src/main.gd','scope-baseline.json','game-mission.json','game-report.pending.json'])if(!files.has(name))throw Error('missing checkpoint file');
+  async function read(name){
+   const f=files.get(name);if(!f||!f.size||f.size>128*1024)throw Error('receipt bound');
+   let raw=bytes.subarray(f.start,f.start+f.packed);
+   if(f.method===8){
+    const reader=new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader(),out=new Uint8Array(f.size);let n=0;
+    try{while(true){const item=await reader.read();if(item.done)break;if(n+item.value.length>f.size)throw Error('inflated receipt');out.set(item.value,n);n+=item.value.length;}}finally{await reader.cancel().catch(()=>{});}
+    if(n!==f.size)throw Error('receipt length');raw=out;
+   }
+   if(raw.length!==f.size)throw Error('receipt length');
+   return JSON.parse(utf8.decode(raw));
+  }
+  const marker=await read('game/demirgame-profile.json'),mission=await read('game-mission.json'),pending=await read('game-report.pending.json'),scope=await read('scope-baseline.json');
+  if(marker?.schema!==2||marker.profile!=='creator3d'||marker.template_version!==TEMPLATE_CREATOR_3D||scope?.schema!==1||scope.policy!=='creator3d'||!scope.files||mission?.schema!==1||mission.engine!=='godot'||mission.idea!==snapshot.idea||typeof mission.exact!=='string'||mission.exact.length>32000||mission.mode!=='generation'||pending?.schema!==2||pending.engine!=='godot'||pending.idea!==mission.exact||!(/^[a-f0-9]{40}$/).test(pending.tree||'')||!Array.isArray(pending.tasks))throw Error('mission/scope mismatch');
+  if(!files.has('game-report.json')){
+   if(pending.tasks.length||!Array.isArray(pending.completed)||pending.completed.length||!Array.isArray(pending.depths)||pending.depths.length||pending.tree!==mission.initial_tree||pending.batch?.needs_plan!==true||pending.batch.index!==0||pending.split_budget!==5)throw Error('unproven planner checkpoint');
+  }else {
+   const report=await read('game-report.json');
+   if(!Array.isArray(report)||report.at(-1)?.status!=='failed'||!pending.tasks.length||JSON.stringify(report.at(-1)?.task)!==JSON.stringify(pending.tasks[0]))throw Error('failed task mismatch');
+  }
+  return {ok:true};
+ }catch{return fail('Arşivde özgün görev ve güvenli devam makbuzu yok');}
+}
+async function resumeFailedGeneration(env,row,b,automatic=false){
  if(!b||Object.keys(b).length!==1||typeof b.request_id!=='string'||!uuid.test(b.request_id)||reservedDiagnostic(b.request_id))return json({error:'Geçerli istek kimliği gerekli'},400);
- if(!row||row.diagnostic||row.status!=='failed'||row.cancel_requested_at!=null)return json({error:'Yalnızca başarısız kod üretimi kaldığı yerden sürdürülebilir'},409);
+ const creator=creatorRecoveryEligible(row?{...row,recovered_by:null}:null);
+ if(!row||row.diagnostic||(!creator&&row.status!=='failed')||row.cancel_requested_at!=null||automatic&&(!creator||row.auto_resume_budget<1||row.auto_resume_until<=Date.now()))return json({error:'Yalnızca başarısız kod üretimi kaldığı yerden sürdürülebilir'},409);
  const id=b.request_id;
  if(row.recovered_by){
   const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.recovered_by).first();
@@ -591,12 +644,35 @@ async function resumeFailedGeneration(env,row,b){
  if(!available('generated-source'))return json({error:'Kalan kod adımlarının kaynak arşivi eksik veya süresi doldu'},409);
  let snapshot;try{snapshot=JSON.parse(row.dispatch_inputs_json||'null');}catch{}
  if(!snapshot||snapshot.engine!==row.engine||typeof snapshot.idea!=='string'||!snapshot.idea.trim()||snapshot.idea.length>8000)return json({error:'Özgün görev talimatı kaydı eksik'},409);
- const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false'};
+ if(creator){
+  if(run.run_attempt!==1||!generation.steps?.some(s=>s.name==='Verify cumulative model patch scope'&&s.conclusion==='success')||records.filter(j=>j.name==='verify'&&j.conclusion==='skipped').length!==1||records.some(j=>j.name==='green-gate'&&j.conclusion!=='skipped'))return json({error:'Creator3D güvenli kaynak veya deneme yok'},409);
+  // A present but not yet reconciled error receipt cannot be ignored. In
+  // particular a repeated/scope/signature failure must not be restarted.
+  if(entries.some(a=>a.name==='error-memory-receipt')&&row.first_error_fingerprint==null){
+   await reconcileErrorMemory(env,gh,run,records,row).catch(()=>false);
+   const proven=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(row.id).first();
+   if(!proven?.first_error_fingerprint||!creatorRecoveryEligible(proven))return json({error:'Creator3D ilk hata kaydı doğrulanmadı veya tekrar/güvenlik engeli var'},409);
+  }
+  const candidate=entries.find(a=>a.name==='generated-source');
+  const receipt=await creatorCheckpointProof(env,run,candidate,snapshot);
+  if(!receipt.ok)return json({error:'Creator3D kaynak kanıtı: '+receipt.reason},receipt.temporary?502:409);
+ }
+ const inputs={idea:snapshot.idea,engine:row.engine,resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false',...(creator?{template_profile:'creator3d',template_version:TEMPLATE_CREATOR_3D}:{})};
+ const activeSQL="SELECT 1 FROM jobs j WHERE j.diagnostic=0 AND j.status IN ('queued','dispatching','dispatched','running','static_pass','cancel_requested') AND j.dispatch_phase IN ('ready','sending','sent') AND j.created>=datetime('now','-2 hours')";
+ const claimSQL=creator
+  ?"UPDATE jobs SET recovered_by=?,auto_resume_budget=MAX(0,auto_resume_budget-?),auto_resume_detail=CASE WHEN ?=1 THEN 'Özgün Creator3D kaynak kodundan otomatik devam başlatıldı.' ELSE auto_resume_detail END WHERE id=? AND status='partial_blocked' AND stopped_step='generate' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND quota_report_run IS NULL AND error_template_version=? AND error_scope=? AND COALESCE(repeated_error,0)=0 AND (error_kind IS NULL OR error_kind IN ('runtime','unknown','gdscript_parse','missing_resource','toolchain','network','timeout')) AND run_url=? AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?) AND (?=0 OR (auto_resume_budget>0 AND auto_resume_until>? AND auto_resume_due_at=? AND NOT EXISTS("+activeSQL+")))"
+  :"UPDATE jobs SET recovered_by=? WHERE id=? AND status='failed' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND quota_report_run IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)";
+ const claimArgs=creator?[id,automatic?1:0,automatic?1:0,row.id,TEMPLATE_CREATOR_3D,row.error_scope,row.run_url,id,automatic?1:0,Date.now(),row.auto_resume_due_at]:[id,row.id,id];
  const [claim]=await env.DB.batch([
-  env.DB.prepare("UPDATE jobs SET recovered_by=? WHERE id=? AND status='failed' AND recovered_by IS NULL AND diagnostic=0 AND cancel_requested_at IS NULL AND quota_report_run IS NULL AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.id=?)").bind(id,row.id,id),
+  env.DB.prepare(claimSQL).bind(...claimArgs),
   env.DB.prepare("INSERT OR IGNORE INTO jobs(id,idea,engine,project_id,resume_run,parent_job_id,resume_mode,dispatch_inputs_json,dispatch_phase,auto_resume_budget,auto_resume_until) SELECT ?,idea,engine,project_id,?,id,'resume_failed',?,'ready',auto_resume_budget,auto_resume_until FROM jobs WHERE id=? AND recovered_by=?").bind(id,rid,JSON.stringify(inputs),row.id,id)
  ]);
- if(!claim.meta.changes){const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();return prior?.parent_job_id===row.id&&prior.resume_mode==='resume_failed'?json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)}):json({error:'Kalan kod adımları için istek zaten kaydedildi'},409);}
+ if(!claim.meta.changes){
+  const prior=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+  if(prior?.parent_job_id===row.id&&prior.resume_mode==='resume_failed')return json({id,existing:true,dispatched:!['queued','dispatching'].includes(prior.status)});
+  if(automatic&&await env.DB.prepare(activeSQL+' LIMIT 1').first())return json({error:'Aktif kullanıcı görevi var',busy:true},409);
+  return json({error:'Kalan kod adımları için istek zaten kaydedildi'},409);
+ }
  return dispatch(env,id,inputs);
 }
 // One explicit, durable request per existing user job; never scan arbitrary quota jobs.
@@ -712,11 +788,11 @@ async function syncStarterAcceptance(env){
  const prior=await env.DB.prepare("SELECT run_id FROM green_apk_gates WHERE job_id IS NULL AND json_extract(proof_json,'$.profile')='3d_starter' AND json_extract(proof_json,'$.template_version')=? LIMIT 1").bind(TEMPLATE_3D).first();
  if(!prior)await latestGreenAcceptance(env,true);
 }
-export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),syncStarterAcceptance(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config)))await processAutoResume(config,gh,resumeQuotaJob);})());},async fetch(request,bindings){
+export default {async scheduled(_event,env,ctx){const config=requestBindings(env);ctx.waitUntil((async()=>{if(!await schemaReady(config))return;await Promise.allSettled([syncPending(config),syncQualityPending(config),pruneExpiredErrorMemory(config),processResumeRequest(config),syncStarterAcceptance(config),...(Date.now()<Date.parse("2026-12-24T13:30:00Z")?[latestGreenAcceptance(config)]:[])]);if(githubConfigured(config)&&(config.RUNNER_TOKEN||isOidcEnabled(config))){await processAutoResume(config,gh,resumeQuotaJob);await processAutoFailedGeneration(config,gh,resumeFailedGeneration);}})());},async fetch(request,bindings){
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.2',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
    if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){

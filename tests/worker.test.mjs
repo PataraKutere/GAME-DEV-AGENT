@@ -1080,3 +1080,62 @@ test('creator3d continuation preserves exact source and version scope',async(t)=
  const r=await worker.fetch(req('/api/jobs/'+id+'/rebuild-verified','POST',{request_id:child}),env);assert.equal(r.status,201);assert.equal(actual.template_profile,'creator3d');assert.equal(actual.template_version,TEMPLATE_CREATOR_3D);assert.equal(JSON.parse(actual.known_error_fingerprints).scope,scope);
  const entry=sql.prepare('SELECT * FROM jobs WHERE id=?').get(child);assert.equal(entry.error_template_version,TEMPLATE_CREATOR_3D);assert.equal(entry.error_scope,scope);assert.equal(JSON.parse(entry.dispatch_inputs_json).template_profile,'creator3d');
 });
+
+function recoveryZip(files){
+ let offset=0;const locals=[],central=[];
+ for(const [path,value] of Object.entries(files)){
+  const name=Buffer.from(path),data=Buffer.from(typeof value==='string'?value:JSON.stringify(value)),l=Buffer.alloc(30),c=Buffer.alloc(46);
+  l.writeUInt32LE(0x04034b50);l.writeUInt32LE(data.length,18);l.writeUInt32LE(data.length,22);l.writeUInt16LE(name.length,26);
+  c.writeUInt32LE(0x02014b50);c.writeUInt32LE(data.length,20);c.writeUInt32LE(data.length,24);c.writeUInt16LE(name.length,28);c.writeUInt32LE(offset,42);
+  locals.push(l,name,data);central.push(c,name);offset+=l.length+name.length+data.length;
+ }
+ const directory=Buffer.concat(central),e=Buffer.alloc(22),n=Object.keys(files).length;
+ e.writeUInt32LE(0x06054b50);e.writeUInt16LE(n,8);e.writeUInt16LE(n,10);e.writeUInt32LE(directory.length,12);e.writeUInt32LE(offset,16);
+ return Buffer.concat([...locals,directory,e]);
+}
+test('creator3d autonomous generation recovery claims exact private source, bounded two generations, and rejects missing proof',async(t)=>{
+ const {env,sql}=realistic(),{TEMPLATE_CREATOR_3D}=await import('../cloud/template-profile.mjs');
+ const id=crypto.randomUUID(),old=crypto.randomUUID(),repeat=crypto.randomUUID(),cancelled=crypto.randomUUID(),now=Date.now(),scope='e'.repeat(64),idea='Exact original mission',exact=idea+' preserved instructions',tree='a'.repeat(40),head='b'.repeat(40);
+ const snapshot={idea,engine:'godot',template_profile:'creator3d',template_version:TEMPLATE_CREATOR_3D,publish_apk:'true'};
+ const insert=sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json,error_template_version,error_scope,stopped_step,auto_resume_budget,auto_resume_until,repeated_error,cancel_requested_at) VALUES(?,?,'godot','partial_blocked',?,?,?,?, 'generate',2,?,?,?)");
+ insert.run(id,idea,uiRun+'71221',JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,0,null);
+ insert.run(old,'LOST STATION',uiRun+'71222',JSON.stringify({idea:'LOST STATION',engine:'godot'}),'c'.repeat(64),scope,now+3600000,0,null);
+ insert.run(repeat,idea,uiRun+'71223',JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,1,null);
+ insert.run(cancelled,idea,uiRun+'71224',JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,0,now);
+ let sourceId=id,rid='71221',busy=true,corrupt=false,missing=false,sent=[],reads=0;
+ const bytes=recoveryZip({'game/demirgame-profile.json':{schema:2,profile:'creator3d',template_version:TEMPLATE_CREATOR_3D},'game/project.godot':'fixed','game/main.tscn':'fixed','game/export_presets.cfg':'fixed','game/src/main.gd':'fixture','scope-baseline.json':{schema:1,policy:'creator3d',files:{}},'game-mission.json':{schema:1,engine:'godot',idea,exact,mode:'generation',initial_tree:tree},'game-report.pending.json':{schema:2,engine:'godot',idea:exact,tree,tasks:[],depths:[],completed:[],split_budget:5,batch:{index:0,total:1,needs_plan:true}}});
+ const digest='sha256:'+Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+ const metadata=()=>({name:'generated-source',id:461,expired:false,size_in_bytes:bytes.length,digest,expires_at:'2099-01-01T00:00:00Z',workflow_run:{id:Number(rid),head_sha:head}});
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.includes('/workflows/develop.yml/runs?event=workflow_dispatch&status='))return Response.json({total_count:busy?1:0,workflow_runs:busy?[{id:999}]:[]});
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:'GDA | '+sourceId,event:'workflow_dispatch',head_sha:head,status:'completed',run_attempt:1,conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'failure',steps:[{name:'Generate scoped patches',conclusion:'failure'},{name:'Verify cumulative model patch scope',conclusion:'success'}]},{name:'verify',conclusion:'skipped'},{name:'green-gate',conclusion:'skipped'}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:missing?[]:[metadata()]});
+  if(url.endsWith('/actions/artifacts/461'))return Response.json(metadata());
+  if(url.endsWith('/actions/artifacts/461/zip'))return new Response(null,{status:302,headers:{Location:'https://productionresultssa0.blob.core.windows.net/results/fixture.zip?sig=mock'}});
+  if(url.startsWith('https://productionresultssa0.blob.core.windows.net/')){reads++;const raw=Buffer.from(bytes);if(corrupt)raw[raw.length-1]^=1;return new Response(raw,{headers:{'Content-Type':'application/zip','Content-Length':String(raw.length)}});}
+  if(url.endsWith('/dispatches')){sent.push(JSON.parse(o.body).inputs);return new Response(null,{status:204});}
+  throw Error('unexpected '+url);
+ });
+ const cron=()=>{let pending;worker.scheduled({},env,{waitUntil(p){pending=p}});return pending;};
+ await cron();assert.equal(sent.length,0);assert.equal(reads,0);
+ busy=false;sql.prepare('UPDATE jobs SET auto_resume_due_at=? WHERE id=?').run(Date.now()-1,id);
+ await Promise.all([cron(),cron()]);assert.equal(sent.length,1);assert.equal(reads,1);
+ let child=sent[0].job_id;
+ assert.equal(sent[0].resume_run,rid);assert.equal(sent[0].idea,idea);assert.equal(sent[0].template_profile,'creator3d');assert.equal(sent[0].publish_apk,'false');assert.equal(sent[0].push_branch,'false');assert.equal(JSON.parse(sent[0].known_error_fingerprints).scope,scope);
+ assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(child).auto_resume_budget,1);
+ assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(id).auto_resume_budget,1);
+ sourceId=child;rid='71225';
+ sql.prepare("UPDATE jobs SET status='partial_blocked',stopped_step='generate',run_url=?,auto_resume_due_at=? WHERE id=?").run(uiRun+rid,Date.now()-1,child);
+ await cron();assert.equal(sent.length,2);
+ const grand=sent[1].job_id;assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(grand).auto_resume_budget,0);
+ sql.prepare("UPDATE jobs SET status='partial_blocked',stopped_step='generate',run_url=? WHERE id=?").run(uiRun+'71226',grand);
+ await cron();assert.equal(sent.length,2);
+ for(const untouched of [old,repeat,cancelled])assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(untouched).recovered_by,null);
+ const bad=crypto.randomUUID();sourceId=bad;rid='71227';
+ insert.run(bad,idea,uiRun+rid,JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,0,null);
+ corrupt=true;await cron();assert.equal(sent.length,2);assert.equal(sql.prepare('SELECT recovered_by FROM jobs WHERE id=?').get(bad).recovered_by,null);assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(bad).auto_resume_budget,0);
+ const absent=crypto.randomUUID();sourceId=absent;rid='71228';
+ insert.run(absent,idea,uiRun+rid,JSON.stringify(snapshot),TEMPLATE_CREATOR_3D,scope,now+3600000,0,null);
+ corrupt=false;missing=true;await cron();assert.equal(sent.length,2);assert.equal(sql.prepare('SELECT auto_resume_budget FROM jobs WHERE id=?').get(absent).auto_resume_budget,0);
+});

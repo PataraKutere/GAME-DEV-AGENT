@@ -2,6 +2,9 @@
 import argparse,json,subprocess
 from pathlib import Path
 from .quota_checkpoint import restore
+from . import creator3d
+from .diff_scope_guard import check as check_scope
+from .mission_batches import batches
 
 def require_generation_failure(jobs):
     records=jobs.get("jobs",[])
@@ -12,17 +15,57 @@ def require_generation_failure(jobs):
         raise ValueError("Not a generation failure")
     if any(s.get("name")=="Record quota deferred" and s.get("conclusion")=="success" for j in records if j.get("name") in ("generate","verify") for s in j.get("steps",[]) or []):
         raise ValueError("Quota failure must use quota recovery")
+def _json(path):
+    if not path.is_file() or path.is_symlink() or path.stat().st_size>128*1024:
+        raise ValueError("Invalid failed-generation receipt: "+path.name)
+    return json.loads(path.read_text())
+
 def validate(root,engine,idea,jobs):
     require_generation_failure(jobs)
-    report=json.loads((root/"game-report.json").read_text())
-    pending=root/"game-report.pending.json"
-    if not isinstance(report,list) or not report or report[-1].get("status")!="failed" or not isinstance(report[-1].get("task"),dict) or not pending.is_file():
-        raise ValueError("Missing failed task and pending source checkpoint")
-    data=json.loads(pending.read_text())
-    if not data.get("tasks") or data["tasks"][0]!=report[-1]["task"]:
-        raise ValueError("Pending task is not the exact failed task")
-    # Reconstruct exactly the Git tree, not just the filenames. No provider is used.
     game=root/"game"
+    creator=engine=="godot" and creator3d.is_creator(game)
+    pending=root/"game-report.pending.json"
+    data=_json(pending)
+    report_path=root/"game-report.json"
+    interrupted=creator and not report_path.exists()
+    if interrupted:
+        # A native planner crash can happen after the trusted checkpoint is
+        # written, before an explicit failure report exists. Never invent one.
+        # Permit only a pristine, first-batch planner checkpoint (not edited or
+        # completed tasks); all exact original source and mission checks below.
+        batch=data.get("batch")
+        mission_data=_json(root/"game-mission.json")
+        exact=mission_data.get("exact")
+        if (data.get("schema")!=2 or data.get("tasks")!=[] or data.get("depths")!=[]
+            or data.get("completed")!=[] or data.get("split_budget")!=5
+            or data.get("dependency_moves") or data.get("compact_first")
+            or not isinstance(batch,dict) or set(batch)!={"index","total","needs_plan"}
+            or type(batch.get("index")) is not int or batch["index"]!=0 or batch.get("needs_plan") is not True
+            or type(batch.get("total")) is not int or not isinstance(exact,str)
+            or batch["total"]!=len(batches(exact)) or data.get("tree")!=mission_data.get("initial_tree")):
+            raise ValueError("Not a provable interrupted first creator planner checkpoint")
+    else:
+        report=_json(report_path)
+        if not isinstance(report,list) or not report or report[-1].get("status")!="failed" or not isinstance(report[-1].get("task"),dict):
+            raise ValueError("Missing failed task and pending source checkpoint")
+        if not data.get("tasks") or data["tasks"][0]!=report[-1]["task"]:
+            raise ValueError("Pending task is not the exact failed task")
+
+    if creator:
+        g=next(j for j in jobs["jobs"] if j.get("name")=="generate")
+        if not any(s.get("name")=="Verify cumulative model patch scope" and s.get("conclusion")=="success" for s in g.get("steps",[])):
+            raise ValueError("Creator checkpoint lacked successful trusted scope validation")
+        if (game/".git").exists() or (game/".git").is_symlink():
+            raise ValueError("Creator checkpoint contains Git internals")
+        creator3d.validate(game,creator3d.VERSION)
+        scope=_json(root/"scope-baseline.json")
+        if scope.get("policy")!="creator3d":
+            raise ValueError("Creator checkpoint lacked creator scope proof")
+        changed=check_scope(game,scope)
+        if interrupted and changed:
+            raise ValueError("Interrupted planner source differs from original scope")
+
+    # Reconstruct exactly the Git tree, not just the filenames. No provider is used.
     def git(*args):subprocess.run(["git","-C",str(game),*args],check=True,capture_output=True)
     git("init","-q");git("config","user.name","DemirGame");git("config","user.email","agent@localhost");git("add",".");git("commit","-qm","Restore exact failed-generation checkpoint")
     restore(game,engine,idea)
@@ -33,4 +76,4 @@ if __name__=="__main__":
     p.add_argument("root",type=Path);p.add_argument("engine");p.add_argument("idea");p.add_argument("jobs",type=Path)
     a=p.parse_args()
     validate(a.root,a.engine,a.idea,json.loads(a.jobs.read_text()))
-    print("Exact failed generation mission and pending Git tree verified; no replan or new game.")
+    print("Exact failed generation mission and pending Git tree verified; no new game; an interrupted planner may finish its preserved plan.")
