@@ -318,6 +318,9 @@ jobs:
         env:
           GDA_LOCAL_MODEL_VARIANT: ${{ inputs.template_profile == 'creator3d' && '7b' || (inputs.engine == 'godot' && inputs.resume_run == '' && inputs.repository == '') && '1.5b' || vars.LOCAL_CPU_MODEL_VARIANT || '7b' }}
         run: bash scripts/local-cpu-prepare.sh
+      - name: Prepare isolated Godot compiler
+        if: inputs.template_profile == 'creator3d' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed')
+        run: bash scripts/godot-parser-prepare.sh
       - name: Generate scoped patches
         id: generate_source
         if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'

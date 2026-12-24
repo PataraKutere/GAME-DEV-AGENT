@@ -11,7 +11,7 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Test progress-based creator with persistent retry counts and no artificial run cap'
+    if: github.event.head_commit.message == 'Validate model-author patches with actual isolated Godot compiler before commit'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event.repository.visibility == 'public' && 360 || 20 }}
     steps:
@@ -36,6 +36,21 @@ jobs:
         env:
           GDA_LOCAL_MODEL_VARIANT: 7b
         run: bash scripts/local-cpu-prepare.sh
+      - name: Prepare isolated Godot compiler
+        run: bash scripts/godot-parser-prepare.sh
+      - name: Verify isolated parser positive and negative fixture
+        run: |
+          set -euo pipefail
+          PYTHONPATH=.:tests python - <<'PYFIX'
+          from pathlib import Path
+          from test_creator3d import write_fixture
+          from agent.verifier import verify
+          root=write_fixture(Path('parser-fixture'))
+          ok,detail=verify(root,'godot'); assert ok,detail
+          source=root/'src/main.gd'; source.write_text(source.read_text().replace('actor.move_and_slide()','actor.move_and_slide(velocity, Vector3.UP)'))
+          ok,detail=verify(root,'godot'); assert not ok and 'Parse Error' in detail,detail
+          print('PASS actual isolated good/bad Godot compiler fixture, no user job')
+          PYFIX
       - name: Actual model plan and patch (engineering fixture, not user game)
         env:
           GDA_GREEN_TEMPLATE: '1'

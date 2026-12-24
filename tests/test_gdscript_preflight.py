@@ -11,3 +11,9 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(check_source('extends Node3D\n# InputMap.new(\nvar text = "SpatialMaterial.new() [ (@)"\nvar s = """ ( [ }\nhello """\nfunc _physics_process(delta):\n\tvar p = Vector3(1, [2, 3][0], 0)\n',bootstrap=True))
     def test_bootstrap_needs_movement_method(self):
         with self.assertRaisesRegex(ValueError,"physics_process"):check_source("extends Node3D\nfunc _ready():\n\tpass\n",bootstrap=True)
+    def test_old_physics_method_from_real_model_is_rejected(self):
+        with self.assertRaisesRegex(ValueError,"zero arguments"):
+            check_source("extends Node3D\nfunc _physics_process(delta):\n\tplayer.move_and_slide(velocity, Vector3.UP)\n")
+        with self.assertRaisesRegex(ValueError,"not extents"):
+            check_source("extends Node3D\nfunc _ready():\n\tplayer_shape.shape.extents = Vector3.ONE\n")
+        self.assertTrue(check_source("extends Node3D\nfunc _physics_process(delta):\n\tplayer.move_and_slide()\n"))

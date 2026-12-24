@@ -13,7 +13,7 @@ GODOT4_GUIDE = (
     "InputMap is a singleton: InputMap.add_action(), InputEventKey.new(), "
     "physical_keycode=KEY_D, InputMap.action_add_event(). "
     "Never use Godot 3 SpatialMaterial, CubeMesh, Quat, InputMap.new or unfinished expressions. "
-    "Use rotation=Vector3(...) and finish every function, bracket and string."
+    "Use rotation=Vector3(...), player.velocity = Vector3(...), then player.move_and_slide() with zero arguments. On Node3D use get_viewport().get_visible_rect() and type-check event is InputEventScreenTouch before event.position. Use BoxShape3D.size, not extents. Finish every function, bracket and string."
 )
 
 def code_mask(source):
@@ -54,6 +54,10 @@ def check_source(source, path="src/main.gd", *, bootstrap=False):
         if m:raise ValueError(f"{path}:{masked.count(chr(10),0,m.start())+1}: Godot 3 API {name}; use Godot 4 {replacement}")
     m=re.search(r"\bInputMap\s*\.\s*(?:new|bind_action|load_defaultBindings)\s*\(",masked)
     if m:raise ValueError(f"{path}:{masked.count(chr(10),0,m.start())+1}: InputMap is a Godot 4 singleton; use add_action/action_add_event")
+    m=re.search(r"\.move_and_slide\s*\(\s*[^)\s]",masked)
+    if m:raise ValueError(f"{path}:{masked.count(chr(10),0,m.start())+1}: Godot 4 body.move_and_slide() takes zero arguments; assign body.velocity before calling")
+    m=re.search(r"\.shape\.extents\s*=",masked)
+    if m:raise ValueError(f"{path}:{masked.count(chr(10),0,m.start())+1}: Godot 4 BoxShape3D uses size, not extents")
     if bootstrap and not re.search(r"(?m)^\s*func\s+_physics_process\s*\(",masked):
         raise ValueError(f"{path}: initial playable source lacks _physics_process; implement real movement")
     return True
