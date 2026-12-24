@@ -330,3 +330,12 @@ verified terminal result. Unlinked old cancellations are checked at most
 hourly by the background sync rather than competing with new active tasks;
 manual sync stays available. No cancellation is inferred from a missing run
 or an unverified title, and no user record is deleted or falsely completed.
+
+## 0.4.7: real export responsibilities
+The code planner is instructed to produce implementation tasks, not pretend
+that writing code builds an APK or proves physical-device FPS. An exact
+legacy APK-packaging-only task is retained in the report as
+`pipeline_pending` and handed to the existing isolated build/export stage.
+It consumes no AI request and is not counted as a passed code task. Mixed
+implementation requirements are never dropped. Packaging-only plans do not
+pass generation without actual source work.

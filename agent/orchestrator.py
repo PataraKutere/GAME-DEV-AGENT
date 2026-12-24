@@ -8,6 +8,7 @@ from .verifier import verify
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 from .dependency_order import prerequisite_move, MAX_MOVES
 from . import compact_edits
+from .pipeline_tasks import build_only
 
 def git(root,*args):
     return subprocess.check_output(["git","-C",str(root),*args],stderr=subprocess.STDOUT,text=True)
@@ -134,7 +135,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
     tasks=tasks or []
     planner_receipts=[]
     results=saved.get("completed",[])
-    if not isinstance(results,list) or len(results)>64 or any(not isinstance(x,dict) or x.get("status") not in ("static_pass","split") for x in results):
+    if not isinstance(results,list) or len(results)>64 or any(not isinstance(x,dict) or x.get("status") not in ("static_pass","split","pipeline_pending") for x in results):
         raise ValueError("Invalid checkpoint history")
     depths=saved.get("depths",[0]*len(tasks))
     if not isinstance(depths,list) or len(depths)!=len(tasks) or any(type(d)!=int or not 0<=d<=2 for d in depths):
@@ -146,9 +147,11 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
     dependency_moves=saved.get("dependency_moves",[])
     if not isinstance(dependency_moves,list) or len(dependency_moves)>MAX_MOVES or any(not isinstance(k,str) or not re.fullmatch(r"[0-9a-f]{64}",k) for k in dependency_moves) or len(set(dependency_moves))!=len(dependency_moves):
         raise ValueError("Invalid dependency move checkpoint")
+    if any(x.get("status")=="pipeline_pending" and not build_only(x.get("task"),engine) for x in results):
+        raise ValueError("Invalid delegated pipeline task")
     def counts(current=0):
         completed=sum(1 for item in results if item.get("status")=="static_pass")
-        return completed+len(pending)+current,completed
+        return completed+sum(1 for t,_ in pending if not build_only(t,engine))+current,completed
     def emit(phase,counts_,title="",attempt=0):
         if not progress:return
         if len(parts)>1:
@@ -185,6 +188,13 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             emit("planned",counts())
         checkpoint_now(retry_failed_compact)
         task,depth=pending.pop(0)
+        if build_only(task,engine):
+            # This is not a source-code task and is not marked as passed. The
+            # independent verify job is responsible for actually exporting APK.
+            results.append({"task":task,"status":"pipeline_pending","verification":"APK export awaits the trusted isolated verification stage; no APK built here.","batch":batch["index"]+1})
+            checkpoint_now()
+            write_json_atomic(report,results)
+            continue
         base=git(root,"rev-parse","HEAD").strip()
         error=""
         failures=[]
@@ -291,6 +301,11 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             continue
         checkpoint_now()
         write_json_atomic(report,results)
+    if any(x.get("status")=="pipeline_pending" for x in results) and not any(x.get("status")=="static_pass" for x in results):
+        results.append({"stage":"generation","status":"failed","error":"No actual code task passed; APK-only plans cannot certify a generated game"})
+        write_json_atomic(report,results)
+        emit("failed",counts())
+        return False
     if engine=="godot" and existing_missing:
         results.append({"stage":"resource_validation","status":"failed","error":describe(existing_missing)})
         write_json_atomic(report,results)
