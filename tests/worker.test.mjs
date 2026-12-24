@@ -147,7 +147,7 @@ test('unlinked legacy jobs cannot be guessed; explicit run requires canonical ti
   throw Error('unexpected '+url);
  });
  const request=async(path,body)=>{sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);return worker.fetch(req('/api/jobs/'+id+'/'+path,'POST',body),env);};
- const auto=await request('sync');assert.equal((await auto.json()).found,false);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,null);
+ const auto=await request('sync');assert.equal((await auto.json()).found,false);assert.equal(sql.prepare('SELECT run_url FROM jobs WHERE id=?').get(id).run_url,null);assert.match(sql.prepare('SELECT detail FROM jobs WHERE id=?').get(id).detail,/kesin eşleşmedi/);assert.equal(sql.prepare('SELECT COUNT(*) n FROM job_events WHERE job_id=?').get(id).n,1);
  assert.equal((await request('link',{run_id:'123'})).status,409);
  title='GDA | '+other;assert.equal((await request('link',{run_id:'123'})).status,409);
  title='GDA | '+id;returned='999';assert.equal((await request('link',{run_id:'123'})).status,409);

@@ -57,3 +57,5 @@ Bu profesyonel ajan için erken MVP'dir. Uzaktaki GitHub repo ve API secrets kur
 - Ayrı `e2e-recovered.yml` kabul işi, yalnız kısa ömürlü özel OIDC kimliği ve `RUNNER_E2E_ENABLED=1` sunucu ayarı ile sabit tanı kaydını başlatabilir.
 - Kaynak, önceki başarılı 51523132293 çalışmasının onarılmış oyunudur. Mod `rebuild`: AI oluşturma/onarım çağrısı, yeni demo, herkese açık APK yayını ve oyun deposuna push yoktur.
 - Tanı kaydı gündelik görev listesi, proje geçmişi ve bildirimlerden ayrıdır; aynı kayıt ikinci kez gönderilmez. Gerçek workflow, callback ve D1 durumu, ardından özel arşiv SHA256 doğrulaması ölçülür. Kabul bitince ayar kapatılır. Fiziksel Android kurulumu bunun dışında ayrı bir testtir.
+
+**Kabul sonucu:** 51541173292 gerçek geliştirme iş akışı ve 51541026715 kabul iş akışı başarılı tamamlandı. Tanı kaydı D1 üzerinde dispatched → static_pass → verified olarak ilerledi, gerçek OIDC callback doğrulandı ve 27.538.472 bayt APK özel arşivden SHA256 ile doğrulandı. AI üretim, repo push ve herkese açık APK yayını atlandı. Kabul sonrası e2e workflow yalnız elle çalıştırılabilir ve Worker denetim kapısı kapalıdır.

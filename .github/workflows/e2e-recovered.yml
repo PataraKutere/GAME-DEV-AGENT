@@ -1,10 +1,6 @@
 name: One-shot recovered Android E2E
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/e2e-recovered.yml'
 permissions:
   contents: read
   id-token: write

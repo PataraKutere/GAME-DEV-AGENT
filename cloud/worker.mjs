@@ -69,7 +69,14 @@ async function syncJob(env,id,candidateId=null){
   const r=await gh(env,'/actions/workflows/develop.yml/runs?event=workflow_dispatch&per_page=50');if(!r.ok)return syncFailure(env,row,'GitHub HTTP '+r.status+' (çalışma listesi)');
   const runs=(await r.json()).workflow_runs||[];
   const matches=runs.filter(x=>x.display_title==='GDA | '+id);
-  if(matches.length!==1)return json({job:row,found:false,ambiguous:matches.length>1});
+  if(matches.length!==1){
+   const note=matches.length>1?'GitHub çalışma eşleşmesi birden fazla; güvenli eşitleme bekliyor.':'GitHub çalışma kimliği henüz kesin eşleşmedi; otomatik yeniden gönderilmedi.';
+   const detail=(row.detail&&!row.detail.includes(note)?row.detail+' · '+note:row.detail||note).slice(-1000);
+   const changed=await env.DB.prepare('UPDATE jobs SET detail=? WHERE id=? AND run_url IS NULL AND status=?').bind(detail,id,row.status).run();
+   if(changed.meta.changes)await recordEvent(env,id,row.status,detail,null);
+   const updated=await env.DB.prepare('SELECT * FROM jobs WHERE id=?').bind(id).first();
+   return json({job:updated,found:false,ambiguous:matches.length>1});
+  }
   run=matches[0];
  }
  const rid=String(run.id);
@@ -252,7 +259,7 @@ export default {async scheduled(_event,env,ctx){ctx.waitUntil(syncPending(reques
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.0',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.2.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/e2e-check'&&method==='POST')return e2eCheck(request,env);
    if(path==='/api/runner/artifact-check'&&method==='POST')return handleArtifactProbe(request,env,gh);
