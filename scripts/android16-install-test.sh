@@ -5,6 +5,9 @@ set -euo pipefail
 apk="$(realpath "$1")"
 logdir="$(realpath -m "$2")"
 mkdir -p "$logdir"
+export ANDROID_USER_HOME="${RUNNER_TEMP:?}/gda-android-user"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 : "${ANDROID_HOME:?Android SDK required}"
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
@@ -19,14 +22,16 @@ timeout 300 "$sdkmanager" --install emulator platform-tools "$image" >"$logdir/s
 test -x "$emu"
 test -x "$adb"
 "$emu" -accel-check
-printf 'no\n' | "$avdmanager" create avd -n gda_api36 -k "$image" --force
+printf 'no\n' | "$avdmanager" create avd -n gda_api36 -k "$image" --path "$ANDROID_AVD_HOME/gda_api36.avd" --force
+"$emu" -list-avds | tee "$logdir/avds.txt" | grep -Fx gda_api36
+test -f "$ANDROID_AVD_HOME/gda_api36.ini"
 "$emu" -avd gda_api36 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >"$logdir/emulator.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
-timeout 180 "$adb" wait-for-device
 booted=false
-for i in $(seq 1 90); do
-  if [[ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then booted=true; break; fi
+for i in $(seq 1 150); do
+  kill -0 "$pid" 2>/dev/null || { tail -35 "$logdir/emulator.log"; exit 1; }
+  if [[ "$(timeout 5 "$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then booted=true; break; fi
   sleep 2
 done
 test "$booted" = true
