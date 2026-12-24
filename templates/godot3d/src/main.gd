@@ -98,6 +98,10 @@ func recalc_touch() -> void:
 	for value: Vector2 in touch_held.values():
 		touch_direction += value
 
+func combat_mode() -> String:
+	# The same existing objects and interaction control serve both modes.
+	return "arena" if str(config.get("combat_mode", "collect")) == "arena" else "collect"
+
 func reset_values() -> void:
 	collected = 0
 	health = int(config.health)
@@ -109,6 +113,13 @@ func reset_values() -> void:
 	touch_direction = Vector2.ZERO
 	for core in cores:
 		core.show()
+		core.set_meta("arena_hit", false)
+		var mat: StandardMaterial3D = core.material_override
+		mat.emission = accent()
+	var arena: bool = combat_mode() == "arena"
+	interact_button.text = "VUR" if arena else "ETKİLEŞİM"
+	$UI/HUD/Hint.text = "Hedefe yaklaş ve iki kez VUR." if arena else "Enerjiye yaklaş ve ETKİLEŞİM'e bas."
+	$UI/HUD/Menu/Content/Description.text = "Süre bitmeden hedefleri iki vuruşla etkisizleştir." if arena else "3D alanı keşfet, enerjileri topla."
 	update_hud()
 
 func start_game() -> void:
@@ -156,14 +167,22 @@ func interact() -> void:
 	if state != "playing": return
 	for core in cores:
 		if core.visible and core.global_position.distance_to(player.global_position) < 1.35:
-			core.hide()
-			collected += 1
+			# Arena uses the same close-range interaction, but the first hit
+			# only marks damage. The second hit defeats the existing target.
+			if combat_mode() == "arena" and not bool(core.get_meta("arena_hit", false)):
+				core.set_meta("arena_hit", true)
+				var mat: StandardMaterial3D = core.material_override
+				mat.emission = Color("ff8a65")
+			else:
+				core.hide()
+				collected += 1
 			break
 	if collected >= int(config.goal): finish(true)
 	update_hud()
 
 func update_hud() -> void:
-	$UI/HUD/Status.text = "ENERJİ %d / %d     CAN %d     SÜRE %d" % [collected, int(config.goal), health, maxi(0, ceili(remaining))]
+	var objective: String = "HEDEF" if combat_mode() == "arena" else "ENERJİ"
+	$UI/HUD/Status.text = "%s %d / %d     CAN %d     SÜRE %d" % [objective, collected, int(config.goal), health, maxi(0, ceili(remaining))]
 
 func finish(won: bool) -> void:
 	state = "won" if won else "lost"

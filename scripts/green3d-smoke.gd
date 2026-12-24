@@ -47,11 +47,45 @@ func run_checks() -> void:
 	check(game.player.position.x > initial.x + 1.4 and game.player.position.x < 2.4, "real input movement")
 	check(game.camera.position.x > previous_cam.x + 1.4, "camera follow")
 	game.interact_button.pressed.emit()
-	check(game.collected == 1 and not game.cores[0].visible and "ENERJİ 1" in game.hud.get_node("Status").text, "proximity interaction and HUD")
+	var arena: bool = game.has_method("combat_mode") and game.combat_mode() == "arena"
+	if arena:
+		check(game.collected == 0 and game.cores[0].visible, "arena first hit marks target")
+		game.interact_button.pressed.emit()
+	var label: String = "HEDEF 1" if arena else "ENERJİ 1"
+	check(game.collected == 1 and not game.cores[0].visible and label in game.hud.get_node("Status").text, "proximity interaction and HUD")
 	game.restart_button.pressed.emit()
 	await physics_frame
 	check(game.collected == 0 and game.cores[0].visible and game.player.position.distance_to(initial) < 0.2, "restart")
+	if game.has_method("combat_mode"):
+		var original_mode: Variant = game.config.get("combat_mode", "collect")
+		game.config["combat_mode"] = "arena"
+		game.start_game()
+		await move_to_first_core()
+		check(game.interact_button.text == "VUR" and "HEDEF" in game.hud.get_node("Status").text, "arena uses existing hit control")
+		game.interact_button.pressed.emit()
+		check(game.collected == 0 and game.cores[0].visible and bool(game.cores[0].get_meta("arena_hit",false)), "arena first hit damages without scoring")
+		game.interact_button.pressed.emit()
+		check(game.collected == 1 and not game.cores[0].visible, "arena second hit defeats target and scores")
+		game.config["combat_mode"] = "collect"
+		game.start_game()
+		await move_to_first_core()
+		game.interact_button.pressed.emit()
+		check(game.collected == 1 and not game.cores[0].visible and "ENERJİ 1" in game.hud.get_node("Status").text, "collect unchanged one interaction")
+		game.config["combat_mode"] = "unknown"
+		game.start_game()
+		await move_to_first_core()
+		game.interact_button.pressed.emit()
+		check(game.combat_mode() == "collect" and game.collected == 1 and not game.cores[0].visible, "unknown mode falls back to real collection")
+		game.config.erase("combat_mode")
+		game.start_game()
+		check(game.combat_mode() == "collect" and game.interact_button.text == "ETKİLEŞİM", "missing mode falls back to collect")
+		game.config["combat_mode"] = original_mode
 	game.queue_free()
 	await process_frame
 	if failures == 0: print("PASS GREEN3D scene camera movement interaction HUD and no crash")
 	quit(1 if failures else 0)
+
+func move_to_first_core() -> void:
+	Input.action_press("ui_right")
+	for i in range(26): await physics_frame
+	Input.action_release("ui_right")

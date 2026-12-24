@@ -1,19 +1,20 @@
 import json,os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
-from agent.green2d import initialize,validate_locked,version_for,CONFIG,validate_config,legacy_3d_files,manifest_version,LEGACY_3D_VERSION
+from agent.green2d import initialize,validate_locked,version_for,CONFIG,validate_config,legacy_3d_files,manifest_version,LEGACY_3D_VERSION,LEGACY_3D_V2
 from agent.diff_scope_guard import capture,check
 from agent.diagnostics import known_context
 
 class Green3DTest(unittest.TestCase):
     def test_locked_profiles_match_distinct_canonical_hashes(self):
         self.assertEqual(version_for('green2d'),'26dc27b6375bc7f9ab6676594bc9d0eeb3e5f8924d8fe9e893b780b089b7f1f1')
-        self.assertEqual(version_for('3d_starter'),'d1e654401cdf37ea8c5c7ec5b7cc7ace5c3354f724a83f5fbcbe8daf4630bd96')
+        self.assertEqual(version_for('3d_starter'),'e16496be9c94b7ffede5c9aa31cc44e9f62b9fdfa5e7a2616df4f7c6ca276099')
+        self.assertEqual(manifest_version(legacy_3d_files(LEGACY_3D_V2)),LEGACY_3D_V2)
         self.assertEqual(manifest_version(legacy_3d_files()),LEGACY_3D_VERSION)
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)/'game';initialize(root,'3d_starter');self.assertTrue(validate_locked(root,'3d_starter'))
             receipt=capture(root,True);self.assertEqual(receipt['policy'],'locked3d')
-            config=json.loads((root/CONFIG).read_text());config['camera_mode']='follow';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG]);self.assertEqual(validate_config(config,camera=True)['camera_mode'],'follow');self.assertEqual(validate_config({**config,'camera_mode':'unknown'},camera=True)['camera_mode'],'topdown')
+            config=json.loads((root/CONFIG).read_text());config['camera_mode']='follow';(root/CONFIG).write_text(json.dumps(config));self.assertEqual(check(root,receipt),[CONFIG]);self.assertEqual(validate_config({**config,'combat_mode':'arena'},camera=True,combat=True)['combat_mode'],'arena');self.assertEqual(validate_config({**config,'combat_mode':'unknown'},camera=True,combat=True)['combat_mode'],'collect');self.assertEqual(validate_config(config,camera=True,combat=True)['camera_mode'],'follow');self.assertEqual(validate_config({**config,'camera_mode':'unknown'},camera=True,combat=True)['camera_mode'],'topdown')
             with self.assertRaises(ValueError):validate_locked(root,'green2d')
             (root/'src/main.gd').write_text('extends Node3D\n')
             with self.assertRaises(ValueError):check(root,receipt)

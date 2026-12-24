@@ -18,16 +18,19 @@ SCHEMA={"type":"object","additionalProperties":False,"required":["title","goal",
  "accent":{"type":"string","enum":["cyan","violet","amber"]}
 }}
 SCHEMA_3D={**SCHEMA,"required":[*SCHEMA["required"],"camera_mode"],"properties":{**SCHEMA["properties"],"camera_mode":{"type":"string","enum":["topdown","follow"]}}}
+SCHEMA_3D_COMBAT={**SCHEMA_3D,"required":[*SCHEMA_3D["required"],"combat_mode"],"properties":{**SCHEMA_3D["properties"],"combat_mode":{"type":"string","enum":["collect","arena"]}}}
 SYSTEM=("Choose only the six JSON parameters of the fixed offline 2D energy collection game. "
  "No code or new mechanics. Title is short plain text; goal 3–8, time_limit 30–90 seconds, "
  "health 3–5, difficulty easy/normal/hard, accent cyan/violet/amber. "
  "Return ONLY a JSON object matching this schema. The user's request may exceed the fixed game; "
  "do not claim unsupported features or invent files.")
-def validate_config(d,camera=False):
+def validate_config(d,camera=False,combat=False):
  base=set(SCHEMA["required"])
- if not isinstance(d,dict) or set(d) not in ([base,base|{"camera_mode"}] if camera else [base]):raise ValueError("Wrong locked parameter set")
+ allowed=base|({"camera_mode"} if camera else set())|({"combat_mode"} if combat else set())
+ if not isinstance(d,dict) or not base<=set(d)<=allowed:raise ValueError("Wrong locked parameter set")
  d=dict(d)
  if camera:d["camera_mode"]="follow" if d.get("camera_mode")=="follow" else "topdown"
+ if combat:d["combat_mode"]="arena" if d.get("combat_mode")=="arena" else "collect"
  title=d["title"]
  if not isinstance(title,str) or not 1<=len(title)<=30 or not re.fullmatch(r"[\w\s\-!?]+",title,re.UNICODE) or any(ord(c)<32 for c in title) or not title.strip():raise ValueError("Invalid title")
  for key,lo,hi in (("goal",3,8),("time_limit",30,90),("health",3,5)):
@@ -45,19 +48,22 @@ def profile(root):
  return value
 
 LEGACY_3D_VERSION="b62b00afc55a685aaaf06f78b45ca02a919d068c968860052cb389f704bf193b"
+LEGACY_3D_V2="d1e654401cdf37ea8c5c7ec5b7cc7ace5c3354f724a83f5fbcbe8daf4630bd96"
+LEGACY_3D_FILES={LEGACY_3D_VERSION:"green3d-v1-manifest.json",LEGACY_3D_V2:"green3d-v2-manifest.json"}
+LEGACY_3D_VERSIONS=set(LEGACY_3D_FILES)
 def manifest_version(manifest):
  return hashlib.sha256(json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 def version_for(name):
  return manifest_version(locked_files(PROFILES[name]))
-def legacy_3d_files():
- manifest=json.loads(Path(__file__).with_name("green3d-v1-manifest.json").read_text())
- if manifest_version(manifest)!=LEGACY_3D_VERSION:raise ValueError("Historical 3D manifest integrity mismatch")
+def legacy_3d_files(version=LEGACY_3D_VERSION):
+ manifest=json.loads(Path(__file__).with_name(LEGACY_3D_FILES[version]).read_text())
+ if manifest_version(manifest)!=version:raise ValueError("Historical 3D manifest integrity mismatch")
  return manifest
 def version_for_root(root):
  name=profile(root)
  marker=json.loads((Path(root)/MARKER).read_text())
  version=manifest_version(marker.get("locked_files"))
- if version!=version_for(name) and not (name=="3d_starter" and version==LEGACY_3D_VERSION):raise ValueError("Unknown locked template version")
+ if version!=version_for(name) and not (name=="3d_starter" and version in LEGACY_3D_VERSIONS):raise ValueError("Unknown locked template version")
  return version
 
 def initialize(root,name="green2d"):
@@ -74,7 +80,7 @@ def validate_locked(root,expected_profile=None,expected_version=None):
  if expected_profile and name!=expected_profile:raise ValueError("Locked template profile mismatch")
  version=version_for_root(root)
  if expected_version and version!=expected_version:raise ValueError("Locked template version mismatch")
- expected=legacy_3d_files() if name=="3d_starter" and version==LEGACY_3D_VERSION else locked_files(PROFILES[name])
+ expected=legacy_3d_files(version) if name=="3d_starter" and version in LEGACY_3D_VERSIONS else locked_files(PROFILES[name])
  marker=json.loads((root/MARKER).read_text())
  if marker!={"schema":1,"profile":name,"locked_files":expected}:raise ValueError("Locked template marker mismatch")
  for path,digest in expected.items():
@@ -87,7 +93,7 @@ def validate_locked(root,expected_profile=None,expected_version=None):
   if any(x.startswith(".") for x in rel.parts):continue
   if p.is_symlink():raise ValueError("Locked source contains symlink")
   if p.is_file() and rel.as_posix() not in allowed and not rel.as_posix().endswith(".uid"):raise ValueError("Unexpected file in locked template: "+rel.as_posix())
- validate_config(json.loads((root/CONFIG).read_text()),camera=name=="3d_starter" and version!=LEGACY_3D_VERSION)
+ validate_config(json.loads((root/CONFIG).read_text()),camera=name=="3d_starter" and version!=LEGACY_3D_VERSION,combat=name=="3d_starter" and version not in LEGACY_3D_VERSIONS)
  return True
 
 def configure(provider,root,idea,report,progress=None,repair=False):
@@ -95,17 +101,20 @@ def configure(provider,root,idea,report,progress=None,repair=False):
  validate_locked(root)
  start=receipt_count(provider)
  template=profile(root)
- camera=template=="3d_starter" and version_for_root(root)!=LEGACY_3D_VERSION
+ revision=version_for_root(root)
+ camera=template=="3d_starter" and revision!=LEGACY_3D_VERSION
+ combat=template=="3d_starter" and revision not in LEGACY_3D_VERSIONS
  prompt=SYSTEM if template=="green2d" else SYSTEM.replace("2D energy collection game","3D starter with camera and interaction")
  if camera:prompt=prompt.replace("six JSON parameters","seven JSON parameters")+" camera_mode must be topdown or follow; default topdown."
+ if combat:prompt=prompt.replace("seven JSON parameters","eight JSON parameters")+" combat_mode must be collect (one interaction) or arena (two close-range hits per existing target); default collect."
  label="Kilitli 3D Starter ayarları" if template=="3d_starter" else "Kilitli 2D ayarları"
  if progress:progress.emit("coding",1,0,label,1)
  error=""
  for attempt in range(1 if repair else 2):
   try:
    current=json.loads((root/CONFIG).read_text())
-   reply=provider.ask("plan",prompt,json.dumps({"instruction":idea,"current":current,"previous_error":error},ensure_ascii=False),schema=SCHEMA_3D if camera else SCHEMA)
-   value=validate_config(decode(reply),camera=camera)
+   reply=provider.ask("plan",prompt,json.dumps({"instruction":idea,"current":current,"previous_error":error},ensure_ascii=False),schema=SCHEMA_3D_COMBAT if combat else SCHEMA_3D if camera else SCHEMA)
+   value=validate_config(decode(reply),camera=camera,combat=combat)
    write_json_atomic(root/CONFIG,value)
    validate_locked(root)
    git(root,"add",CONFIG)
