@@ -45,7 +45,10 @@ jobs:
           assert [r["result"] for r in d["results"]]==["passed"]
           write_receipt(root,"godot")
           assert verify_receipt(root,"godot")["gameplay_observation_sha256"]
-          print("PASS source-bound gameplay observation in actual isolated Android build")
+          from agent.gameplay_summary import summarize
+          summary=summarize(root,1)
+          assert summary['cases'][0]['result']=='passed' and summary['cases'][0]['before']==0 and summary['cases'][0]['after']==1
+          print("PASS source-bound gameplay observation in actual isolated Android build; panel summary derived from verified receipt")
           PYTEST
       - uses: actions/upload-artifact@v4
         with:

@@ -7,6 +7,8 @@ details{min-width:0}summary{cursor:pointer;font-weight:650;color:#d5deeb;min-hei
 article{border:1px solid var(--line);background:#10161e;border-radius:9px;padding:14px;margin-top:10px;min-width:0}article.active{border-color:#375a68}.jobHeading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}.jobIdea{margin:10px 0 8px;color:#e6edf5;white-space:pre-wrap;overflow-wrap:anywhere;font-weight:500}.jobMeta,.scope{font-size:.78rem;display:block;color:var(--muted);overflow-wrap:anywhere}.scope{margin-top:8px}.progressBox{margin-top:12px;padding:10px;border-radius:7px;background:#18212b}.progressBox p{font-size:.8rem}progress{display:block;width:100%;height:9px;margin:8px 0;accent-color:var(--primary)}.step{font-size:.82rem;margin:5px 0;color:#d5deeb;overflow-wrap:anywhere}.step.failed{color:#ffc1c2}.step.current{color:#a7dcfa}.jobTools{margin-top:12px;border-top:1px solid var(--line)}.links{display:flex;gap:10px 16px;flex-wrap:wrap;margin-top:10px;font-size:.83rem}.jobTools pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace;color:#b9c5d6}.primaryTools{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.primaryTools button{flex:1 1 190px}.empty{padding:22px;border:1px dashed var(--line);border-radius:8px;text-align:center;font-size:.9rem}footer{font-size:.79rem;color:var(--muted);margin-top:24px;text-align:center}
 .gda-native header,.gda-native #loginBox,.gda-native #rememberedBox{display:none!important}.gda-native main{padding-top:12px}
 @media(max-width:850px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(4,minmax(0,1fr))}.card+.card{margin-top:12px}}@media(max-width:400px){main{padding:12px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.formRow>*{flex:1 1 100%}.brand{gap:8px}.mark{width:38px;height:38px}}@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+/* Measured gameplay outcomes (not a claimed game-completion score) */
+.gameplayBadges{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}.gameplayRow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}.gameplayRow strong{overflow-wrap:anywhere;font-size:.86rem}.gameplayRow small{grid-column:1/-1;overflow-wrap:anywhere}.gameplayCases summary{font-size:.85rem}.gameplayBox .scope{overflow-wrap:anywhere}
 /* Build library and workspace hierarchy */
 .workspaceNav{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px;padding:8px;border:1px solid var(--line);border-radius:10px;background:#10161e}.workspaceNav a{display:inline-flex;align-items:center;min-height:42px;padding:8px 14px;text-decoration:none;color:#cbd5e1;border-radius:7px;font-weight:650;font-size:.86rem}.workspaceNav a:hover,.workspaceNav a:focus-visible{background:#26313c;color:var(--primary)}.library{margin-bottom:18px;border-color:#394f49;background:linear-gradient(120deg,#14211f,#151b23 54%)}.library .sectionHead{margin-bottom:8px}.libraryCount{color:#a8dcca}.buildGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0 4px}.buildCard{display:flex;flex-direction:column;gap:8px;border:1px solid #35423f;background:#101a1b;border-radius:10px;padding:14px;min-width:0}.buildCard.selected{border-color:#7ad8b7;box-shadow:inset 0 0 0 1px #7ad8b7}.buildCard h3{font-size:.95rem;overflow-wrap:anywhere}.buildCard .buildIdea{font-size:.83rem;color:#e2e8ee;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45}.buildCard .buildMeta{font-size:.77rem;overflow-wrap:anywhere}.buildCard button{width:100%;margin-top:auto}.buildCard .links{margin-top:0}.sourceMode{font-size:.78rem;color:var(--primary);background:#192f2b;border:1px solid #376457;border-radius:5px;padding:5px 8px}.selectedSourceTitle{color:#b9f2dd;font-size:.83rem;font-weight:700;margin-bottom:6px}.buildCard .badge{align-self:flex-start}.buildCard .buildFoot{margin-top:auto;display:flex;flex-direction:column;gap:8px}.buildMore{margin-top:8px}.grid>div{min-width:0}@media(max-width:850px){.buildGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.workspaceNav{margin-bottom:12px}}@media(max-width:550px){.buildGrid{grid-template-columns:1fr}.workspaceNav a{flex:1 1 120px;justify-content:center}.library{margin-bottom:14px}.buildCard{padding:12px}.buildCard .buildIdea{font-size:.82rem}}
 </style></head><body><main><header><div class="brand"><span class="mark" aria-hidden="true">GDA</span><div><p class="eyebrow">GELİŞTİRME KONSOLU</p><h1>Game Dev Agent</h1></div></div><div class="statusbar"><span class="tag" id="liveVersion">Sürüm bilinmiyor</span> <span class="tag" id="health">Bağlantı kontrol ediliyor</span></div></header>
@@ -151,6 +153,39 @@ function appendAgentProgress(article,job){
  if(p.updated_at)box.append(element('small','AI son güncelleme: '+new Date(p.updated_at).toLocaleTimeString('tr-TR'),'scope'));
  article.append(box);
 }
+function gameplayInfo(job){
+ if(job.status!=='verified'||job.engine!=='godot'||!job.gameplay_summary_json)return null;
+ try{
+  const s=JSON.parse(job.gameplay_summary_json);
+  if(s?.schema!==1||s.scope!=='bounded_cases_only'||!Number.isInteger(s.run_attempt)||!Array.isArray(s.cases)||s.cases.length>3||s.cases.some(c=>!['passed','failed','unverified'].includes(c.result)||typeof c.name!=='string'))return null;
+  const counts=Object.fromEntries(['passed','failed','unverified'].map(x=>[x,s.cases.filter(c=>c.result===x).length]));
+  return {s,counts};
+ }catch{return null;}
+}
+function appendGameplay(article,job){
+ if(job.status!=='verified'||job.engine!=='godot')return;
+ const info=gameplayInfo(job);
+ const box=element('div',undefined,'progressBox gameplayBox');
+ box.append(element('p','Oyun mekaniği denetimi','step current'));
+ if(!info){box.append(element('p','Bu çalışmanın doğrulanmış mekanik raporu henüz alınmadı. Derleme başarısı bütün oyunun çalıştığı anlamına gelmez.','scope'));article.append(box);return;}
+ const {s,counts}=info;
+ if(!s.cases.length)box.append(element('p','Ölçülebilir senaryo oluşturulamadı veya ücretsiz bütçe yetmedi. Mekanik başarısı doğrulanmadı.','scope'));
+ else{
+  const badges=element('div',undefined,'gameplayBadges');
+  badges.append(element('span',counts.passed+' başarılı','badge verified'),element('span',counts.failed+' başarısız','badge failed'),element('span',counts.unverified+' doğrulanamadı','badge waiting_quota'));box.append(badges);
+  const results=element('details',undefined,'gameplayCases');results.append(element('summary','Ölçülen test sonuçları'));
+  for(const c of s.cases){
+   const row=element('div',undefined,'gameplayRow');
+   row.append(element('strong',c.name.slice(0,80)),element('span',({passed:'Başarılı',failed:'Başarısız',unverified:'Doğrulanamadı'})[c.result],'badge '+({passed:'verified',failed:'failed',unverified:'waiting_quota'})[c.result]));
+   if(c.result!=='unverified')row.append(element('small','Önce: '+String(c.before).slice(0,100)+' · Sonra: '+String(c.after).slice(0,100),'scope'));
+   results.append(row);
+  }
+  box.append(results);
+ }
+ const repairLabels={accepted:'Aynı testler yeniden geçti; düzeltilen aday seçildi.',rejected:'Onarım doğrulanmadı; önceki kaynak ve APK korundu.',not_available:'Onarım için uygun düzeltme veya ücretsiz bütçe bulunamadı.',not_needed:'Ölçülen hatalı senaryo yok; onarım gerekmedi.',not_attempted:'Bu çalışma için otomatik onarım yapılmadı.'};
+ if(s.repair&&Object.hasOwn(repairLabels,s.repair.state))box.append(element('p','Onarım: '+repairLabels[s.repair.state],'scope'));
+ box.append(element('small','GitHub denemesi '+s.run_attempt+' · Bu, sınırlı oyun testidir; fiziksel cihaz ve tüm oynanış doğrulanmadı.','scope'));article.append(box);
+}
 function renderCompleted(){
  const box=$('completedRows'),more=$('completedMore');
  const builds=latestJobs.filter(j=>j.status==='verified'&&validRun(j.run_url));
@@ -164,6 +199,7 @@ function renderCompleted(){
   card.append(element('span','Derleme doğrulandı','badge verified'),element('h3',job.project_id||'Kayıtsız oyun derlemesi'),element('p',String(job.idea||'Talimat kaydı yok').slice(0,180),'buildIdea'));
   const engine=job.engine==='godot'?'Godot 4 / Android':String(job.engine);
   card.append(element('small',engine+' · '+(job.created||'Tarih bilinmiyor')+' · Çalışma '+job.run_url.split('/').at(-1),'buildMeta'));
+  const measured=gameplayInfo(job);if(measured)card.append(element('small',measured.s.cases.length?'Mekanik: '+measured.counts.passed+' başarılı · '+measured.counts.failed+' başarısız · '+measured.counts.unverified+' belirsiz':'Mekanik senaryosu doğrulanmadı','scope'));
   const foot=element('div',undefined,'buildFoot'),select=button(resume?.id===job.id?'Kaynak seçildi':'Geliştirmeye devam et',()=>setResume(job),'button');
   select.setAttribute('aria-pressed',String(resume?.id===job.id));foot.append(select);
   const links=element('div',undefined,'links'),run=element('a','GitHub çalışması');run.href=job.run_url;run.rel='noopener noreferrer';links.append(run);
@@ -183,6 +219,7 @@ function showJobs(){
   a.append(element('small',job.created+(job.project_id?' · '+job.project_id:'')+(job.parent_job_id?' · Kaynak: '+job.parent_job_id+' ('+job.resume_mode+')':''),'jobMeta'));
   if(job.detail)a.append(element('small',job.detail,'scope'));
   if(job.status==='verified')a.append(element('small','Derleme ve otomatik açılış denetimi başarılı. Varsa sınırlı oyun mekaniği sonuçları doğrulanmış kaynak arşivindedir; tüm özellikler, fiziksel cihaz ve FPS ayrıca doğrulanmalıdır.','scope'));
+  appendGameplay(a,job);
   appendAgentProgress(a,job);
   appendProgress(a,job);
   const main=element('div',undefined,'primaryTools'),extra=element('details',undefined,'jobTools'),group=element('div',undefined,'buttonRow');

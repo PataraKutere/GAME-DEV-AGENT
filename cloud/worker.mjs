@@ -1,10 +1,11 @@
+import {validateGameplaySummary,storeGameplaySummary} from './gameplay-summary.mjs';
 import {hasPanelSession,startPanelSession,getPanelSession,endPanelSession} from './panel-session.mjs';
 import {saveProviderReadiness,getProviderReadiness,requestProviderReadiness} from './provider-readiness.mjs';
 import {handleArtifactProbe} from './artifact-probe.mjs';
 import {handleOidcDiagnostic} from './runner-diagnostics.mjs';
 import {panel} from './panel.mjs';
 import {ARTIFACT_CAP,streamVerifiedArtifact} from './artifact-delivery.mjs';
-import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc,verifyE2eOidc,verifyAiE2eOidc} from './github-auth.mjs';
+import {githubToken,githubConfigured,requestBindings,isOidcEnabled,verifyRunnerOidc,verifyRunnerAttemptOidc,verifyE2eOidc,verifyAiE2eOidc} from './github-auth.mjs';
 const json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-GDA-Response':'1'}});
 const E2E_ID='51523132-2930-4000-8000-000000000005';
 const E2E_SOURCE='51523132293';
@@ -508,7 +509,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.0',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',version:'0.4.1',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env)});
  try{
    if(path==='/api/runner/progress'&&method==='POST'){
      if(!await authorized(request,env.RUNNER_TOKEN))return json({error:'Yetkisiz'},401);
@@ -554,13 +555,24 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(!b||typeof b.id!=='string'||!['running','failed','static_pass','verified','waiting_quota'].includes(b.status)||typeof b.detail!=='string'||b.detail.length>1000||typeof b.run_url!=='string'||!/^https:\/\/github\.com\/PataraKutere\/GAME-DEV-AGENT\/actions\/runs\/\d+$/.test(b.run_url))return json({error:'Geçersiz rapor'},400);
      if(!uuid.test(b.id))return json({error:'Geçersiz görev kimliği'},400);
      if(reservedDiagnostic(b.id)&&!oidc)return json({error:'Denetim yalnız OIDC raporunu kabul eder'},401);
+     const gameplay=b.gameplay===undefined?null:validateGameplaySummary(b.gameplay);
+     if(b.gameplay!==undefined&&(!gameplay||!oidc||b.status!=='verified'||reservedDiagnostic(b.id)))return json({error:'Oyun denetimi yalnız geçerli OIDC doğrulama raporuyla alınır'},400);
+
      if(oidc){
        const rid=decodeRun(b.run_url);
-       if(!await verifyRunnerOidc(header.slice(5),rid))return json({error:'OIDC kimliği geçersiz'},401);
+       if(!await (gameplay?verifyRunnerAttemptOidc(header.slice(5),rid,gameplay.run_attempt):verifyRunnerOidc(header.slice(5),rid)))return json({error:'OIDC kimliği geçersiz'},401);
        const result=await gh(env,'/actions/runs/'+rid);
        if(!result.ok)return json({error:'OIDC çalışma doğrulaması başarısız'},502);
        const run=await result.json();
        if(String(run.id)!==rid||run.event!=='workflow_dispatch'||run.display_title!=='GDA | '+b.id||(reservedDiagnostic(b.id)&&(run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo)))return json({error:'OIDC görev eşleşmesi başarısız'},409);
+       if(gameplay){
+        if(run.path!=='.github/workflows/develop.yml'||run.repository?.full_name!==repo||Number(run.run_attempt)!==gameplay.run_attempt)return json({error:'Oyun denetimi çalışma denemesi eşleşmedi'},409);
+        const verify=await gh(env,'/actions/runs/'+rid+'/jobs?per_page=50');
+        if(!verify.ok)return json({error:'Oyun denetimi doğrulama adımları okunamadı'},502);
+        const jobs=(await verify.json()).jobs||[];
+        if(!jobs.some(j=>j.name==='generate'&&j.conclusion==='success')||!jobs.some(j=>j.name==='verify'&&j.conclusion==='success'&&j.steps?.some(x=>x.name==='Prepare gameplay result summary'&&x.conclusion==='success')))return json({error:'Gerçek oyun denetimi adımı doğrulanamadı'},409);
+       }
+
      }
      if(oidc)await env.DB.prepare("UPDATE jobs SET run_url=COALESCE(run_url,?) WHERE id=? AND status='cancel_requested' AND (run_url IS NULL OR run_url=?) AND NOT EXISTS(SELECT 1 FROM jobs AS other WHERE other.run_url=? AND other.id<>?)").bind(b.run_url,b.id,b.run_url,b.run_url,b.id).run();
      const acceptable=Object.keys(stages).filter(x=>(!terminal.has(x)&&stages[x]<=stages[b.status])||(b.status==='waiting_quota'&&oidc&&x==='failed'));
@@ -575,7 +587,9 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      if(oidc&&reservedDiagnostic(b.id)&&terminal.has(b.status)){
        await env.DB.prepare("UPDATE jobs SET diagnostic_report_auth='oidc' WHERE id=? AND diagnostic=1 AND run_url=? AND status=?").bind(b.id,b.run_url,b.status).run();
      }
-     return json({updated:r.meta.changes});
+     let gameplay_result;
+     if(gameplay)gameplay_result=await storeGameplaySummary(env,b.id,b.run_url,gameplay);
+     return json({updated:r.meta.changes,...(gameplay?{gameplay:gameplay_result}:{})});
    }
    if(!path.startsWith('/api/'))return json({error:'Bulunamadı'},404);
    if(!env.PANEL_TOKEN)return json({error:'Cloudflare üzerinden PANEL_TOKEN ayarlanmalı.'},503);

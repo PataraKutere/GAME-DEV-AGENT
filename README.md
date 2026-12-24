@@ -254,3 +254,15 @@ confirmed cancellation are distinct states; completed work is not falsely
 reported as cancelled. The runner also checks the exact intent before model
 calls, build attempts and external publication; unknown intent fails closed.
 Migration 0011 adds only three nullable columns to existing job data.
+
+## 0.4.1: verified gameplay results in the task panel
+After source/APK provenance validation, the verify job derives a small
+display-only summary from the exact selected evidence. The final signed
+GitHub OIDC callback binds this to the canonical job, run and run attempt,
+and the Worker also verifies actual successful generation/verification and
+the evidence-summary step. A repeated or stale attempt cannot replace an
+existing same-attempt report; cancelled jobs cannot receive late evidence.
+The panel shows actual passed, failed and unverified cases with observed
+before/after values and repair outcome, and clearly labels an absent report.
+Existing task rows are unchanged by additive migration 0012. This report is
+not a full game acceptance or physical Android performance assessment.

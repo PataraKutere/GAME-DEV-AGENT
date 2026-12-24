@@ -58,6 +58,7 @@ async function verifyActionsOidc(token,run,scope,fetcher=fetch,now=Math.floor(Da
   const [h,p,s]=parts,header=JSON.parse(decoder.decode(unb64(h))),claims=JSON.parse(decoder.decode(unb64(p)));
   // Validate fixed trust boundaries; never fetch a token-provided key URL.
   if(header.alg!=='RS256'||typeof header.kid!=='string'||header.kid.length>128||header.jku||header.x5u||header.crit)return false;
+  if(scope.attempt!==undefined&&String(claims.run_attempt)!==String(scope.attempt))return false;
   if(claims.iss!==issuer||claims.aud!==scope.audience||claims.repository!==repo||claims.repository_id!==repoId||claims.repository_owner_id!==ownerId||
      claims.ref!=='refs/heads/main'||!scope.events.includes(claims.event_name)||claims.workflow_ref!==repo+'/.github/workflows/'+scope.workflow+'@refs/heads/main'||
      claims.run_id!==run||!Number.isInteger(claims.exp)||!Number.isInteger(claims.iat)||!Number.isInteger(claims.nbf)||
@@ -77,6 +78,11 @@ async function verifyActionsOidc(token,run,scope,fetcher=fetch,now=Math.floor(Da
 export function verifyRunnerOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
  return verifyActionsOidc(token,run,{audience,events:['workflow_dispatch'],workflow:'develop.yml'},fetcher,now);
 }
+// Gameplay evidence additionally binds the exact signed GitHub run attempt.
+export function verifyRunnerAttemptOidc(token,run,attempt,fetcher=fetch,now=Math.floor(Date.now()/1000)){
+ return verifyActionsOidc(token,run,{audience,events:['workflow_dispatch'],workflow:'develop.yml',attempt},fetcher,now);
+}
+
 export function verifyDiagnosticOidc(token,run,fetcher=fetch,now=Math.floor(Date.now()/1000)){
  return verifyActionsOidc(token,run,{audience:diagnosticAudience,events:['push','workflow_dispatch'],workflow:'runner-check.yml'},fetcher,now);
 }

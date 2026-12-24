@@ -105,6 +105,12 @@ def send(env, data=None, check=False, opener=None):
                         result=response.get('github','unknown')
                         print('Worker GitHub Actions read: '+(result if re.fullmatch(r'accepted|not_configured|unavailable|HTTP [0-9]{3}|unknown',str(result)) else 'unknown'))
                         return result=='accepted' and probe_report(origin,auth,opener)
+                    if isinstance(data,dict) and "gameplay" in data:
+                        result=response.get("gameplay")
+                        if result in ("stored","existing"):
+                            print("Authenticated gameplay evidence persisted in panel: "+result)
+                        else:
+                            print("Gameplay evidence not stored; build status remains separate")
                     return True
                 print('Unexpected callback response; reconciliation remains available')
         except urllib.error.HTTPError as error:
@@ -165,6 +171,14 @@ def main():
         status='waiting_quota'
         detail='Free AI quota or compute budget reached; exact source checkpoint preserved; no verified build.'
     data={'id':env['JOB_ID'],'status':status,'detail':detail,'run_url':'https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/'+env['GITHUB_RUN_ID']}
+    if verified and not running and env.get("RUNNER_OIDC_ENABLED")=="1" and env.get("GAMEPLAY_SUMMARY"):
+        try:
+            raw=env["GAMEPLAY_SUMMARY"]
+            summary=json.loads(raw)
+            if len(raw)<=5000 and isinstance(summary,dict) and summary.get("schema")==1 and summary.get("run_attempt")==int(env.get("GITHUB_RUN_ATTEMPT","0")):
+                data["gameplay"]=summary
+        except (ValueError,TypeError):
+            print("Gameplay summary unavailable; verified build status remains separate")
     try:
         ok=send(env,data)
     except (ValueError,KeyError,OSError):

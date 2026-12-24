@@ -664,3 +664,43 @@ test('already completed GitHub run remains real result rather than invented canc
  const result=await worker.fetch(req('/api/jobs/'+id+'/cancel','POST'),env);assert.equal(result.status,200);assert.equal((await result.json()).status,'verified');assert.equal(posts,0);
  const row=sql.prepare("SELECT status,detail,cancel_requested_at FROM jobs WHERE id=?").get(id);assert.equal(row.status,'verified');assert.match(row.detail,/İptal talebinden önce/);assert.ok(row.cancel_requested_at>0);
 });
+
+test('OIDC gameplay summary accepts only exact successful verify attempt, persists across sync and refuses legacy/replay/cancellation',async(t)=>{
+ const {env,sql}=realistic();env.RUNNER_OIDC_ENABLED='1';
+ const id=crypto.randomUUID(),rid='76321';
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url) VALUES(?,?,'godot','running',?)").run(id,'verified test game',uiRun+rid);
+ const pair=await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+ const b64=x=>Buffer.from(JSON.stringify(x)).toString('base64url'),jwk=await crypto.subtle.exportKey('jwk',pair.publicKey),now=Math.floor(Date.now()/1000);
+ const auth=async attempt=>{const prefix=b64({alg:'RS256',kid:'gameplay'})+'.'+b64({iss:'https://token.actions.githubusercontent.com',aud:'https://game-dev-agent.28berat28.workers.dev/api/report',repository:'PataraKutere/GAME-DEV-AGENT',repository_id:'1509208619',repository_owner_id:'349989376',ref:'refs/heads/main',event_name:'workflow_dispatch',workflow_ref:'PataraKutere/GAME-DEV-AGENT/.github/workflows/develop.yml@refs/heads/main',run_id:rid,run_attempt:String(attempt),iat:now-5,nbf:now-5,exp:now+240});return 'OIDC '+prefix+'.'+Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',pair.privateKey,Buffer.from(prefix))).toString('base64url');};
+ let attempt=1,verifiedStep=false;
+ t.mock.method(globalThis,'fetch',async(url)=>{
+  if(url.endsWith('/.well-known/jwks'))return Response.json({keys:[{...jwk,kid:'gameplay',alg:'RS256'}]});
+  if(url===ghRepo+'/actions/runs/'+rid)return Response.json({id:Number(rid),event:'workflow_dispatch',display_title:'GDA | '+id,status:'completed',conclusion:'success',run_attempt:attempt,path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:'success'},{name:'verify',conclusion:'success',steps:[{name:'Prepare gameplay result summary',conclusion:verifiedStep?'success':'skipped'}]}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:[]});
+  throw Error('unexpected '+url);
+ });
+ const summary={schema:1,run_attempt:1,scope:'bounded_cases_only',candidate_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),cases:[{name:'Collect item',result:'passed',before:0,after:1}],repair:{state:'accepted',baseline:{passed:0,failed:1,unverified:0}}};
+ const report=async (s,token)=>worker.fetch(new Request('https://unit.test/api/report',{method:'POST',headers:{Authorization:token},body:JSON.stringify({id,status:'verified',detail:'build passed',run_url:uiRun+rid,gameplay:s})}),env);
+ const firstAuth=await auth(1);
+ assert.equal((await report(summary,'Bearer runner')).status,400);
+ assert.equal((await report(summary,firstAuth)).status,409);
+ assert.equal(sql.prepare('SELECT gameplay_summary_json FROM jobs WHERE id=?').get(id).gameplay_summary_json,null);
+ verifiedStep=true;
+ assert.equal((await(await report(summary,firstAuth)).json()).gameplay,'stored');
+ assert.equal((await(await report(summary,firstAuth)).json()).gameplay,'existing');
+ const conflict={...summary,evidence_sha256:'c'.repeat(64)};
+ assert.equal((await(await report(conflict,firstAuth)).json()).gameplay,'not_stored');
+ assert.equal(JSON.parse(sql.prepare('SELECT gameplay_summary_json FROM jobs WHERE id=?').get(id).gameplay_summary_json).evidence_sha256,summary.evidence_sha256);
+ sql.prepare('UPDATE jobs SET synced_at=NULL WHERE id=?').run(id);
+ await worker.fetch(req('/api/jobs/'+id+'/sync','POST'),env);
+ assert.equal(sql.prepare('SELECT gameplay_summary_attempt FROM jobs WHERE id=?').get(id).gameplay_summary_attempt,1);
+ attempt=2;
+ assert.equal((await report({...summary,run_attempt:2},firstAuth)).status,401);
+ assert.equal((await report(summary,firstAuth)).status,409);
+ const secondAuth=await auth(2),second={...summary,run_attempt:2,evidence_sha256:'d'.repeat(64)};
+ assert.equal((await(await report(second,secondAuth)).json()).gameplay,'stored');
+ sql.prepare("UPDATE jobs SET cancel_requested_at=1,status='cancelled' WHERE id=?").run(id);attempt=3;
+ assert.equal((await(await report({...summary,run_attempt:3},await auth(3))).json()).gameplay,'not_stored');
+ assert.equal(sql.prepare('SELECT gameplay_summary_attempt FROM jobs WHERE id=?').get(id).gameplay_summary_attempt,2);
+});

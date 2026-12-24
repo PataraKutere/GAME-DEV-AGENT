@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS jobs (
  quota_report_run TEXT,
  cancel_requested_at INTEGER,
  cancel_sent_at INTEGER,
- dispatch_phase TEXT
+ dispatch_phase TEXT,
+ gameplay_summary_json TEXT,
+ gameplay_summary_attempt INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS projects (

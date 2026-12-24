@@ -1,0 +1,34 @@
+// Small, private, attempt-bound report. Never infer full gameplay acceptance.
+const hash=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const exact=(o,keys)=>!!o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+const resultNames=['passed','failed','unverified'];
+function scalar(x){return x===null||typeof x==='boolean'||typeof x==='number'&&Number.isFinite(x)&&Math.abs(x)<=1e9||typeof x==='string'&&x.length<=160&&!/[\x00-\x1f\x7f]/.test(x);}
+export function counts(cases){return Object.fromEntries(resultNames.map(k=>[k,cases.filter(c=>c.result===k).length]));}
+export function validateGameplaySummary(s){
+ if(!exact(s,['schema','run_attempt','scope','candidate_sha256','evidence_sha256','cases','repair'])||s.schema!==1||s.scope!=='bounded_cases_only'||!Number.isSafeInteger(s.run_attempt)||s.run_attempt<1||s.run_attempt>10000||!hash(s.candidate_sha256)||!hash(s.evidence_sha256)||!Array.isArray(s.cases)||s.cases.length>3)return null;
+ const names=new Set();
+ for(const c of s.cases){
+  if(!exact(c,['name','result','before','after'])||typeof c.name!=='string'||!c.name.trim()||c.name.length>80||/[\x00-\x1f\x7f]/.test(c.name)||names.has(c.name)||!resultNames.includes(c.result)||!scalar(c.before)||!scalar(c.after))return null;
+  if(c.result==='unverified'?(c.before!==null||c.after!==null):(c.before===null||c.after===null))return null;
+  names.add(c.name);
+ }
+ const r=s.repair;
+ if(!exact(r,['state','baseline'])||!['not_attempted','not_needed','not_available','accepted','rejected'].includes(r.state))return null;
+ const current=counts(s.cases);
+ if(r.state==='not_attempted'){if(r.baseline!==null)return null;}
+ else{
+  if(!exact(r.baseline,resultNames)||resultNames.some(k=>!Number.isSafeInteger(r.baseline[k])||r.baseline[k]<0||r.baseline[k]>3)||resultNames.reduce((n,k)=>n+r.baseline[k],0)!==s.cases.length)return null;
+  if(r.state==='accepted'){if(!r.baseline.failed||current.failed!==0||current.passed<r.baseline.passed+r.baseline.failed)return null;}
+  else if(resultNames.some(k=>r.baseline[k]!==current[k]))return null;
+ }
+ return s;
+}
+export async function storeGameplaySummary(env,id,runUrl,s){
+ // A later run-attempt can supersede an older one. Same-attempt replays
+ // never replace immutable evidence or create a new job. Cancelled jobs stay frozen.
+ const body=JSON.stringify(s);
+ const result=await env.DB.prepare("UPDATE jobs SET gameplay_summary_json=?,gameplay_summary_attempt=? WHERE id=? AND engine='godot' AND diagnostic=0 AND status='verified' AND run_url=? AND cancel_requested_at IS NULL AND (gameplay_summary_attempt IS NULL OR gameplay_summary_attempt<?)").bind(body,s.run_attempt,id,runUrl,s.run_attempt).run();
+ if(result.meta.changes)return 'stored';
+ const row=await env.DB.prepare("SELECT gameplay_summary_json,gameplay_summary_attempt,status,run_url,cancel_requested_at FROM jobs WHERE id=?").bind(id).first();
+ return row?.status==='verified'&&row.run_url===runUrl&&row.cancel_requested_at==null&&row.gameplay_summary_attempt===s.run_attempt&&row.gameplay_summary_json===body?'existing':'not_stored';
+}

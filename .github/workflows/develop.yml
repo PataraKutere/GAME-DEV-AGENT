@@ -375,6 +375,7 @@ jobs:
     timeout-minutes: 120
     outputs:
       quota_deferred: ${{ steps.quota.outputs.deferred }}
+      gameplay_summary: ${{ steps.gameplay.outputs.gameplay }}
     permissions:
       contents: read
     steps:
@@ -541,6 +542,10 @@ jobs:
           if [ -f out/agent-review.json ]; then cp out/agent-review.json out/game/agent-review.json; fi
           python -m agent.provenance receipt out/game "$ENGINE" "${args[@]}"
           python -m agent.provenance check out/game "$ENGINE"
+      - name: Prepare gameplay result summary
+        id: gameplay
+        if: success() && inputs.engine == 'godot'
+        run: python3 -m agent.gameplay_summary out/game --output "$GITHUB_OUTPUT"
       - name: Record quota deferred
         id: quota
         if: failure() && steps.verify_build.outcome == 'failure'
@@ -696,6 +701,7 @@ jobs:
           VERIFY: ${{ needs.verify.result }}
           QUOTA_DEFERRED: ${{ needs.generate.outputs.quota_deferred == 'true' || needs.verify.outputs.quota_deferred == 'true' }}
           RELEASE: ${{ needs.release.result }}
+          GAMEPLAY_SUMMARY: ${{ needs.verify.outputs.gameplay_summary }}
           RUNNER_TOKEN: ${{ vars.RUNNER_OIDC_ENABLED == '0' && secrets.RUNNER_TOKEN || '' }}
           RUNNER_OIDC_ENABLED: ${{ vars.RUNNER_OIDC_ENABLED || '1' }}
           PANEL_URL: ${{ vars.PANEL_URL }}

@@ -11,6 +11,9 @@ const jobId='6ea9d604-230c-4a2d-9ec0-7184165be313';
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,detail,run_url,progress_json) VALUES(?,?,'godot','failed',?,?,?)").run(jobId,'Fixture: engine source verification','Compiler stopped; no APK','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12345',JSON.stringify({total:5,completed:3,steps:[{name:'generate',status:'success',steps:[]},{name:'verify',status:'failure',steps:[{name:'Verify syntax and build',status:'failure'}]}]}));
 const verifiedId='7ea9d604-230c-4a2d-9ec0-7184165be313', queuedId='8ea9d604-230c-4a2d-9ec0-7184165be313';
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,detail,run_url) VALUES(?,?,'godot','verified',?,?)").run(verifiedId,'Fixture: completed game source','Build verified','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12346');
+const observed={schema:1,run_attempt:2,scope:'bounded_cases_only',candidate_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),cases:[{name:'1. Crystal score',result:'passed',before:0,after:1},{name:'2. Victory',result:'unverified',before:null,after:null}],repair:{state:'not_attempted',baseline:null}};
+sql.prepare('UPDATE jobs SET gameplay_summary_json=?,gameplay_summary_attempt=? WHERE id=?').run(JSON.stringify(observed),2,verifiedId);
+
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase) VALUES(?,?,'godot','queued','ready')").run(queuedId,'Fixture: queued cancellable task');
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
@@ -27,6 +30,14 @@ try{
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
  await page.getByText('Fixture: engine source verification',{exact:false}).first().waitFor();
  await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
+ await page.locator('#completedRows').getByText('Mekanik: 1 başarılı · 0 başarısız · 1 belirsiz').waitFor();
+ const verified=page.locator('#jobs article').filter({hasText:'Fixture: completed game source'});
+ await verified.getByText('Ölçülen test sonuçları',{exact:true}).click();
+ await verified.getByText('Önce: 0 · Sonra: 1',{exact:true}).waitFor();
+ await verified.getByText('2. Victory',{exact:true}).waitFor();
+ await verified.getByText('GitHub denemesi 2',{exact:false}).waitFor();
+ console.log('PASS actual Chromium gameplay report, observed scalar values, unverified case and exact attempt');
+
  await page.locator('#idea').fill('Keep draft, improve menu and controls');
  await page.getByText('Kaynak ve yayın seçenekleri',{exact:true}).click();
  await page.locator('#publish').check();

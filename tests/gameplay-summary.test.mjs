@@ -1,0 +1,15 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {validateGameplaySummary} from '../cloud/gameplay-summary.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+const good=()=>({schema:1,run_attempt:1,scope:'bounded_cases_only',candidate_sha256:'a'.repeat(64),evidence_sha256:'b'.repeat(64),cases:[{name:'Score',result:'passed',before:0,after:1}],repair:{state:'not_attempted',baseline:null}});
+test('summary rejects fake scope, invalid values and inconsistent repair claims',()=>{
+ assert.ok(validateGameplaySummary(good()));
+ for(const s of [{...good(),scope:'full_gameplay'}, {...good(),run_attempt:0},{...good(),cases:[{name:'x',result:'unverified',before:0,after:null}]},{...good(),repair:{state:'accepted',baseline:{passed:1,failed:0,unverified:0}}},{...good(),repair:{state:'rejected',baseline:{passed:0,failed:1,unverified:0}}},{...good(),cases:[{name:'x',result:'passed',before:0,after:'bad\nvalue'}]}])assert.equal(validateGameplaySummary(s),null);
+});
+test('0012 migration preserves older job row and does not fabricate summary',()=>{
+ const db=new DatabaseSync(':memory:');db.exec("CREATE TABLE jobs(id TEXT PRIMARY KEY,status TEXT); INSERT INTO jobs VALUES('old','verified');");
+ db.exec(readFileSync(new URL('../cloud/migrations/0012-gameplay-summary.sql',import.meta.url),'utf8'));const row=db.prepare("SELECT * FROM jobs WHERE id='old'").get();
+ assert.equal(row.status,'verified');assert.equal(row.gameplay_summary_json,null);assert.equal(row.gameplay_summary_attempt,null);db.close();
+});
