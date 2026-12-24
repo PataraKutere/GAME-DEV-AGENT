@@ -48,21 +48,49 @@ final class AgentSession {
   cipher.updateAAD(BASE.getBytes(StandardCharsets.UTF_8));return new String(cipher.doFinal(Base64.decode(encrypted,Base64.NO_WRAP)),StandardCharsets.UTF_8);
  }
  static synchronized void clear(Context c){disableNotifications(c);preferences(c).edit().clear().commit();try{KeyStore s=KeyStore.getInstance("AndroidKeyStore");s.load(null);s.deleteEntry(ALIAS);}catch(Exception ignored){}}
- static synchronized boolean enableNotifications(Context c,JSONArray baseline)throws Exception{
-  if(!preferences(c).edit().putBoolean("notify",true).putString("seen",snapshot(baseline).toString()).commit())return false;
-  if(!restoreNotificationSchedule(c)){disableNotifications(c);return false;}return true;
+ enum NotificationSetup {
+  READY("Bildirimler açık (yaklaşık 15 dk veya daha geç)"),
+  NO_SESSION("Bildirimler açılamadı: güvenli otomatik giriş gerekli."),
+  PERMISSION("Bildirimler açılamadı: Android bildirim izni veya görev sonuçları kanalı kapalı."),
+  NETWORK_PERMISSION("Bildirimler açılamadı: APK ağ durumuna erişim izni eksik; uygulamayı güncelleyin."),
+  BOOT_PERMISSION("Bildirimler açılamadı: APK yeniden başlatma izni eksik; uygulamayı güncelleyin."),
+  STORAGE("Bildirimler açılamadı: cihazda ayar kaydedilemedi."),
+  SERVICE("Bildirimler açılamadı: Android görev zamanlayıcısı kullanılamıyor."),
+  DENIED("Bildirimler açılamadı: Android görev zamanlayıcısı izin vermedi."),
+  REJECTED("Bildirimler açılamadı: Android zamanlamayı kabul etmedi; tekrar deneyin."),
+  ERROR("Bildirimler açılamadı: cihaz zamanlama hatası; tekrar deneyin.");
+  final String message;NotificationSetup(String message){this.message=message;}
+ }
+ static synchronized NotificationSetup enableNotifications(Context c,JSONArray baseline)throws Exception{
+  android.app.NotificationManager nm=c.getSystemService(android.app.NotificationManager.class);
+  if(!notificationDeliveryEnabled(c,nm))return NotificationSetup.PERMISSION;
+  // Create the actual channel before confirming opt-in, not only when a result eventually arrives.
+  if(android.os.Build.VERSION.SDK_INT>=26)nm.createNotificationChannel(new android.app.NotificationChannel(JobNotifications.CHANNEL,"DemirGame görev sonuçları",android.app.NotificationManager.IMPORTANCE_DEFAULT));
+  if(!notificationDeliveryEnabled(c,nm))return NotificationSetup.PERMISSION;
+  if(!preferences(c).edit().putBoolean("notify",true).putString("seen",snapshot(baseline).toString()).commit())return NotificationSetup.STORAGE;
+  NotificationSetup result=notificationSchedule(c);
+  if(result!=NotificationSetup.READY)disableNotifications(c);
+  return result;
  }
  // Reconcile an opted-in schedule after package update/process restart without erasing its seen baseline.
  // Never recreate a schedule for a logged-out or opted-out device.
- static synchronized boolean restoreNotificationSchedule(Context c){
-  if(!preferences(c).getBoolean("notify",false))return false;
+ static synchronized boolean restoreNotificationSchedule(Context c){return notificationSchedule(c)==NotificationSetup.READY;}
+ private static NotificationSetup notificationSchedule(Context c){
+  if(!preferences(c).getBoolean("notify",false))return NotificationSetup.NO_SESSION;
+  // Android target 34+ throws SecurityException if ACCESS_NETWORK_STATE is absent
+  // when calling schedule() with a network constraint, even if POST_NOTIFICATIONS
+  // is granted. Both permissions below are normal install-time permissions.
+  if(c.checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return NotificationSetup.NETWORK_PERMISSION;
+  if(c.checkSelfPermission(android.Manifest.permission.RECEIVE_BOOT_COMPLETED)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return NotificationSetup.BOOT_PERMISSION;
   try{
-   if(load(c)==null)return false;
+   if(load(c)==null)return NotificationSetup.NO_SESSION;
    JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-   if(scheduler==null)return false;
-   for(JobInfo job:scheduler.getAllPendingJobs())if(job.getId()==JOB_ID)return true;
-   return scheduler.schedule(new JobInfo.Builder(JOB_ID,new ComponentName(c,JobNotifications.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())==JobScheduler.RESULT_SUCCESS;
-  }catch(Exception e){return false;}
+   if(scheduler==null)return NotificationSetup.SERVICE;
+   ComponentName service=new ComponentName(c,JobNotifications.class);
+   for(JobInfo job:scheduler.getAllPendingJobs())if(job.getId()==JOB_ID&&service.equals(job.getService()))return NotificationSetup.READY;
+   return scheduler.schedule(new JobInfo.Builder(JOB_ID,service).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build())==JobScheduler.RESULT_SUCCESS?NotificationSetup.READY:NotificationSetup.REJECTED;
+  }catch(SecurityException e){return NotificationSetup.DENIED;}
+  catch(Exception e){return NotificationSetup.ERROR;}
  }
  static boolean notificationDeliveryEnabled(Context c,android.app.NotificationManager manager){
   if(manager==null)return false;

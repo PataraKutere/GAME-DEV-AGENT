@@ -34,6 +34,7 @@ jobs:
           BT="$ANDROID_HOME/build-tools/36.0.0"
           JAR="$ANDROID_HOME/platforms/android-36/android.jar"
           mkdir -p out/classes out/dex out/policy-tests
+          python3 android-agent/tests/test_notification_manifest.py
           javac -d out/policy-tests android-agent/src/com/patarakutere/gamedevagent/NativePolicy.java android-agent/src/com/patarakutere/gamedevagent/PrivateArtifactZip.java android-agent/tests/NativePolicyTest.java android-agent/tests/PrivateArtifactZipTest.java
           java -cp out/policy-tests com.patarakutere.gamedevagent.NativePolicyTest
           java -cp out/policy-tests com.patarakutere.gamedevagent.PrivateArtifactZipTest
@@ -119,7 +120,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: DemirGame-stable-unsigned-CANDIDATE-NOT-INSTALLABLE
-          run-id: 51638607187
+          run-id: 51648656042
           github-token: ${{ github.token }}
           path: out/previous-stable
       - name: Verify legacy and stable package identities, sign isolated migration fixture
@@ -135,11 +136,21 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           keytool -genkeypair -keystore "$tmp/migration.jks" -storepass android -keypass android -alias fixture -keyalg RSA -keysize 2048 -validity 3 -dname "CN=Isolated migration test"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/stable.apk" out/stable/stable-aligned.apk
-          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='13' versionName='0.2.2'"
+          "$BT/aapt" dump badging out/previous-stable/stable-aligned.apk | grep -F "package: name='com.patarakutere.demirgame' versionCode='14' versionName='0.2.3'"
           "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/previous.apk" out/previous-stable/stable-aligned.apk
           "$BT/apksigner" verify --verbose "$tmp/previous.apk"
           "$BT/apksigner" verify --verbose "$tmp/stable.apk"
-          GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.2 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.3 DemirGame
+          # Compile instrumentation separately; it is never in a downloadable APK.
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          test -f "$JAR" || "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          mkdir -p "$tmp/probe-classes" "$tmp/target-classes" "$tmp/probe-dex"
+          javac -source 8 -target 8 -classpath "$JAR" -d "$tmp/target-classes" $(find android-agent/src -name '*.java')
+          javac -source 8 -target 8 -classpath "$JAR:$tmp/target-classes" -d "$tmp/probe-classes" android-agent/tests/NotificationScheduleProbe.java
+          "$BT/d8" --min-api 23 --lib "$JAR" --classpath "$tmp/target-classes" --output "$tmp/probe-dex" $(find "$tmp/probe-classes" -name '*.class')
+          "$BT/aapt2" link -I "$JAR" --manifest android-agent/tests/notification-probe-manifest.xml -o "$tmp/probe-unsigned.apk"
+          (cd "$tmp/probe-dex" && zip "$tmp/probe-unsigned.apk" classes.dex)
+          "$BT/apksigner" sign --ks "$tmp/migration.jks" --ks-pass pass:android --key-pass pass:android --out "$tmp/probe.apk" "$tmp/probe-unsigned.apk"
+          GDA_NOTIFICATION_PROBE_APK="$tmp/probe.apk" GDA_LEGACY_APK="$PWD/out/legacy/DemirGame-test.apk" GDA_PREVIOUS_APK="$tmp/previous.apk" GDA_PREVIOUS_VERSION=0.2.3 GDA_CHECK_REINSTALL=1 bash scripts/android16-install-test.sh "$tmp/stable.apk" out/agent-install com.patarakutere.demirgame com.patarakutere.demirgame/com.patarakutere.gamedevagent.MainActivity 0.2.4 DemirGame
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -104,7 +104,7 @@ if [ -n "$expected_version" ]; then
   grep -F "APK $expected_version" "$logdir/ui.xml" >/dev/null
   grep -F "Güvenli giriş" "$logdir/ui.xml" >/dev/null
   if [[ -n "$expected_label" ]]; then grep -F "$expected_label" "$logdir/ui.xml" >/dev/null; fi
-  if [[ "$expected_version" = 0.2.2 || "$expected_version" = 0.2.3 ]]; then
+  if [[ "$expected_version" = 0.2.2 || "$expected_version" = 0.2.3 || "$expected_version" = 0.2.4 ]]; then
     "$adb" shell wm density > "$logdir/density.txt"
     python3 - "$logdir/ui.xml" "$logdir/density.txt" <<'PYUI'
 import re,sys,xml.etree.ElementTree as E
@@ -123,5 +123,13 @@ print("PASS footer position and visible native minimum touch heights")
 PYUI
   fi
   echo "PASS native APK version footer and signed-out UI verified on API 36 emulator."
+fi
+if [ -n "${GDA_NOTIFICATION_PROBE_APK:-}" ]; then
+  [[ "$package" = com.patarakutere.demirgame ]]
+  "$adb" shell pm grant "$package" android.permission.POST_NOTIFICATIONS
+  "$adb" install -t "$GDA_NOTIFICATION_PROBE_APK" | tee "$logdir/notification-probe-install.txt" | grep -qx Success
+  timeout 60 "$adb" shell am instrument -w com.patarakutere.demirgame.probe/com.patarakutere.gamedevagent.NotificationScheduleProbe | tee "$logdir/notification-probe.txt"
+  grep -F 'PASS notification scheduler accepted persisted network-constrained work and opt-out cancelled it' "$logdir/notification-probe.txt"
+  grep -F 'INSTRUMENTATION_CODE: -1' "$logdir/notification-probe.txt"
 fi
 echo "PASS exact existing APK was installed and launched on Android API 36 emulator (not a physical phone)."
