@@ -2,7 +2,7 @@ import argparse,json,subprocess,shutil,os,tempfile,re
 from pathlib import Path
 from .providers import Provider, ModelRouter, QuotaDeferred, select_provider
 from .planner import plan,decode
-from .context import collect, excerpt_context, enforce_visible_edits, source_symbols
+from .context import collect, excerpt_context, enforce_visible_edits, source_symbols, resolve
 from .patch import apply_blocks
 from .verifier import verify
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
@@ -208,7 +208,8 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             emit("coding",counts(1),task["title"],attempt+1)
             try:
                 initial_creator=creator and task["files"]==["src/main.gd"] and (root/"src/main.gd").read_bytes()==(CREATOR_TEMPLATE/"src/main.gd").read_bytes()
-                use_compact=not initial_creator and (prefer_compact or any(x in error.lower() for x in ("truncat","context too large","context limit","compact range"))) and compact_edits.available(root,task,engine)
+                new_creator=creator and len(task["files"])==1 and not resolve(root,task["files"][0]).exists()
+                use_compact=not initial_creator and not new_creator and (creator or prefer_compact or any(x in error.lower() for x in ("truncat","context too large","context limit","compact range"))) and compact_edits.available(root,task,engine)
                 if initial_creator:
                     # First source is an immutable, deliberately empty file.
                     # Require model-authored code only, not a guessed old text
@@ -220,6 +221,18 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                     answer=decode(provider.ask("code",system,json.dumps({"idea":idea,"task":task,"previous_error":error[:600]},ensure_ascii=False),schema=schema))
                     if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not 1<=len(answer["source"])<=16000 or not re.search(r"(?m)^\s*extends\s+Node3D\b",answer["source"]):raise ValueError("Creator bootstrap must return complete Node3D source")
                     edits=[{"path":"src/main.gd","old":original,"new":answer["source"]}]
+                elif new_creator:
+                    # A new module cannot have old text. Bind the planner's exact
+                    # authorized filename and ask only for its contents, avoiding
+                    # wasted tokens and hallucinated old blocks/paths.
+                    path=task["files"][0]
+                    context={"files":{},"tree":[path]}
+                    schema={"type":"object","additionalProperties":False,"required":["source"],"properties":{"source":{"type":"string"}}}
+                    system='Return ONLY JSON {"source":"complete contents of the exact new scoped Godot source file"}. Implement the assigned task, not the entire game. Preserve existing APIs. Use only existing resource paths; create no other files. No network, commands, explanation or fake test output.'
+                    args={"task":task,"idea":idea,"authorized_new_file":path,"existing_resources":inventory(root,40),"read_only_symbols":source_symbols(root,task["acceptance"],task["files"],1800),"previous_error":error[:600]}
+                    answer=decode(provider.ask("code",system,json.dumps(args,ensure_ascii=False),schema=schema))
+                    if not isinstance(answer,dict) or set(answer)!={"source"} or not isinstance(answer["source"],str) or not answer["source"].strip() or len(answer["source"])>16000:raise ValueError("Creator new module must return only its complete source")
+                    edits=[{"path":path,"old":"","new":answer["source"]}]
                 elif use_compact:
                     if not prefer_compact:
                         pending.insert(0,(task,depth))
@@ -274,7 +287,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 git(root,"add","src")
                 git(root,"commit","-m",task["title"][:100])
                 if engine=="godot": existing_missing=missing_dependencies(root)
-                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"edit_mode":"creator_bootstrap" if initial_creator else "compact_ranges" if use_compact else "exact_blocks","previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
+                results.append({"task":task,"status":"static_pass","attempt":attempt+1,"commit":git(root,"rev-parse","HEAD").strip(),"verification":error,"edit_mode":"creator_bootstrap" if initial_creator else "creator_new_module" if new_creator else "compact_ranges" if use_compact else "exact_blocks","previous_failures":failures,"planner_model_responses":planner_receipts,"model_responses":receipts(provider,code_start),"batch":batch["index"]+1})
                 planner_receipts=[]
                 emit("task_pass",counts(),task["title"],attempt+1)
                 break

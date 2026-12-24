@@ -147,6 +147,34 @@ class Creator3DTests(unittest.TestCase):
         self.assertEqual(data["batch"],{"index":0,"total":1,"needs_plan":True})
         self.assertEqual(data["tree"],git(root,"rev-parse","HEAD^{tree}").strip())
         self.assertEqual(json.loads(report.read_text())[-1]["stage"],"planner")
+    def test_new_module_and_followup_use_trusted_file_and_visible_ranges(self):
+        from unittest.mock import patch
+        from agent.orchestrator import develop,git
+        root=self.root
+        self.set_source(FIXTURE)
+        for args in (("init","-q"),("config","user.name","Fixture"),("config","user.email","fixture@localhost"),("add","."),("commit","-qm","base")):git(root,*args)
+        tasks=[{"title":"Add game state","acceptance":"Create a score state","files":["src/state.gd"]},{"title":"Improve movement","acceptance":"Increase movement speed","files":["src/main.gd"]}]
+        calls=[]
+        line=next(i for i,t in enumerate(FIXTURE.splitlines(),1) if "actor.velocity =" in t)
+        replacement=FIXTURE.splitlines()[line-1].replace("4.0","5.0")
+        class Provider:
+            response_metadata=[]
+            def ask(self,role,system,prompt,**kw):
+                calls.append((system,json.loads(prompt)))
+                if len(calls)==1:return json.dumps({"source":"extends Node\nvar score: int = 0\n","path":"outside.gd"})
+                if len(calls)==2:return json.dumps({"source":"extends Node\nvar score: int = 0\n"})
+                return json.dumps({"edits":[{"start":line,"end":line,"new":replacement}]})
+        report=root.parent/"report.json"
+        with patch("agent.orchestrator.plan",return_value=tasks):
+            self.assertTrue(develop(Provider(),root,"Develop original game","godot",report))
+        self.assertEqual(calls[1][1]["authorized_new_file"],"src/state.gd")
+        self.assertIn("numbered_source",calls[2][1])
+        self.assertFalse((root/"outside.gd").exists())
+        self.assertIn("score: int = 0",(root/"src/state.gd").read_text())
+        self.assertIn("* 5.0",(root/"src/main.gd").read_text())
+        rows=json.loads(report.read_text())
+        self.assertEqual([x["edit_mode"] for x in rows],["creator_new_module","compact_ranges"])
+        self.assertEqual(rows[0]["attempt"],2)
     def test_patch_allows_creator_gdscript_not_locked_config_only(self):
         subprocess.run(["git","init","-q",str(self.root)],check=True)
         original=(self.root/"src/main.gd").read_text()
