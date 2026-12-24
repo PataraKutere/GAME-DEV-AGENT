@@ -15,6 +15,8 @@ const observed={schema:1,run_attempt:2,scope:'bounded_cases_only',candidate_sha2
 sql.prepare('UPDATE jobs SET gameplay_summary_json=?,gameplay_summary_attempt=? WHERE id=?').run(JSON.stringify(observed),2,verifiedId);
 
 sql.prepare("INSERT INTO jobs(id,idea,engine,status,dispatch_phase,auto_resume_budget,auto_resume_until) VALUES(?,?,'godot','queued','ready',2,?)").run(queuedId,'Fixture: queued cancellable task',Date.now()+86400000);
+const failedGenerationId='9ea9d604-230c-4a2d-9ec0-7184165be313';
+sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,progress_json) VALUES(?,?,'godot','failed',?,?)").run(failedGenerationId,'Fixture: failed generation','https://github.com/PataraKutere/GAME-DEV-AGENT/actions/runs/12347',JSON.stringify({total:2,completed:2,steps:[{name:'generate',status:'failure',steps:[{name:'Generate scoped patches',status:'failure'},{name:'Record quota deferred',status:'failure'}]}]}));
 const env={DB,PANEL_TOKEN:'fixture-test-key'};
 const server=http.createServer(async(req,res)=>{try{let bytes=[];for await(const b of req)bytes.push(b);const r=await worker.fetch(new Request('http://localhost:'+server.address().port+req.url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(bytes)}:{})}),env);res.statusCode=r.status;for(const [k,v] of r.headers)res.setHeader(k,v);res.end(Buffer.from(await r.arrayBuffer()));}catch(e){res.statusCode=500;res.end('error')}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -29,6 +31,9 @@ try{
  const version=page.locator('#liveVersion');await version.waitFor({state:'visible'});
  await page.waitForFunction(()=>/^v?\s*0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent.trim().replace(/^Canlı sürüm:\s*/i,''))||/0\.\d+\.\d+/.test(document.getElementById('liveVersion').textContent));
  await page.getByText('Fixture: engine source verification',{exact:false}).first().waitFor();
+ const failedGen=page.locator('#jobs article').filter({hasText:'Fixture: failed generation'});
+ await failedGen.getByRole('button',{name:'Kalan kod adımlarına devam et'}).waitFor();
+ console.log('PASS real Chromium shows failed-generation recovery only on actual generation error');
  await page.locator('#completedRows').getByText('Fixture: completed game source').waitFor();
  await page.locator('#completedRows').getByText('Mekanik: 1 başarılı · 0 başarısız · 1 belirsiz').waitFor();
  const verified=page.locator('#jobs article').filter({hasText:'Fixture: completed game source'});

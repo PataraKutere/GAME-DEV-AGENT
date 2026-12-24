@@ -26,5 +26,16 @@ def main():
         edits=decode(result)
         apply_blocks(root,edits,["src/score.gd"])
         assert target.read_text()==original.replace("score += 1","score += 2"), "local patch failed independent assertion"
+        # The single-file coder may omit the path entirely; trusted code
+        # binds it to the planner's authorized exact file, not another source.
+        from agent.orchestrator import normalize_task_edits
+        other=root/"src/other.gd";other.write_text("extends Node\n")
+        current=target.read_text()
+        result=p.ask("code",'Return ONLY JSON array with one object with keys old,new. No path. Replace the exact old line. No Markdown.',json.dumps({"source":current,"instruction":"Change score += 2 to score += 3; preserve everything else."}))
+        edits=normalize_task_edits(decode(result),{"files":["src/score.gd"]})
+        apply_blocks(root,edits,["src/score.gd"])
+        assert target.read_text()==current.replace("score += 2","score += 3")
+        assert other.read_text()=="extends Node\n"
+        print("PASS real CPU single-file path-free edit; trusted binding; neighbouring source preserved")
         print("PASS real CPU planning and exact code edit; no API requests; %.2fs"%(time.monotonic()-start))
 if __name__=="__main__": main()

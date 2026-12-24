@@ -490,6 +490,32 @@ test('failed Godot repair uses real failure, exact prior artifacts and immutable
  assert.equal(sql.prepare('SELECT resume_mode FROM jobs WHERE id=?').get(next).resume_mode,'repair_failed');
  assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'failed');
 });
+test('failed generation resumes retained mission privately once, rejects quota/build/cancel',async(t)=>{
+ const {env,sql}=realistic(),id=crypto.randomUUID(),next=crypto.randomUUID(),rid='9981';
+ const idea="User's exact game request";
+ sql.prepare("INSERT INTO jobs(id,idea,engine,status,run_url,dispatch_inputs_json) VALUES(?,?,'godot','failed',?,?)").run(id,"Original display idea",uiRun+rid,JSON.stringify({engine:'godot',idea}));
+ let wrongTitle=false,missing=false,generate='failure',verify='skipped',quota=false,count=0;
+ t.mock.method(globalThis,'fetch',async(url,o)=>{
+  if(url.endsWith('/dispatches')){count++;const b=JSON.parse(o.body);assert.deepEqual(b.inputs,{job_id:next,idea,engine:'godot',resume_run:rid,resume_mode:'resume_failed',publish_apk:'false',push_branch:'false'});return new Response(null,{status:204});}
+  if(url.endsWith('/runs/'+rid))return Response.json({id:Number(rid),display_title:'GDA | '+(wrongTitle?'wrong':id),event:'workflow_dispatch',status:'completed',conclusion:'failure',path:'.github/workflows/develop.yml',repository:{full_name:'PataraKutere/GAME-DEV-AGENT'}});
+  if(url.endsWith('/jobs?per_page=50'))return Response.json({jobs:[{name:'generate',conclusion:generate,steps:[{name:'Generate scoped patches',conclusion:'failure'},...quota?[{name:'Record quota deferred',conclusion:'success'}]:[]]},{name:'verify',conclusion:verify}]});
+  if(url.endsWith('/artifacts?per_page=100'))return Response.json({artifacts:(missing?[]:['generated-source']).map((name,i)=>({id:i+1,name,expired:false,size_in_bytes:100,workflow_run:{id:Number(rid)}}))});
+  throw Error(url);
+ });
+ const invoke=(auth='test',request_id=next)=>worker.fetch(req('/api/jobs/'+id+'/resume-failed','POST',{request_id},auth),env);
+ assert.equal((await invoke('wrong')).status,401);
+ wrongTitle=true;assert.equal((await invoke()).status,409);wrongTitle=false;
+ generate='success';assert.equal((await invoke()).status,409);generate='failure';
+ missing=true;assert.equal((await invoke()).status,409);missing=false;
+ verify='failure';assert.equal((await invoke()).status,409);verify='skipped';
+ quota=true;assert.equal((await invoke()).status,409);quota=false;
+ sql.prepare('UPDATE jobs SET cancel_requested_at=1 WHERE id=?').run(id);assert.equal((await invoke()).status,409);sql.prepare('UPDATE jobs SET cancel_requested_at=NULL WHERE id=?').run(id);
+ assert.equal(count,0);
+ assert.equal((await invoke()).status,201);assert.equal((await invoke()).status,200);
+ assert.equal((await invoke('test',crypto.randomUUID())).status,409);assert.equal(count,1);
+ assert.equal(sql.prepare('SELECT resume_mode FROM jobs WHERE id=?').get(next) .resume_mode,'resume_failed');
+ assert.equal(sql.prepare('SELECT status FROM jobs WHERE id=?').get(id).status,'failed');
+});
 test('project task automatically uses exact last verified source, preserves manual memory and deduplicates request',async(t)=>{
  const {env,sql}=realistic(),old=crypto.randomUUID(),next=crypto.randomUUID(),rid='19001';
  sql.prepare('INSERT INTO projects(id,repository,branch,memory) VALUES(?,?,?,?)').run('iron','PataraKutere/IRON-KINGDOM','main','Keep offline Vulkan');

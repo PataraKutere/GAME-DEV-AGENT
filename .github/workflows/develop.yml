@@ -18,7 +18,7 @@ on:
       resume_mode:
         description: Rebuild previous source, or apply the new instruction
         type: choice
-        options: [rebuild, continue, resume_tasks, repair_failed]
+        options: [rebuild, continue, resume_tasks, repair_failed, resume_failed]
         default: rebuild
       require_verified_source:
         description: Rebuild only the exact verified-game-build artifact; never fall back to unverified source
@@ -97,7 +97,7 @@ jobs:
           PUBLISH_APK: ${{ inputs.publish_apk }}
         run: |
           set -eu
-          if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ -z "$RESUME_RUN" ]; then
+          if [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_failed ] || [ -z "$RESUME_RUN" ]; then
             [[ -n "${IDEA//[[:space:]]/}" ]]
           fi
           if [ -n "$RESUME_RUN" ]; then
@@ -105,10 +105,10 @@ jobs:
             if [ "$RESUME_MODE" = rebuild ] && [ -n "$JOB_ID" ]; then
               [[ "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
             fi
-          elif [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ]; then
+          elif [ "$RESUME_MODE" = continue ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_failed ]; then
             echo "Continue requires an earlier run"; exit 1
           fi
-          if [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ]; then
+          if [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_failed ]; then
             [[ -z "$TARGET_REPO" && "$PUSH_BRANCH" != true && "$PUBLISH_APK" != true ]]
           fi
           if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ]; then
@@ -124,7 +124,7 @@ jobs:
             git check-ref-format --branch "$TARGET_BRANCH"
           fi
       - name: Restore verified repaired source when available
-        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
+        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks' && inputs.resume_mode != 'resume_failed'
         id: restore_verified
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -200,7 +200,7 @@ jobs:
           test -d out/game/src
           rm -f out/game/game-arm64-debug.apk out/game/game-arm64-debug.apk.sha256 out/game/game-arm64-debug.apk.signing.json out/game/game-arm64-debug.apk.idsig out/game/build-provenance.json out/game/game-runtime-probe.json out/game/game-gameplay-evidence.json out/game/game-gameplay-repair.json out/game/agent-review.json
       - name: Restore requested repair checkpoint
-        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks'
+        if: inputs.resume_run != '' && inputs.resume_mode != 'resume_tasks' && inputs.resume_mode != 'resume_failed'
         id: restore_checkpoint
         continue-on-error: true
         uses: actions/download-artifact@v4
@@ -244,6 +244,17 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=100" --jq '.jobs[].steps[] | select(.name == "Record quota deferred" and .conclusion == "success") | .name' | grep -Fx "Record quota deferred"
           python3 -m agent.quota_checkpoint out/game-report.json
           test -s out/game-mission.json
+      - name: Validate exact failed-generation pending checkpoint
+        if: inputs.resume_mode == 'resume_failed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN: ${{ inputs.resume_run }}
+        run: |
+          set -eu
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN" --jq '.event + ":" + .status + ":" + .conclusion + ":" + .path' | grep -Fx "workflow_dispatch:completed:failure:.github/workflows/develop.yml"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RESUME_RUN/jobs?per_page=50" > /tmp/gda-prior-jobs.json
+          # Do not authorize generation from a quota/cancel/build failure.
+          python3 -m agent.failed_generation out "$ENGINE" "$IDEA" /tmp/gda-prior-jobs.json
       - name: Restore prior failed-build diagnostics
         if: inputs.resume_mode == 'repair_failed'
         uses: actions/download-artifact@v4
@@ -268,7 +279,7 @@ jobs:
           python3 -m agent.failed_build_repair out "$RESUME_RUN"
       - name: Decide local CPU fallback from actual free quota
         id: local_decision
-        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
@@ -281,7 +292,7 @@ jobs:
         run: bash scripts/local-cpu-prepare.sh
       - name: Generate scoped patches
         id: generate_source
-        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
+        if: (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006'
         env:
           RESUME_MODE: ${{ inputs.resume_mode }}
           RESUME_RUN: ${{ inputs.resume_run }}
@@ -314,7 +325,7 @@ jobs:
               git -C out/game commit -m "Restored source checkpoint"
             fi
             args+=(--resume)
-            if [ "$RESUME_MODE" = resume_tasks ]; then
+            if [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = resume_failed ]; then
               args+=(--continue-tasks)
               # Prior deferred status must not be confused with this run's failure.
               rm -f out/game-report.json
@@ -393,7 +404,7 @@ jobs:
           python-version: '3.12'
       - name: Decide repair CPU fallback from actual free quota
         id: repair_local_decision
-        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
+        if: (!inputs.resume_run || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed') && inputs.job_id != '51541173-2920-4000-8000-000000000006' && inputs.engine == 'godot'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           LOCAL_CPU_AI: ${{ vars.LOCAL_CPU_AI }}
@@ -416,7 +427,7 @@ jobs:
           GDA_CANCEL_ENFORCE: "1"
           GDA_CANCEL_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
-          OPENROUTER_API_KEY: ${{ inputs.engine == 'godot' && inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed') && secrets.OPENROUTER_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.engine == 'godot' && inputs.job_id != '51541173-2920-4000-8000-000000000006' && (inputs.resume_run == '' || inputs.resume_mode == 'continue' || inputs.resume_mode == 'resume_tasks' || inputs.resume_mode == 'repair_failed' || inputs.resume_mode == 'resume_failed') && secrets.OPENROUTER_API_KEY || '' }}
           OPENROUTER_PLANNER_MODEL: ${{ vars.OPENROUTER_PLANNER_MODEL }}
           OPENROUTER_CODER_MODEL: ${{ vars.OPENROUTER_CODER_MODEL }}
           OPENROUTER_FREE_FALLBACK_MODELS: ${{ vars.OPENROUTER_FREE_FALLBACK_MODELS }}
@@ -434,11 +445,11 @@ jobs:
               fi
             fi
             identity_run="$GITHUB_RUN_ID"
-            if [ "$RESUME_MODE" = resume_tasks ] && [ ! -f out/target.json ]; then
+            if { [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = resume_failed ]; } && [ ! -f out/target.json ]; then
               read -r identity_mode identity_run < <(python3 -c 'import json; d=json.load(open("out/game-mission.json")); print(d["identity_mode"], d["identity_run"])')
               [[ "$identity_mode" = preserve || "$identity_mode" = new || "$identity_mode" = continue ]]
             fi
-            if { [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_tasks ]; } && [ -f out/recovery-identity.json ] && [ ! -f out/target.json ]; then
+            if { [ "$RESUME_MODE" = repair_failed ] || [ "$RESUME_MODE" = resume_tasks ] || [ "$RESUME_MODE" = resume_failed ]; } && [ -f out/recovery-identity.json ] && [ ! -f out/target.json ]; then
               read -r identity_mode identity_run < <(python3 -c 'import json; d=json.load(open("out/recovery-identity.json")); print(d["identity_mode"], d["identity_run"])')
               [[ "$identity_mode" = preserve || "$identity_mode" = new || "$identity_mode" = continue ]]
             fi

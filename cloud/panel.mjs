@@ -32,7 +32,7 @@ article{border:1px solid var(--line);background:#10161e;border-radius:9px;paddin
 const $=id=>document.getElementById(id);
 let resume=null;
 const quotaRequests=new Map();
-const rebuildRequests=new Map(),repairRequests=new Map();
+const rebuildRequests=new Map(),repairRequests=new Map(),failedCodeRequests=new Map();
 const openTools=new Set(),eventCache=new Map();
 let latestJobs=[],newRequest=null,completedExpanded=false;
 const PENDING_CREATE='gda.pending-create.v1';
@@ -55,7 +55,7 @@ function clearPrivatePanel(){
  $('jobs').replaceChildren();$('completedRows').replaceChildren();$('completedCount').textContent='Giriş gerekli';$('completedMore').hidden=true;completedExpanded=false;$('projectHistoryRows').replaceChildren();$('project').replaceChildren(new Option('Yeni oyun',''));
  $('summary').textContent='Giriş gerekli.';$('metrics').replaceChildren();$('lastSync').textContent='';latestJobs=[];openTools.clear();eventCache.clear();$('providerHint').textContent='Giriş gerekli.';
  for(const id of ['projectId','repository','memory','idea'])$(id).value='';$('publish').checked=false;$('autoResume').checked=true;
- clearCreateRequest();$("repositoryBase").checked=false;$("projectSourceBox").hidden=true;clearResume();$('completedCount').textContent='Giriş gerekli';$('completedRows').replaceChildren(element('p','Giriş yaptıktan sonra doğrulanmış derlemeler burada görünecek.','empty'));quotaRequests.clear();rebuildRequests.clear();repairRequests.clear();
+ clearCreateRequest();$("repositoryBase").checked=false;$("projectSourceBox").hidden=true;clearResume();$('completedCount').textContent='Giriş gerekli';$('completedRows').replaceChildren(element('p','Giriş yaptıktan sonra doğrulanmış derlemeler burada görünecek.','empty'));quotaRequests.clear();rebuildRequests.clear();repairRequests.clear();failedCodeRequests.clear();
 }
 if(embeddedWebView){$('rememberLogin').hidden=true;$('loginHint').textContent='Android uygulamasında üstteki Giriş düğmesinden “Bu cihazda güvenli sakla (otomatik giriş)” seçeneğini işaretle.';}
 
@@ -230,8 +230,12 @@ function showJobs(){
    a.append(element('p',job.recovered_by?'Devam isteği kaydedildi: '+job.recovered_by:'Saklanan görevlerden devam edilebilir. Uzak kota düşükse ücretsiz CPU modeli denenir. Otomatik yeni görev oluşturulmaz.','scope'));
    if(job.run_url&&!job.recovered_by){const retry=button('Kaldığı görevden devam et (ücretsiz)',()=>action(async()=>{retry.disabled=true;try{if(!quotaRequests.has(job.id))quotaRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/resume-quota','POST',{request_id:quotaRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan görevler devam ediyor.':'Devam isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{retry.disabled=false;}}),'button');main.append(retry);}
   }
-  if(job.status==='failed'&&job.engine==='godot'&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){const repair=button('AI ile derleme hatasını onar',()=>action(async()=>{repair.disabled=true;try{if(!repairRequests.has(job.id))repairRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/repair-failed','POST',{request_id:repairRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan hata kayıtlarıyla onarım talep edildi.':'Onarım isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{repair.disabled=false;}}),'button');main.append(repair);}
-  if(['failed','cancelled'].includes(job.status)&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null)main.append(button('Kaynak arşivinden kurtar',()=>action(async()=>{await api('/api/jobs/'+job.id+'/recover','POST');await refresh();})));
+  let failedGeneration=false;try{const progress=JSON.parse(job.progress_json||'null');failedGeneration=(progress?.steps||[]).some(stage=>stage.name==='generate'&&stage.status==='failure'&&(stage.steps||[]).some(step=>step.name==='Generate scoped patches'&&step.status==='failure'));}catch{}
+  if(job.status==='failed'&&failedGeneration&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){
+   const resumeCode=button('Kalan kod adımlarına devam et',()=>action(async()=>{resumeCode.disabled=true;try{if(!failedCodeRequests.has(job.id))failedCodeRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/resume-failed','POST',{request_id:failedCodeRequests.get(job.id)});$('message').textContent=result.dispatched?'Kayıtlı kaynak ve kalan kod adımları işleniyor.':'Devam isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{resumeCode.disabled=false;}}),'button');main.append(resumeCode);
+  }
+  if(job.status==='failed'&&!failedGeneration&&job.engine==='godot' &&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null){const repair=button('AI ile derleme hatasını onar',()=>action(async()=>{repair.disabled=true;try{if(!repairRequests.has(job.id))repairRequests.set(job.id,crypto.randomUUID());const result=await api('/api/jobs/'+job.id+'/repair-failed','POST',{request_id:repairRequests.get(job.id)});$('message').textContent=result.dispatched?'Saklanan hata kayıtlarıyla onarım talep edildi.':'Onarım isteği kaydedildi; eşitleme bekliyor.';await refresh();}finally{repair.disabled=false;}}),'button');main.append(repair);}
+  if(['failed','cancelled'].includes(job.status)&&!failedGeneration&&job.run_url&&!job.recovered_by&&job.cancel_requested_at==null)main.append(button('Kaynak arşivinden kurtar',()=>action(async()=>{await api('/api/jobs/'+job.id+'/recover','POST');await refresh();})));
   if(job.auto_resume_budget>0&&!job.recovered_by&&job.cancel_requested_at==null&&['queued','dispatching','dispatched','running','static_pass','waiting_quota'].includes(job.status)){
    const autoBox=element('div',undefined,'progressBox');
    const expired=Number(job.auto_resume_until)<=Date.now();

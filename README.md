@@ -284,3 +284,15 @@ Cancellation and the separate stop-auto-resume button prevent future
 automatic starts; existing active work is not cancelled by the latter.
 Continuation uses private verified output, not an automatic public release.
 Migration 0013 defaults all existing tasks to zero automatic retries.
+
+## 0.4.3: recover a failed scoped generation from the exact pending task
+Single-file tasks now accept path-free exact edit blocks; trusted code binds
+them to the sole planned file. Explicit wrong paths are still rejected, and
+scope-error retries no longer show unrelated neighbouring declarations.
+The bounded split planner gets one corrective retry with the exact reason
+it was rejected. Existing scope, resource and Git checkpoint protections stay.
+A separate explicit failed-generation recovery action checks the exact failed
+GitHub generation step, excludes quota/cancellation/build failures, downloads
+only the retained original source, verifies the failed task and pending mission
+plus exact Git tree before any model call, then continues remaining tasks.
+No new game or automatic restart of a failed user task is authorized.
