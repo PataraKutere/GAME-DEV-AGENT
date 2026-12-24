@@ -816,7 +816,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
  const env=requestBindings(bindings);
  const path=new URL(request.url).pathname,method=request.method;
  if(path==='/'&&method==='GET')return new Response(panel,{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'}});
- if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.6',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
+ if(path==='/health'&&method==='GET')return json({service:'game-dev-agent',display_name:'DemirGame',version:'0.6.0-pro.7',configured:!!env.PANEL_TOKEN,dispatch:!!githubConfigured(env),runner:!!env.RUNNER_TOKEN||isOidcEnabled(env),github_auth:env.GITHUB_AUTH_MODE==='app'?'app':'token',runner_oidc:isOidcEnabled(env),schema_ready:await schemaReady(env)});
  try{
    if(routeMayWrite(path,method)&&!await schemaReady(env))return json(SCHEMA_ERROR,503);
    if(path==='/api/runner/progress'&&method==='POST'){
@@ -824,7 +824,7 @@ export default {async scheduled(_event,env,ctx){const config=requestBindings(env
      const raw=await request.text();if(raw.length>2200)return json({error:'İlerleme raporu çok uzun'},413);
      let b;try{b=JSON.parse(raw)}catch{return json({error:'Geçersiz ilerleme raporu'},400);}
      const phaseNames=new Set(['planning','planned','coding','task_pass','split','paused','failed','review','review_correction','generation_done']);
-     if(!b||Object.keys(b).length!==8||typeof b.id!=='string'||!uuid.test(b.id)||reservedDiagnostic(b.id)||typeof b.run_id!=='string'||!runId.test(b.run_id)||!Number.isInteger(b.seq)||b.seq<1||b.seq>80||!phaseNames.has(b.phase)||!Number.isInteger(b.planned)||!Number.isInteger(b.completed)||b.planned<0||b.planned>64||b.completed<0||b.completed>b.planned||typeof b.title!=='string'||b.title.length>100||!Number.isInteger(b.attempt)||b.attempt<0||b.attempt>3)return json({error:'Geçersiz ilerleme raporu'},400);
+     if(!b||Object.keys(b).length!==8||typeof b.id!=='string'||!uuid.test(b.id)||reservedDiagnostic(b.id)||typeof b.run_id!=='string'||!runId.test(b.run_id)||!Number.isInteger(b.seq)||b.seq<1||b.seq>512||!phaseNames.has(b.phase)||!Number.isInteger(b.planned)||!Number.isInteger(b.completed)||b.planned<0||b.planned>64||b.completed<0||b.completed>b.planned||typeof b.title!=='string'||b.title.length>100||!Number.isInteger(b.attempt)||b.attempt<0||b.attempt>3)return json({error:'Geçersiz ilerleme raporu'},400);
      const row=await env.DB.prepare('SELECT id,status,run_url,diagnostic,agent_progress_seq FROM jobs WHERE id=?').bind(b.id).first();
      if(!row||row.diagnostic)return json({error:'Görev bulunamadı'},404);
      if(row.run_url&&decodeRun(row.run_url)!==b.run_id)return json({error:'Çalışma kimliği uyuşmuyor'},409);

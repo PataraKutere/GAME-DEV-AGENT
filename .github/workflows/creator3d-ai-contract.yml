@@ -11,10 +11,13 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Creator compiler repair and verify exact quota checkpoint'
+    if: github.event.head_commit.message == 'Test progress-based creator with persistent retry counts and no artificial run cap'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event.repository.visibility == 'public' && 360 || 20 }}
     steps:
+      - name: Establish public runner checkpoint deadline
+        if: github.event.repository.visibility == 'public'
+        run: printf 'GDA_PROGRESS_WINDOW=1\nGDA_RUNNER_DEADLINE_EPOCH=%s\n' "$(( $(date +%s) + 350*60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

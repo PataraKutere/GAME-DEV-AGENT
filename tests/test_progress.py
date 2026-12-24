@@ -35,3 +35,12 @@ class ProgressTests(unittest.TestCase):
             self.assertTrue(develop(provider,root,"Start score at two","godot",root.parent/"report.json",progress=progress))
         progress.emit.assert_any_call("planned",1,0);progress.emit.assert_any_call("coding",1,0,"Score",1)
         progress.emit.assert_any_call("task_pass",1,1,"Score",1);progress.emit.assert_any_call("generation_done",1,1)
+
+ def test_meaningful_progress_is_not_dropped_at_old_80_event_limit(self):
+    opener=Mock();opener.open.return_value=Reply()
+    p=Progress("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","123","fixture",opener=opener)
+    p.seq=80
+    p.emit("task_pass",60,25,"Real accepted commit",1)
+    self.assertEqual(json.loads(opener.open.call_args.args[0].data)["seq"],81)
+    p.seq=512;p.emit("task_pass",60,26,"Cap",1)
+    self.assertEqual(opener.open.call_count,1)

@@ -102,7 +102,7 @@ def write_json_atomic(path, data):
     finally:
         temp.unlink(missing_ok=True)
 
-def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None,dependency_moves=None,compact_first=False):
+def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=None,dependency_moves=None,compact_first=False,task_failures=None):
     # Preserve committed task receipts and depth as well as pending task list.
     state={"schema":2,"tree":git(root,"rev-parse","HEAD^{tree}").strip(),
         "engine":engine,"idea":idea,"tasks":[t for t,_ in pending],
@@ -110,6 +110,7 @@ def save_checkpoint(path,root,engine,idea,pending,results,split_budget,batch=Non
     if batch is not None:state["batch"]=batch
     if dependency_moves:state["dependency_moves"]=dependency_moves
     if compact_first:state["compact_first"]=True
+    if task_failures:state["task_failures"]=task_failures
     write_json_atomic(path,state)
 
 def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None):
@@ -162,9 +163,15 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
         # Preserve the existing protocol for short tasks.
         if title or attempt:progress.emit(phase,*counts_,title,attempt)
         else:progress.emit(phase,*counts_)
-    def checkpoint_now(compact_first=False):
+    retry_state=saved.get("task_failures")
+    if retry_state is not None:
+        if (not isinstance(retry_state,dict) or set(retry_state)!={"task","failures"} or not pending or retry_state["task"]!=pending[0][0]
+            or not isinstance(retry_state["failures"],list) or not 1<=len(retry_state["failures"])<=3
+            or any(not isinstance(f,dict) or set(f)!={"attempt","error","split_eligible"} or f["attempt"]!=i+1 or not isinstance(f["error"],str) or len(f["error"])>5000 or type(f["split_eligible"]) is not bool for i,f in enumerate(retry_state["failures"]))):
+            raise ValueError("Invalid saved task failure history")
+    def checkpoint_now(compact_first=False,task_failures=None):
         save_checkpoint(checkpoint,root,engine,idea,pending,results,split_budget,
-                        batch if len(parts)>1 or creator else None,dependency_moves,compact_first)
+                        batch if len(parts)>1 or creator else None,dependency_moves,compact_first,task_failures)
     compact_saved=saved.get("compact_first",False)
     if type(compact_saved) is not bool or (compact_saved and not pending):
         raise ValueError("Invalid compact retry checkpoint")
@@ -189,7 +196,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             pending.extend((t,0) for t in planned)
             batch["needs_plan"]=False
             emit("planned",counts())
-        checkpoint_now(retry_failed_compact)
+        checkpoint_now(retry_failed_compact,retry_state)
         task,depth=pending.pop(0)
         if build_only(task,engine):
             # This is not a source-code task and is not marked as passed. The
@@ -199,13 +206,14 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
             write_json_atomic(report,results)
             continue
         base=git(root,"rev-parse","HEAD").strip()
-        error=""
-        failures=[]
+        failures=list(retry_state["failures"]) if retry_state else []
+        retry_state=None
+        error=failures[-1]["error"] if failures else ""
         code_start=receipt_count(provider)
         moved=False
         prefer_compact=retry_failed_compact
         retry_failed_compact=False
-        for attempt in range(3):
+        for attempt in range(len(failures),3):
             emit("coding",counts(1),task["title"],attempt+1)
             try:
                 initial_creator=creator and task["files"]==["src/main.gd"] and (root/"src/main.gd").read_bytes()==(CREATOR_TEMPLATE/"src/main.gd").read_bytes()
@@ -237,7 +245,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 elif use_compact:
                     if not prefer_compact:
                         pending.insert(0,(task,depth))
-                        checkpoint_now(True)
+                        checkpoint_now(True,{"task":task,"failures":failures} if failures else None)
                         pending.pop(0)
                     prefer_compact=True
                     prepared=compact_edits.prepare(root,task,idea,error,limit=6500 if attempt<2 else 4000)
@@ -301,7 +309,7 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
                 pending.insert(0,(task,depth))
-                checkpoint_now(prefer_compact)
+                checkpoint_now(prefer_compact,{"task":task,"failures":failures} if failures else None)
                 pending.pop(0)
                 results.append({"task":task,"status":"deferred","error":str(e),"quota_reason":e.reason,"model_responses":receipts(provider,code_start)})
                 write_json_atomic(report,results)
@@ -309,19 +317,26 @@ def develop(provider,root,idea,engine,report,continue_tasks=False,progress=None)
                 return False
             except (ValueError,KeyError,TypeError,OSError,subprocess.SubprocessError,RuntimeError) as e:
                 error=str(e)[-4500:]
+                # Classify the actual error BEFORE adding model formatting
+                # instructions. Otherwise the word JSON in every prompt made
+                # even persistent scope/compiler violations trigger splitting.
+                split_eligible=isinstance(e,json.JSONDecodeError) or any(term in error.lower() for term in ("truncated","truncation","context too large","context limit","response exceeds edit budget"))
                 if isinstance(e, (ValueError, json.JSONDecodeError)):
                     error += "\nReturn valid complete JSON with compact exact edits; do not include commentary."
-                failures.append({"attempt":attempt+1,"error":error})
+                failures.append({"attempt":attempt+1,"error":error,"split_eligible":split_eligible})
                 git(root,"reset","--hard",base)
                 git(root,"clean","-fd","--","src")
+                pending.insert(0,(task,depth))
+                checkpoint_now(prefer_compact,{"task":task,"failures":failures})
+                pending.pop(0)
         else:
-            if split_budget and depth<2 and any("truncat" in x["error"].lower() or "json" in x["error"].lower() or "context" in x["error"].lower() for x in failures):
+            if split_budget and depth<2 and all(x["split_eligible"] for x in failures):
                 split_budget-=1
                 try:
                     children=split_task(provider,root,task,engine)
                 except QuotaDeferred as exc:
                     pending.insert(0,(task,depth))
-                    checkpoint_now(prefer_compact)
+                    checkpoint_now(prefer_compact,{"task":task,"failures":failures})
                     pending.pop(0)
                     results.append({"task":task,"status":"deferred","error":str(exc),"quota_reason":exc.reason})
                     write_json_atomic(report,results)

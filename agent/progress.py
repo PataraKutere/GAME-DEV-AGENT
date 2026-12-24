@@ -3,6 +3,7 @@ import json,os,re,time,urllib.error,urllib.request,uuid
 
 WORKER="https://game-dev-agent.28berat28.workers.dev"
 PAGES="https://game-dev-agent.pages.dev"
+MAX_PROGRESS_SEQ=512 # 64 source tasks plus three attempts and batch transitions
 PHASES={"planning","planned","coding","task_pass","split","paused","failed","review","review_correction","generation_done"}
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -31,7 +32,7 @@ class Progress:
         if not isinstance(title,str):title=""
         title=re.sub(r"[\x00-\x1f\x7f]"," ",title)[:100]
         state=(phase,planned,completed,title,attempt)
-        if self.seq>=80 or state==self.last or time.monotonic()<self.cooldown:return
+        if self.seq>=MAX_PROGRESS_SEQ or state==self.last or time.monotonic()<self.cooldown:return
         self.seq+=1;self.last=state
         data={"id":self.job_id,"run_id":self.run_id,"seq":self.seq,"phase":phase,"planned":planned,"completed":completed,"title":title,"attempt":attempt}
         payload=json.dumps(data,ensure_ascii=False).encode()
