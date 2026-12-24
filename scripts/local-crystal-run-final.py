@@ -2,7 +2,7 @@
 import argparse
 import json
 from pathlib import Path
-from agent.local_cpu import MODEL
+from agent.local_cpu import MODEL,MODEL_7B
 from agent.provenance import snapshot, write_receipt, verify_receipt, sha
 
 def main():
@@ -12,9 +12,9 @@ def main():
     r=json.loads(a.receipt.read_text())
     before,after=r["source_before"],r["source_after"]
     final=snapshot(a.root)
-    if (r["source_run"]!="51541173292" or r["provider"]!="local_cpu" or r["model"]!=MODEL
+    if (r["source_run"]!="51541173292" or r["provider"]!="local_cpu" or r["model"] not in (MODEL,MODEL_7B)
         or len(r["responses"])<2 or len(r["responses"])>8
-        or any(x.get("local") is not True or x.get("cost")!=0 or x.get("model")!=MODEL for x in r["responses"])
+        or any(x.get("local") is not True or x.get("cost")!=0 or x.get("model")!=r["model"] for x in r["responses"])
         or {x["role"] for x in r["responses"]}!={"plan","code"}
         or set(before)!=set(after) or {k for k in before if before[k]!=after[k]}!={"src/main.gd"}
         or set(after)!=set(final) or {k for k in after if after[k]!=final[k]}!={"export_presets.cfg"}

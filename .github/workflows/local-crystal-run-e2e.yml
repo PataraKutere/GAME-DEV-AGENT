@@ -29,7 +29,9 @@ jobs:
           github-token: ${{ github.token }}
       - name: Verify source receipt before local inference
         run: python -m agent.provenance check out/game godot
-      - name: Prepare checksum-pinned free CPU model
+      - name: Prepare checksum-pinned free 7B CPU model
+        env:
+          GDA_LOCAL_MODEL_VARIANT: 7b
         run: bash scripts/local-cpu-prepare.sh
       - name: Real CPU plan and scoped existing game edits
         run: PYTHONPATH=. timeout 600 python scripts/local-crystal-run-e2e.py out/game out/local-ai-receipt.json

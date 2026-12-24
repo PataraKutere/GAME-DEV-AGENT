@@ -6,27 +6,35 @@ from pathlib import Path
 
 MODEL = "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF:Q4_K_M"
 MODEL_SHA256 = "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
+MODEL_7B = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M"
+MODEL_7B_SHA256 = "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
 CONTEXT = 8192
 CALL_LIMIT = 8
 TOTAL_SECONDS = 600
 
-def verify_model(path):
+def verify_model(path, variant="1.5b"):
+    if variant not in ("1.5b","7b"): raise ValueError("Unsupported local model")
+    digest=MODEL_7B_SHA256 if variant=="7b" else MODEL_SHA256
+    size_limit=5_100_000_000 if variant=="7b" else 1_500_000_000
     p = Path(path)
-    if not p.is_file() or p.stat().st_size > 1_500_000_000:
+    if not p.is_file() or p.stat().st_size > size_limit:
         raise ValueError("Missing or oversized local GGUF model")
     with p.open("rb") as stream:
         if stream.read(4) != b"GGUF":
             raise ValueError("Not a GGUF model")
         stream.seek(0)
-        if hashlib.file_digest(stream, "sha256").hexdigest() != MODEL_SHA256:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
             raise ValueError("Local GGUF checksum mismatch")
     return p
 
 class LocalCpuProvider:
     name = "local_cpu"
     models = {"plan": MODEL, "code": MODEL}
-    def __init__(self, path, factory=None):
-        self.path=verify_model(path)
+    def __init__(self, path, factory=None, variant=None):
+        variant=variant or os.environ.get("GDA_LOCAL_MODEL_VARIANT","1.5b")
+        self.path=verify_model(path,variant)
+        self.model_id=MODEL_7B if variant=="7b" else MODEL
+        self.models={"plan":self.model_id,"code":self.model_id}
         self.factory=factory
         self.engine=None
         self.calls=0
@@ -83,5 +91,5 @@ class LocalCpuProvider:
         content="".join(chunks)
         if not isinstance(content,str) or not content.strip():
             raise ValueError("Empty local CPU response")
-        self.response_metadata.append({"role":role,"model":MODEL,"cost":0,"local":True})
+        self.response_metadata.append({"role":role,"model":self.model_id,"cost":0,"local":True})
         return content
