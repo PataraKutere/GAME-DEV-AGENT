@@ -47,7 +47,7 @@ fi
 # Validate Android package with SDK tools, not merely ZIP integrity.
 build_tools=""
 while IFS= read -r candidate; do
-    if [[ -x "$candidate/apksigner" && -x "$candidate/zipalign" && -x "$candidate/aapt" ]]; then
+    if [[ -x "$candidate/apksigner" && -x "$candidate/zipalign" && -x "$candidate/aapt2" ]]; then
         build_tools="$candidate"
         break
     fi
@@ -59,11 +59,78 @@ apk="$project/game-arm64-debug.apk"
 "$build_tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --v2-signing-enabled true --v3-signing-enabled true --out "$tmp/signed.apk" "$tmp/aligned.apk"
 "$build_tools/apksigner" verify --verbose --print-certs --min-sdk-version 24 "$tmp/signed.apk"
 "$build_tools/zipalign" -c -P 16 4 "$tmp/signed.apk"
-"$build_tools/aapt" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
+"$build_tools/aapt2" dump badging "$tmp/signed.apk" | tee "$tmp/badging.txt"
 grep -Eq "^package: name='[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+'" "$tmp/badging.txt"
-grep -q "^launchable-activity:" "$tmp/badging.txt"
-"$build_tools/aapt" dump xmltree "$tmp/signed.apk" AndroidManifest.xml > "$tmp/manifest.txt"
-grep -q 'E: manifest' "$tmp/manifest.txt"
-grep -q 'E: application' "$tmp/manifest.txt"
+# aapt2 does not report Godot's activity-alias as launchable-activity.
+# Independently validate the actual MAIN/LAUNCHER intent and exported component.
+"$build_tools/aapt2" dump xmltree --file AndroidManifest.xml "$tmp/signed.apk" > "$tmp/manifest.txt"
+python3 - "$tmp/manifest.txt" <<'PYMANIFEST'
+import re
+import sys
+
+stack = []
+root = None
+with open(sys.argv[1], encoding="utf-8") as stream:
+    for line in stream:
+        element = re.match(r"^(\s*)E: ([^ ]+) ", line)
+        if element:
+            depth = len(element.group(1))
+            while stack and stack[-1][0] >= depth:
+                stack.pop()
+            node = {"tag": element.group(2), "attrs": {}, "children": []}
+            if stack:
+                stack[-1][1]["children"].append(node)
+            elif root is None:
+                root = node
+            stack.append((depth, node))
+            continue
+        attr = re.match(r'^\s*A: (?:http://schemas.android.com/apk/res/android:)?([^()=]+)(?:\(0x[0-9a-fA-F]+\))?=(.*)$', line)
+        if attr and stack:
+            key, raw = attr.groups()
+            stack[-1][1]["attrs"][key] = raw.split(' (Raw: ', 1)[0].strip('"')
+
+def check(condition, description):
+    if not condition:
+        raise SystemExit("APK manifest validation failed: " + description)
+
+def children(node, tag):
+    return [child for child in node["children"] if child["tag"] == tag]
+
+check(root and root["tag"] == "manifest", "manifest")
+package = root["attrs"].get("package", "")
+check(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", package), "package name")
+apps = children(root, "application")
+check(len(apps) == 1, "single application")
+app = apps[0]
+check(app["attrs"].get("enabled", "true") == "true", "application enabled")
+
+def full_name(name):
+    if not name:
+        return ""
+    if name.startswith("."):
+        return package + name
+    return package + "." + name if "." not in name else name
+
+activities = {full_name(item["attrs"].get("name", "")): item for item in children(app, "activity")}
+def launchable(item):
+    attrs = item["attrs"]
+    if attrs.get("exported") not in ("true", "0xffffffff") or attrs.get("enabled", "true") != "true":
+        return False
+    if not full_name(attrs.get("name", "")):
+        return False
+    if item["tag"] == "activity-alias":
+        target = activities.get(full_name(attrs.get("targetActivity", "")))
+        if not target or target["attrs"].get("enabled", "true") != "true":
+            return False
+    for intent in children(item, "intent-filter"):
+        actions = {a["attrs"].get("name") for a in children(intent, "action")}
+        categories = {c["attrs"].get("name") for c in children(intent, "category")}
+        if "android.intent.action.MAIN" in actions and "android.intent.category.LAUNCHER" in categories:
+            return True
+    return False
+
+check(any(launchable(item) for item in children(app, "activity") + children(app, "activity-alias")), "exported, enabled MAIN/LAUNCHER activity or alias with valid target")
+print("APK manifest package and launcher verified")
+PYMANIFEST
 mv "$tmp/signed.apk" "$apk"
 sha256sum "$project/game-arm64-debug.apk" > "$project/game-arm64-debug.apk.sha256"

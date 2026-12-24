@@ -1,4 +1,5 @@
 name: Oyun geliştir
+run-name: GDA | ${{ inputs.job_id || 'manual' }}
 on:
   workflow_dispatch:
     inputs:
@@ -72,11 +73,12 @@ jobs:
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: |
           python - <<'PY'
-          import os,json,urllib.request
+          import os,json,urllib.request,urllib.error
           if os.environ.get('RUNNER_TOKEN') and os.environ.get('PANEL_URL'):
               data={'id':os.environ['JOB_ID'],'status':'running','detail':'AI planlama ve kod üretimi başladı','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
               req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
               try: urllib.request.urlopen(req,timeout=15).close()
+              except urllib.error.HTTPError as error: print('Panel callback HTTP', error.code, '(permission/edge response; check PANEL_URL and RUNNER_TOKEN)')
               except OSError: print('Panel callback unavailable')
           PY
       - name: Restore previous AI source
@@ -330,7 +332,7 @@ jobs:
           gh release create "game-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Verified Android build ${GITHUB_RUN_ID}" --notes "Automated build and smoke checks passed; gameplay acceptance pending."
   report:
     if: always() && inputs.job_id != ''
-    needs: [generate, verify]
+    needs: [generate, verify, release]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -339,14 +341,16 @@ jobs:
           JOB_ID: ${{ inputs.job_id }}
           GENERATE: ${{ needs.generate.result }}
           VERIFY: ${{ needs.verify.result }}
+          RELEASE: ${{ needs.release.result }}
           RUNNER_TOKEN: ${{ secrets.RUNNER_TOKEN }}
           PANEL_URL: ${{ vars.PANEL_URL }}
         run: |
           python - <<'PY'
-          import os,json,urllib.request
+          import os,json,urllib.request,urllib.error
           if not os.environ['RUNNER_TOKEN'] or not os.environ['PANEL_URL']: raise SystemExit('Panel callback not configured')
-          ok=os.environ['GENERATE']=='success' and os.environ['VERIFY']=='success'
+          ok=os.environ['GENERATE']=='success' and os.environ['VERIFY']=='success' and os.environ['RELEASE'] in ('success','skipped')
           data={'id':os.environ['JOB_ID'],'status':'verified' if ok else 'failed','detail':'Build and smoke checks passed; gameplay acceptance pending' if ok else 'Generation or verification unsuccessful','run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']}
           req=urllib.request.Request(os.environ['PANEL_URL']+'/api/report',json.dumps(data).encode(),{'Content-Type':'application/json','User-Agent':'GameDevAgent-Runner/1.0','Authorization':'Bearer '+os.environ['RUNNER_TOKEN']})
-          print(urllib.request.urlopen(req,timeout=30).status)
+          try: print(urllib.request.urlopen(req,timeout=30).status)
+          except urllib.error.HTTPError as error: raise SystemExit('Panel callback HTTP '+str(error.code)+'; authenticated GitHub reconciliation remains available')
           PY
