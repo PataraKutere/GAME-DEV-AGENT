@@ -111,3 +111,15 @@ physical device testing still remains.
 
 These are infrastructure tests; no additional game generation or paid inference
 is started automatically.
+
+## 0.3.1: independent runtime evidence
+The Godot runner now executes a tool-owned launch probe after import/smoke:
+the main scene must stay active for 12 frames, and actual node inventory,
+mesh instances, cameras, controls, collision objects and input actions are
+recorded. Missing, duplicate, inconsistent or engine-error observations fail.
+The APK provenance cryptographically binds the report; the report must not
+claim full gameplay or physical-phone verification. Older artifacts remain
+readable. A separate fixture CI runs the existing template only (no generated
+game or APK).
+Planner and coder receive bounded read-only symbol declarations from related
+source files; the actual original mission is preserved for compiler repair.

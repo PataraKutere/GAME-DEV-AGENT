@@ -1,5 +1,5 @@
 import json,re
-from .context import allowed, tree
+from .context import allowed, tree, source_symbols
 from .providers import QuotaDeferred
 from .godot_resources import inventory, missing_dependencies, describe, scene_layout
 
@@ -20,7 +20,7 @@ def _plan_once(provider, root, idea, engine, error, scope=None):
     if engine == "godot":
         idea += "\nNative Godot 4: preserve the existing project entry point, scene and gameplay. Use the project actual dimensionality. Create new .gd, .tscn or .tres under src/ only. Every literal preload and scene external resource must already exist or be created in the same task. Never invent paths; build procedural nodes if resources are not available. For repairs focus on the actual compiler diagnostics, not an unrelated example game."
     tasks=decode(provider.ask("plan","You are a game architect. Return a top-level JSON array only, not an object. Example: [{\"title\":\"Movement\",\"acceptance\":\"Touch moves player\",\"files\":[\"src/main.gd\"]}]. Return 1-"+str(max_tasks)+" small ordered implementation tasks. Cover the explicit requested features, not just one subsystem; put prerequisites before dependent work. Each task must produce working source, not a checklist or a placeholder. Each title must be short (no more than 100 characters). Keep each acceptance concise (no more than 320 characters); use one short acceptance per task and prefer one file per task except when a dependency needs multiple files atomically. Do not explain or reason in the response. Each task: title, acceptance, files (prefer one path under src/). Preserve engine entrypoint and separate input, state, physics, rendering. Never edit build or test infrastructure.",
-        json.dumps({"idea":idea,"engine":engine,"tree":scope if scope is not None else tree(root),"existing_resources":inventory(root) if engine=="godot" else [],"missing_dependencies":describe(missing_dependencies(root)) if engine=="godot" else "","scene_layout_read_only":scene_layout(root) if engine=="godot" else [],"previous_error":error},ensure_ascii=False)))
+        json.dumps({"idea":idea,"engine":engine,"tree":scope if scope is not None else tree(root),"existing_resources":inventory(root) if engine=="godot" else [],"missing_dependencies":describe(missing_dependencies(root)) if engine=="godot" else "","scene_layout_read_only":scene_layout(root) if engine=="godot" else [],"source_symbols_read_only":source_symbols(root,idea),"previous_error":error},ensure_ascii=False)))
     if isinstance(tasks,dict) and set(tasks)=={"tasks"}: tasks=tasks["tasks"]
     if not isinstance(tasks,list) or not 1<=len(tasks)<=max_tasks: raise ValueError("Invalid plan")
     for t in tasks:

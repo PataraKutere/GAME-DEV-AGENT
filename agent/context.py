@@ -1,9 +1,9 @@
-import re
+import re,os
 from pathlib import Path
 
 def allowed(path):
     p=Path(path)
-    return (not p.is_absolute() and len(p.parts)>=2 and p.parts[0]=="src"
+    return (isinstance(path,str) and path==p.as_posix() and not p.is_absolute() and len(p.parts)>=2 and p.parts[0]=="src"
             and all(re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*",part) for part in p.parts)
             and p.suffix in {".js",".ts",".gd",".css",".json",".tscn",".tres"})
 
@@ -16,8 +16,46 @@ def resolve(root,path):
     return p
 
 def tree(root):
-    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
-                  if p.is_file() and not p.is_symlink() and allowed(p.relative_to(root).as_posix()))[:120]
+    root=Path(root)
+    base=root/"src"
+    if not base.is_dir() or base.is_symlink():return []
+    files=[]
+    for directory,dirs,names in os.walk(base,followlinks=False):
+        parent=Path(directory)
+        dirs[:]=sorted(d for d in dirs if not d.startswith(".") and not (parent/d).is_symlink())
+        for name in sorted(names):
+            path=parent/name
+            rel=path.relative_to(root).as_posix()
+            if path.is_file() and not path.is_symlink() and allowed(rel):
+                files.append(rel)
+                if len(files)>10000:raise ValueError("Source tree exceeds safe scan budget")
+    return sorted(files)[:120]
+
+def source_symbols(root, query, exclude=(), max_chars=1800):
+    """Read-only exact declarations from neighbouring source files."""
+    terms={w.casefold() for w in re.findall(r"[\w]+",query) if len(w)>=3}
+    terms-=set("the and for with this that only file code from into preserve change existing should when return true false game task error src".split())
+    candidates=[]
+    for path in tree(root):
+        if path in exclude or not path.endswith((".gd",".js",".ts")):continue
+        p=resolve(root,path)
+        if p.stat().st_size>512*1024:continue
+        for number,line in enumerate(p.read_text(encoding="utf-8",errors="replace").splitlines(),1):
+            line=line.strip()
+            if len(line)>140 or not re.match(r"^(?:class_name\s|class\s|extends\s|signal\s|func\s|@export\s+var\s|export\s+(?:async\s+)?(?:function|class|const|let|interface|type)\s|(?:async\s+)?function\s)",line):
+                continue
+            words={w.casefold() for w in re.findall(r"[\w]+",path+" "+line)}
+            rank=4*len(words&terms)+(2 if line.startswith(("class_name ","signal ","export ")) else 0)
+            candidates.append((-rank,path,number,line))
+    out=[];remaining=max_chars
+    for _,path,n,line in sorted(candidates):
+        row={"path":path,"line":n,"declaration":line}
+        import json
+        size=len(json.dumps(row,ensure_ascii=False))
+        if size>remaining:continue
+        out.append(row);remaining-=size
+        if len(out)>=24 or remaining<60:break
+    return out
 
 def collect(root, paths, limit=24000):
     data={}

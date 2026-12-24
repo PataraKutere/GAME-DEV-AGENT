@@ -18,6 +18,10 @@ while IFS= read -r -d '' script; do
     timeout 180 "$godot" --headless --path "$project" --script "$script" --check-only 2>&1 | tee "$tmp/check.log"
     if grep -Ei 'SCRIPT ERROR|Parse Error|^ERROR: Node not found' "$tmp/check.log"; then exit 1; fi
 done < <(find "$project/src" -type f -name '*.gd' -print0)
+# Independent tool-owned launch observation. No model-provided assertions and
+# no claim that all requested gameplay or phone performance has been verified.
+timeout 60 "$godot" --headless --path "$project" --script "$script_dir/runtime-probe.gd" 2>&1 | tee "$tmp/runtime-probe.log"
+python3 -m agent.runtime_evidence "$tmp/runtime-probe.log" "$project/game-runtime-probe.json"
 if [[ "${GDA_CRYSTAL_ACCEPTANCE:-0}" == 1 ]]; then
     timeout 60 "$godot" --headless --path "$project" --script "$script_dir/crystal-run-acceptance.gd" 2>&1 | tee "$tmp/crystal.log"
     grep -q '^PASS Crystal Run:' "$tmp/crystal.log"

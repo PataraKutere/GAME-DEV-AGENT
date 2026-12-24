@@ -1,0 +1,37 @@
+name: Godot runtime evidence fixture
+on:
+  push:
+    paths:
+      - 'agent/runtime_evidence.py'
+      - 'scripts/runtime-probe.gd'
+      - 'tests/test_runtime_evidence.py'
+      - '.github/workflows/runtime-probe-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify existing engine template with Godot (no game production, no APK)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/gda-probe"
+          mkdir -p "$dir"
+          curl --fail --location --connect-timeout 15 --max-time 120 https://github.com/godotengine/godot-builds/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip -o "$dir/engine.zip"
+          unzip -q "$dir/engine.zip" -d "$dir"
+          godot="$dir/Godot_v4.8-stable_linux.x86_64"
+          cp -a templates/godot "$dir/project"
+          "$godot" --headless --path "$dir/project" --editor --import --quit
+          timeout 60 "$godot" --headless --path "$dir/project" --script "$PWD/scripts/runtime-probe.gd" 2>&1 | tee "$dir/probe.log"
+          python3 -m agent.runtime_evidence "$dir/probe.log" "$dir/probe.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["node_count"]>=10 and d["camera_3d_active"] and d["mesh_instances"]>=1 and not d["full_gameplay_verified"]' "$dir/probe.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-probe-fixture
+          path: ${{ runner.temp }}/gda-probe/probe.json
+          retention-days: 3

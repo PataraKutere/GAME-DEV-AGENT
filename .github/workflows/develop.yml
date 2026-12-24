@@ -415,7 +415,7 @@ jobs:
               mkdir -p "$candidate"
               git -C out/game archive HEAD | tar -x -C "$candidate"
               if env -u OPENROUTER_API_KEY bash scripts/godot-ci.sh "$candidate" out/apk-identity.json 2>&1 | tee "diagnostics/godot-$attempt.log"; then
-                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" out/game/
+                cp "$candidate/game-arm64-debug.apk" "$candidate/game-arm64-debug.apk.sha256" "$candidate/game-arm64-debug.apk.signing.json" "$candidate/game-runtime-probe.json" out/game/
                 exit 0
               fi
               if [ "$JOB_ID" = 51541173-2920-4000-8000-000000000006 ] || [ "$attempt" = 3 ] || { [ -n "$RESUME_RUN" ] && [ "$RESUME_MODE" = rebuild ]; }; then

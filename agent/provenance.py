@@ -10,7 +10,7 @@ from .context import allowed, resolve
 
 RECEIPT = "build-provenance.json"
 BUILD_FILES = {RECEIPT, "game-arm64-debug.apk", "game-arm64-debug.apk.sha256",
-               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig"}
+               "game-arm64-debug.apk.signing.json", "game-arm64-debug.apk.idsig", "game-runtime-probe.json"}
 IGNORED_DIRS = {".git", ".godot", "node_modules", "dist", "__pycache__"}
 MAX_FILES = 5000
 MAX_BYTES = 256 * 1024 * 1024
@@ -110,6 +110,12 @@ def write_receipt(root, engine, target=None, rebuild=None, ai_acceptance=None):
         if "identity" in meta:
             receipt["apk_identity"] = meta["identity"]
             receipt["signing_metadata_sha256"] = sha(signing)
+    runtime_probe=root/"game-runtime-probe.json"
+    if engine=="godot" and runtime_probe.is_file():
+        from .runtime_evidence import validate
+        validate(json.loads(runtime_probe.read_text()))
+        receipt["runtime_probe_sha256"]=sha(runtime_probe)
+        receipt["verification_scope"]="artifact_integrity_and_runtime_launch"
     (root / RECEIPT).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipt
 
@@ -128,6 +134,14 @@ def verify_receipt(root, engine):
         meta = json.loads(signing.read_text())
         if meta.get("apk_sha256") != receipt["apk_sha256"] or meta.get("identity") != receipt.get("apk_identity"):
             raise ValueError("Verified APK identity/hash mismatch")
+    if (root/"game-runtime-probe.json").exists() and "runtime_probe_sha256" not in receipt:
+        raise ValueError("Unbound runtime observation")
+    if "runtime_probe_sha256" in receipt:
+        from .runtime_evidence import validate
+        runtime_probe=root/"game-runtime-probe.json"
+        if not runtime_probe.is_file() or receipt["runtime_probe_sha256"]!=sha(runtime_probe):
+            raise ValueError("Runtime observation hash mismatch")
+        validate(json.loads(runtime_probe.read_text()))
     return receipt
 
 def copy_scoped(source, destination):
