@@ -27,6 +27,21 @@ def verify_model(path, variant="1.5b"):
             raise ValueError("Local GGUF checksum mismatch")
     return p
 
+def grammar_safe_schema(schema):
+    """Keep structural JSON constraints, avoid native llama grammar stack overflow.
+
+    Long string length bounds expand to hundreds/thousands of nested GBNF
+    optionals in the pinned llama.cpp converter. The application validators
+    still enforce exact text/patch limits after decoding; token budgets and
+    output limits remain unchanged. Never mutate the caller's schema.
+    """
+    if isinstance(schema,list):
+        return [grammar_safe_schema(item) for item in schema]
+    if isinstance(schema,dict):
+        return {key:grammar_safe_schema(value) for key,value in schema.items()
+                if not (schema.get("type")=="string" and key in ("minLength","maxLength"))}
+    return schema
+
 class LocalCpuProvider:
     name = "local_cpu"
     models = {"plan": MODEL, "code": MODEL}
@@ -70,7 +85,7 @@ class LocalCpuProvider:
         # Stream tokens so the public chat-completion API needs no private
         # stopping-criteria parameter. Always close the iterator on expiry.
         deadline=min(self.started+TOTAL_SECONDS,start+150)
-        options={"response_format":{"type":"json_object","schema":schema}} if schema else {}
+        options={"response_format":{"type":"json_object","schema":grammar_safe_schema(schema)}} if schema else {}
         stream=self.engine.create_chat_completion(messages=[{"role":"system","content":system},{"role":"user","content":prompt}],
             max_tokens=max_tokens,temperature=0.0,stream=True,**options)
         chunks=[]

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from agent.local_cpu import LocalCpuProvider
+from agent.local_cpu import LocalCpuProvider,grammar_safe_schema
 from agent.providers import ModelRouter
 
 class FakeEngine:
@@ -59,6 +59,24 @@ class LocalCpuTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"time budget exhausted"):
                 p.ask("plan","short","short")
             self.assertFalse(p.response_metadata)
+    def test_long_string_schema_bounds_do_not_expand_native_grammar(self):
+        schema={"type":"object","additionalProperties":False,"required":["edits"],"properties":{"edits":{"type":"array","maxItems":2,"items":{"type":"object","required":["new","path"],"properties":{"new":{"type":"string","minLength":1,"maxLength":16000},"path":{"type":"string","enum":["src/main.gd"]}}}}}}
+        converted=grammar_safe_schema(schema)
+        item=converted["properties"]["edits"]["items"]["properties"]
+        self.assertEqual(item["new"],{"type":"string"})
+        self.assertEqual(item["path"]["enum"],["src/main.gd"])
+        self.assertEqual(converted["properties"]["edits"]["maxItems"],2)
+        self.assertEqual(schema["properties"]["edits"]["items"]["properties"]["new"]["maxLength"],16000)
+        observed=[]
+        class CheckSchema(FakeEngine):
+            def create_chat_completion(self,**kwargs):
+                observed.append(kwargs["response_format"]["schema"])
+                yield from super().create_chat_completion(**kwargs)
+        with patch("agent.local_cpu.MODEL_SHA256",self.checksum):
+            provider=LocalCpuProvider(self.path,CheckSchema)
+            provider.ask("code","short","short",schema=schema)
+        self.assertEqual(observed,[converted])
+
     def test_no_model_not_implicitly_downloaded(self):
         with patch.dict(os.environ,{},clear=True):
             with self.assertRaises(ValueError): ModelRouter()

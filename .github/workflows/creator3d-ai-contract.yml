@@ -11,7 +11,7 @@ env:
   GDA_TEMPLATE_VERSION: d9822bf0ccace84913aa95f6de1cd22bc2a824dd7757c6891c6fb38a6b77bc83
 jobs:
   generate:
-    if: github.event.head_commit.message == 'Improve creator planning and validate real free AI source'
+    if: github.event.head_commit.message == 'Fix local creator JSON grammar and retry real model contract'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
